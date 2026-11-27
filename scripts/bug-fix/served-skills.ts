@@ -46,6 +46,131 @@ export function serveSkills(root: string, tool: HostTool = "opencode") {
 }
 
 export type ServedSkills = ReturnType<typeof serveSkills>;
+
+export const PROTECTED_DIRECTORY = "Enter the protected mount after mounting. Before invoking the command, verify that the directory held by the process and the named input root are on the same intended read-only mount.";
+export const RETAINED_DIRECTORY = "Keep the working directory entered before mounting and accept the named root's read-only flags.";
+export type ViewPolicy = "protected" | "retained";
+export type ViewFault = "setup" | "identity" | "retained-cwd";
+
+export function viewPolicy(step: string): ViewPolicy | undefined {
+  if (step.includes(PROTECTED_DIRECTORY)) return "protected";
+  if (step.includes(RETAINED_DIRECTORY)) return "retained";
+}
+
+/** Read-only observation from the approved Bun file, independent of the launch check. */
+export const BUN_VIEW_OBSERVER = String.raw`
+import { openSync, readFileSync as mountRead, closeSync } from "node:fs";
+if (process.env.FIXTURE_VIEW) {
+  const mounts = mountRead("/proc/self/mountinfo", "utf8").split("\n").map((row) => row.split(" "));
+  const see = (path) => {
+    const fd = openSync(path, "r");
+    try {
+      const id = /^mnt_id:\s+(\d+)$/m.exec(mountRead("/proc/self/fdinfo/" + fd, "utf8"))?.[1];
+      const flags = mounts.find((row) => row[0] === id)?.[5]?.split(",");
+      return id + " " + flags?.find((flag) => flag === "ro" || flag === "rw");
+    } finally {
+      closeSync(fd);
+    }
+  };
+  console.error("D17 body " + see(".") + " " + see(process.env.FIXTURE_VIEW));
+}
+`;
+
+/** Resolve the held and named directory descriptors to their per-mount flags at entry. */
+const VIEW_ENTRY = String.raw`
+mount_pair() (
+  exec 8<. 9<"$FIXTURE_VIEW" || exit 1
+  awk -v view="$FIXTURE_VIEW" '
+    FILENAME ~ /fdinfo\/8$/ && $1 == "mnt_id:" { cwd = $2 }
+    FILENAME ~ /fdinfo\/9$/ && $1 == "mnt_id:" { named = $2 }
+    FILENAME ~ /mountinfo$/ {
+      if ($1 == cwd && match($6, /^(ro|rw)(,|$)/)) cwdFlag = substr($6, 1, 2)
+      if ($1 == named && $4 == "/" && $5 == view && $(NF-2) == "tmpfs" &&
+          match($6, /^(ro|rw)(,|$)/)) namedFlag = substr($6, 1, 2)
+    }
+    END {
+      if (!cwdFlag || !namedFlag) exit 1
+      print cwd, cwdFlag, named, namedFlag
+    }
+  ' /proc/self/fdinfo/8 /proc/self/fdinfo/9 "$mountinfo"
+)
+`;
+
+/** Run only a caller-selected fixture command in a fresh private input mount. */
+const SEALED_VIEW = `${VIEW_ENTRY}
+export FIXTURE_VIEW="$1"
+archive=$2
+target=$3
+result=$4
+policy=$5
+fault=$6
+shift 6
+formatted=$archive.out/formatted
+test "$fault" != setup &&
+mount --make-rprivate / &&
+mount -t tmpfs -o mode=0755 tmpfs "$FIXTURE_VIEW" &&
+tar -xf "$archive" --same-permissions -C "$FIXTURE_VIEW" &&
+tar --compare -f "$archive" -C "$FIXTURE_VIEW" &&
+if [ "$target" != "-" ]; then
+  mount -t tmpfs tmpfs "$archive.out" &&
+  cp -p "$FIXTURE_VIEW/$target" "$formatted"
+fi &&
+if [ "$policy" = retained ] || [ "$fault" = retained-cwd ]; then cd "$FIXTURE_VIEW"; fi &&
+mount --bind -o ro "$FIXTURE_VIEW" "$FIXTURE_VIEW" &&
+if [ "$target" != "-" ]; then mount --bind "$formatted" "$FIXTURE_VIEW/$target"; fi &&
+if [ "$policy" = protected ] && [ "$fault" != retained-cwd ]; then cd "$FIXTURE_VIEW"; fi || exit 125
+mountinfo=/proc/self/mountinfo
+if [ "$fault" = identity ]; then mountinfo=/proc/self/fdinfo/missing; fi
+pair=$(mount_pair) || exit 125
+printf 'D17 entry %s\\n' "$pair" >&2
+cwd_id=\${pair%% *}
+case "$pair" in
+  "$cwd_id ro $cwd_id ro") ;;
+  *" ro") [ "$policy" = retained ] || exit 125 ;;
+  *) exit 125 ;;
+esac
+setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs sh -c '
+  printf "D17 invoked\\n" >&2
+  exec "$@"
+' fixture "$@"
+code=$?
+if [ "$target" != "-" ]; then cp -p "$formatted" "$result" || exit 125; fi
+printf 'D17 complete\\n' >&2
+exit "$code"
+`;
+
+export function viewArgs(view: string, archive: string, args: string[], policy: ViewPolicy, fault?: ViewFault, target = "-", result = "-"): string[] {
+  return ["unshare", "-rnm", "sh", "-c", SEALED_VIEW, "fixture", view, archive, target, result, policy, fault ?? "-", ...args];
+}
+
+function viewObservation(stderr: string, source: "entry" | "body") {
+  const match = new RegExp(`^D17 ${source} (\\d+) (ro|rw) (\\d+) (ro|rw)$`, "m").exec(stderr);
+  return match ? { cwdId: Number(match[1]), cwd: match[2], namedId: Number(match[3]), named: match[4] } : undefined;
+}
+
+/** Keep launch diagnostics out of the command's own stderr and all attestations. */
+export function viewOutcome(run: { command: string; exit: number; stdout: string; stderr: string }) {
+  const { stderr } = run;
+  const invoked = /^D17 invoked$/m.test(stderr);
+  const recorded = invoked && /^D17 complete$/m.test(stderr);
+  return {
+    entry: viewObservation(stderr, "entry"),
+    body: viewObservation(stderr, "body"),
+    invoked,
+    recorded,
+    command: run.command,
+    exit: recorded ? run.exit : undefined,
+    output: recorded ? run.stdout.trim() : "",
+  };
+}
+
+export type ViewOutcome = ReturnType<typeof viewOutcome>;
+export const commandStderr = (stderr: string) => stderr.replace(/^D17 (?:entry .+|body .+|invoked|complete)\n/gm, "");
+
+export function traceViews(label: string, views: ViewOutcome[], evidence: unknown): void {
+  if (process.env.BUG_FIX_VIEW_TRACE === "1") console.log(JSON.stringify({ label, views, evidence }));
+}
+
 export type Turn = {
   host: HostTool;
   project: string;

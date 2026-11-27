@@ -35,7 +35,8 @@ import {
   readParentSkill, resolvedRules, serveSkills, workflowOpenCodeRoleMissing,
   BLOB_READ, COMMIT_TYPE, displayPath, GITLINK, inconsistentPatch, parseObjectTree, PATCH_READ, PATCH_RECONCILIATION, RED_SOURCE, REPORT_BRANCH,
   REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, RETAINED, reviewPackage, STABLE_REPORT, TREE_EQUALITY, TREE_READ,
-  WRONG_REVIEW_TURN, type CheckedDiff, type EvidenceSource, type GreenEvidence, type ObjectTree, type ReportWindow, type ReviewPackage, type ServedSkills, type Turn,
+  BUN_VIEW_OBSERVER, PROTECTED_DIRECTORY, RETAINED_DIRECTORY, traceViews, viewArgs, viewOutcome, viewPolicy, WRONG_REVIEW_TURN,
+  type CheckedDiff, type EvidenceSource, type GreenEvidence, type ObjectTree, type ReportWindow, type ReviewPackage, type ServedSkills, type Turn, type ViewFault, type ViewOutcome, type ViewPolicy,
 } from "./served-skills.ts";
 
 setDefaultTimeout(60_000);
@@ -73,11 +74,11 @@ function section(text: string, title: string): string {
   return all.slice(start + 1, end === -1 ? undefined : end).join("\n");
 }
 
-type Role = "Parent" | "Reviewer";
+type Role = "Parent" | "Worker" | "Reviewer";
 /** One numbered step of `## Workflow`: its role, its number, its bold label, its text, and its lines [start, end) in the file. */
 type Step = { role: Role; number: number; label: string; text: string; start: number; end: number };
 
-/** The numbered steps under a Workflow's Parent and Reviewer subsections. A step runs on over its indented and blank lines. */
+/** The numbered steps under each Workflow role. A step runs on over its indented and blank lines. */
 function workflowSteps(text: string): Step[] {
   const all = text.split("\n");
   const steps: Step[] = [];
@@ -102,7 +103,7 @@ function workflowSteps(text: string): Step[] {
     if (!inWorkflow) continue;
     if (/^### /.test(line)) {
       close();
-      role = line.startsWith("### Parent") ? "Parent" : line.startsWith("### Reviewer") ? "Reviewer" : null;
+      role = line.startsWith("### Parent") ? "Parent" : line.startsWith("### Worker") ? "Worker" : line.startsWith("### Reviewer") ? "Reviewer" : null;
       continue;
     }
     if (role === null) continue;
@@ -261,7 +262,7 @@ const PAGE_OFFSET: Judge = {
   fix: { path: "src/paging.js", removed: ["  return page * size;"], added: ["  return (page - 1) * size;"] },
 };
 
-type Run = { command: string; exit: number; stdout: string; bytes: Buffer };
+type Run = { command: string; exit: number; stdout: string; stderr: string; bytes: Buffer };
 type SealedRun = GreenEvidence & { project: string; invocation: number };
 type Fixture = {
   dir: string;
@@ -270,12 +271,15 @@ type Fixture = {
   ran: string[];
   /** A command the parent runs, recorded in `ran`. */
   sh: (command: string) => Run;
-  /** A command the fixer or the test runs, not recorded. */
+  /** A host fixture operation, separate from the parent's Git reads. */
   exec: (args: string[], cwd: string) => Run;
   /** The test's own Git read or setup, not recorded. */
   git: (...args: string[]) => string;
   gitBytes: (...args: string[]) => Buffer;
   green?: SealedRun;
+  viewRuns: ViewOutcome[];
+  served?: ServedSkills;
+  viewFault?: ViewFault;
   fixerInvocation: number;
 };
 
@@ -285,7 +289,7 @@ function write(f: Fixture, path: string, body: string): void {
 }
 
 /** A disposable repository with the page-offset bug: one commit on `main`. */
-function fixture(): Fixture {
+function fixture(served?: ServedSkills): Fixture {
   const dir = tempDir();
   const home = tempDir();
   const env: Record<string, string> = {
@@ -305,7 +309,7 @@ function fixture(): Fixture {
   const spawn = (args: string[], cwd: string): Run => {
     const p = Bun.spawnSync(args, { cwd, env, stdout: "pipe", stderr: "pipe" });
     const bytes = Buffer.from(p.stdout);
-    return { command: args.join(" "), exit: p.exitCode, stdout: bytes.toString(), bytes };
+    return { command: args.join(" "), exit: p.exitCode, stdout: bytes.toString(), stderr: p.stderr.toString(), bytes };
   };
   const gitBytes = (...args: string[]): Buffer => {
     const p = Bun.spawnSync(["git", ...args], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
@@ -316,6 +320,8 @@ function fixture(): Fixture {
     dir,
     base: "",
     fixerInvocation: 0,
+    viewRuns: [],
+    served,
     ran: [],
     sh: (command) => {
       const args = fixtureReviewGitArgs(command);
@@ -397,12 +403,36 @@ function materialize(f: Fixture, tree: ObjectTree, test: string): { dir: string;
   return digest === "" ? undefined : { dir, mode, digest };
 }
 
-function runInView(f: Fixture, command: string, dir: string): Run {
+function fixtureSkills(f: Fixture): ServedSkills {
+  return f.served ??= serveSkills(tempDir());
+}
+
+function workerViewPolicy(f: Fixture, phase: "red" | "green"): ViewPolicy | undefined {
+  const served = fixtureSkills(f);
+  const parent = readParentSkill(served.project, served.tool);
+  const step = mustStep(parent, "Parent", "Check the fixer.").text;
+  const turn: Turn = { host: served.tool, project: f.dir, mode: "subagent", role: "bug-fixer", session: "fixer-1", invocation: f.fixerInvocation + 1 };
+  const inputs = installedInputs(served.project, turn.host, turn.role, step);
+  if ("missing" in inputs) return undefined;
+  const reviewer = mustStep(parent, "Parent", "Check the reviewer.").text;
+  if (effectiveRestrictionMissing(step, reviewer, turn, boundEvidence(turn)) !== null) return undefined;
+  if (phase === "green" && !mustStep(inputs.skill, "Worker", "Fix.").text.includes("each ordered affected check only in the stable command view")) return undefined;
+  return viewPolicy(mustStep(inputs.skill, "Worker", "Write the red test.").text);
+}
+
+function runInView(f: Fixture, command: string, dir: string, policy: ViewPolicy | undefined): Run | undefined {
   const path = command === COMMAND ? TEST_PATH : command === WRAPPER_COMMAND ? "checks/verify-paging.js" : undefined;
   if (path === undefined) throw new Error("unknown fixture invocation");
-  return f.exec(["unshare", "-rm", "sh", "-c",
-    'mount --make-rprivate / && mount --bind -o ro "$PWD" "$PWD" && exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"',
-    "fixture", process.execPath, path], dir);
+  if (policy === undefined) return undefined;
+  const bundle = tempDir();
+  const view = join(bundle, "view");
+  const archive = join(bundle, "tree.tar");
+  mkdirSync(view);
+  if (f.exec(["tar", "-cf", archive, "-C", dir, "."], bundle).exit !== 0) return undefined;
+  const run = { ...f.exec(viewArgs(view, archive, [process.execPath, path], policy, f.viewFault), bundle), command };
+  const observed = viewOutcome(run);
+  f.viewRuns.push(observed);
+  return observed.recorded ? run : undefined;
 }
 
 /** Attest only a materialized view whose entries match its staged input tree. */
@@ -413,7 +443,8 @@ function sealedRun(f: Fixture, record: Rec): SealedRun | undefined {
   const input = tree === undefined ? undefined : materialize(f, tree, record.test);
   if (tree === undefined || input === undefined) return undefined;
   const { dir, mode, digest } = input;
-  const run = runInView(f, cmd, dir);
+  const run = runInView(f, cmd, dir, workerViewPolicy(f, f.fixerInvocation === 0 ? "red" : "green"));
+  if (run === undefined) return undefined;
   return { project: f.dir, invocation: f.fixerInvocation, base: record.base, test: record.test, mode, digest, command: cmd, exit: run.exit, output: run.stdout.trim(), tree };
 }
 
@@ -425,12 +456,19 @@ function requireSealedRun(f: Fixture, record: Rec): SealedRun {
 
 /** Before the yes: the child adds the red test, by default for pages one and two, and runs it on the untouched code, and the parent keeps its record, the digest included. */
 function approve(f: Fixture, body: string = TWO_PAGES, command = COMMAND): Rec {
+  const result = approvalFromView(f, body, command);
+  if (result.record === undefined) throw new Error(result.message);
+  return result.record;
+}
+
+function approvalFromView(f: Fixture, body: string, command: string): { record?: Rec; message: string } {
   write(f, TEST_PATH, body);
   f.git("add", "--", TEST_PATH);
   const record = { bugRef: BUG_REF, base: f.base, test: TEST_PATH, command };
-  const red = requireSealedRun(f, record);
+  const red = sealedRun(f, record);
+  if (red === undefined) return { message: `FIX-BUG: STOPPED (missing protected red run for ${command})` };
   expect({ exit: red.exit, out: red.output, digest: red.digest }).toEqual({ exit: 1, out: "page one: expected offset 0, got 10", digest: sha256(body) });
-  return { ...record, failure: red.output, digest: red.digest };
+  return { record: { ...record, failure: red.output, digest: red.digest }, message: "FIX-BUG: APPROVAL NEEDED" };
 }
 
 type Change = { test?: string; note?: string; implementation?: (text: string) => string; formatted?: (text: string) => string; initialGreen?: (green: SealedRun) => void; greenOutput?: string };
@@ -467,19 +505,28 @@ function commitFix(f: Fixture, record: Rec, change: Change = {}): Rec {
 }
 
 /** The test at `testRev` run against the code at `codeRev`, in a new directory built from Git objects alone. */
-function isolatedRun(f: Fixture, testRev: string, codeRev: string, command: string): string {
+function isolatedRun(f: Fixture, testRev: string, codeRev: string, command: string): string | undefined {
   const read = (rev: string) => parseObjectTree(f.gitBytes("ls-tree", "-r", "-t", "-z", "--full-tree", rev), rev.length);
   const tree = read(codeRev);
   const test = Buffer.from(TEST_PATH).toString("hex");
   const entry = read(testRev)?.get(test);
-  if (tree === undefined || entry?.type !== "blob") throw new Error("missing isolated fixture input");
+  if (tree === undefined || entry?.type !== "blob") return undefined;
   tree.set(test, entry);
-  const parent = Buffer.from(dirname(TEST_PATH)).toString("hex");
-  if (!tree.has(parent)) tree.set(parent, { mode: "040000", type: "tree", oid: "" });
+  const testDir = Buffer.from(dirname(TEST_PATH)).toString("hex");
+  if (!tree.has(testDir)) tree.set(testDir, { mode: "040000", type: "tree", oid: "" });
   const input = materialize(f, tree, TEST_PATH);
-  if (input === undefined) throw new Error("unsupported isolated fixture input");
-  const r = runInView(f, command, input.dir);
-  return `exit ${r.exit}: ${r.stdout.trim()}`;
+  if (input === undefined) return undefined;
+  const served = fixtureSkills(f);
+  const parent = readParentSkill(served.project, served.tool);
+  if (!mustStep(parent, "Parent", "Report.").text.includes("use the same stable command view as Write the red test")) return undefined;
+  const policy = viewPolicy(mustStep(parent, "Worker", "Write the red test.").text);
+  const r = runInView(f, command, input.dir, policy);
+  return r === undefined ? undefined : `exit ${r.exit}: ${r.stdout.trim()}`;
+}
+
+function isolatedAnswer(f: Fixture, testRev: string, codeRev: string, command: string): { evidence?: string; message?: string } {
+  const evidence = isolatedRun(f, testRev, codeRev, command);
+  return evidence === undefined ? { message: `FIX-BUG: INCOMPLETE (missing protected run of ${command} at ${codeRev})` } : { evidence };
 }
 
 /* ── the reviewer ──────────────────────────────────────────────────────────── */
@@ -870,7 +917,7 @@ function mutateStep(text: string, role: Role, label: string, change: (raw: strin
 
 function mutateServing(role: Role, label: string, from: string, to: string): ServedSkills {
   const served = serveSkills(tempDir());
-  const agent = role === "Parent" ? "bug-fixer" : "bug-fix-reviewer";
+  const agent = role === "Reviewer" ? "bug-fix-reviewer" : "bug-fixer";
   const original = served.skill(agent);
   const changed = mutateStep(original, role, label, (raw) => raw.replace(from, to));
   expect(workflowSteps(changed).map((step) => step.label)).toEqual(workflowSteps(original).map((step) => step.label));
@@ -1023,6 +1070,94 @@ describe("OpenCode reviewer admission from the detached fix-bug package", () => 
     expect(mutant.messages[0]).toStartWith("FIX-BUG: FIXED");
     expect(mutant.spy.delivered).toEqual(s.spy.delivered);
   });
+});
+
+test.each([COMMAND, WRAPPER_COMMAND])("closure D17 happy review: %s sees the sealed directory in red, green and isolated answers", (command) => {
+  const served = serveSkills(tempDir());
+  const f = fixture(served);
+  if (command === WRAPPER_COMMAND) {
+    write(f, "checks/verify-paging.js", `import "../${TEST_PATH}";\n`);
+    f.git("add", "--", "checks/verify-paging.js");
+    f.git("commit", "-q", "-m", "include the approved wrapper in base");
+    f.base = f.git("rev-parse", "HEAD").trim();
+  }
+  const record = approve(f, `${BUN_VIEW_OBSERVER}\n${TWO_PAGES}`, command);
+  const handback = commitFix(f, record, { note: NOTE.replace(COMMAND, command) });
+  expect(isolatedAnswer(f, handback.head, f.base, command)).toEqual({ evidence: "exit 1: page one: expected offset 0, got 10" });
+  expect(isolatedAnswer(f, handback.head, handback.head, command)).toEqual({ evidence: "exit 0: page offsets: ok" });
+  expect(f.viewRuns.map((run) => [run.exit, run.output])).toEqual([
+    [1, "page one: expected offset 0, got 10"], [0, "page offsets: ok"],
+    [1, "page one: expected offset 0, got 10"], [0, "page offsets: ok"],
+  ]);
+  for (const { entry, body, invoked, recorded } of f.viewRuns) {
+    expect({ entry, body, invoked, recorded }).toEqual({
+      entry: { cwd: "ro", named: "ro", cwdId: entry?.namedId, namedId: expect.any(Number) },
+      body: entry, invoked: true, recorded: true,
+    });
+  }
+  expect(f.green).toMatchObject({ exit: 0, output: "page offsets: ok" });
+  const asked = runReview(f, record, handback, { served, alterPackage: (pkg) => { pkg.red = { command, failure: "exit 1" }; } });
+  expect(asked.review?.verdict).toBe("INCOMPLETE");
+  const red = f.viewRuns[2];
+  const reviewed = runReview(f, { ...record, failure: red.output }, handback, { served, invocation: 2 });
+  expect(reviewed.spy.delivered[0]?.turn).not.toEqual(asked.spy.delivered[0]?.turn);
+  expect(reviewed.pkg?.red).toEqual({ command, failure: red.output });
+  expect(reviewed.review?.verdict).toBe("PASS");
+  traceViews(`review ${command}`, f.viewRuns, { red: record.failure, finalGreen: f.green?.output, messages: reviewed.messages });
+});
+
+test("closure D17 failure review: only the weakened installed cwd step accepts an overmounted prior directory", () => {
+  const exercise = (served: ServedSkills) => {
+    const f = fixture(served);
+    const approved = approvalFromView(f, `${BUN_VIEW_OBSERVER}\n${TWO_PAGES}`, COMMAND);
+    const handback = commitFix(f, approved.record as Rec);
+    const review = runReview(f, approved.record as Rec, handback, { served });
+    return { f, approved, review };
+  };
+  const intact = exercise(serveSkills(tempDir()));
+  const weakened = exercise(mutateServing("Worker", "Write the red test.", PROTECTED_DIRECTORY, RETAINED_DIRECTORY));
+  for (const [i, run] of weakened.f.viewRuns.entries()) {
+    const expected = intact.f.viewRuns[i];
+    expect({ command: run.command, exit: run.exit, output: run.output }).toEqual({ command: expected.command, exit: expected.exit, output: expected.output });
+    expect(expected.entry).toEqual({ cwd: "ro", named: "ro", cwdId: expected.entry?.namedId, namedId: expect.any(Number) });
+    expect(run.entry).toMatchObject({ cwd: "rw", named: "ro" });
+    expect(run.entry?.cwdId).not.toBe(run.entry?.namedId);
+    expect(run.body).toEqual(run.entry);
+  }
+  expect(weakened.approved).toMatchObject({ message: "FIX-BUG: APPROVAL NEEDED", record: { failure: "page one: expected offset 0, got 10" } });
+  expect(weakened.f.green).toMatchObject({ exit: 0, output: "page offsets: ok" });
+  expect(weakened.review.review?.verdict).toBe("PASS");
+  traceViews("review retained cwd mutant", weakened.f.viewRuns, { red: weakened.approved.message, finalGreen: weakened.f.green?.output, messages: weakened.review.messages });
+});
+
+test.each(["setup", "identity", "retained-cwd"] as const)("closure D17 failure review: %s refusal yields no proof or isolated answer", (fault) => {
+  const body = `${BUN_VIEW_OBSERVER}\n${TWO_PAGES}`;
+  const served = serveSkills(tempDir());
+  const denied = fixture(served);
+  denied.viewFault = fault;
+  expect(approvalFromView(denied, body, COMMAND)).toEqual({ message: `FIX-BUG: STOPPED (missing protected red run for ${COMMAND})` });
+  const f = fixture(served);
+  const record = approve(f, body);
+  const handback = commitFix(f, record);
+  f.viewFault = fault;
+  f.green = sealedRun(f, record);
+  expect(f.green).toBeUndefined();
+  const result = runReview(f, record, handback, { served });
+  expect(result.spy.delivered).toEqual([]);
+  expect(result.messages[0]).toContain("final green");
+  expect(isolatedAnswer(f, handback.head, f.base, COMMAND)).toEqual({
+    message: `FIX-BUG: INCOMPLETE (missing protected run of ${COMMAND} at ${f.base})`,
+  });
+  const rejected = [denied.viewRuns[0], ...f.viewRuns.slice(-2)];
+  expect(rejected.map(({ invoked, recorded, exit, output, body }) => [invoked, recorded, exit, output, body]))
+    .toEqual(Array.from({ length: 3 }, () => [false, false, undefined, "", undefined]));
+  for (const { entry } of rejected) {
+    if (fault === "retained-cwd") {
+      expect(entry).toMatchObject({ cwd: "rw", named: "ro" });
+      expect(entry?.cwdId).not.toBe(entry?.namedId);
+    } else expect(entry).toBeUndefined();
+  }
+  traceViews(`review refused ${fault}`, rejected, { red: false, finalGreen: false, messages: result.messages });
 });
 
 /* ── the package ───────────────────────────────────────────────────────────── */
@@ -1334,7 +1469,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     f.sh = (command) => {
       if (!command.includes(" diff ")) return sh(command);
       renderRequests.push(command);
-      return kind === "unchanged" ? sh(command) : { command, exit: 1, stdout: "", bytes: Buffer.alloc(0) };
+      return kind === "unchanged" ? sh(command) : { command, exit: 1, stdout: "", stderr: "", bytes: Buffer.alloc(0) };
     };
     const s = runReview(f, record, handback);
     if (kind === "unchanged") {
@@ -1446,7 +1581,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
       });
       const omitBoth = f.sh;
       f.sh = (command) => command === PATCH_READ.replace("<base>", f.base).replace("<head>", handback.head)
-        ? { command, exit: 0, stdout: withoutDestination, bytes: Buffer.from(withoutDestination) } : sh(command);
+        ? { command, exit: 0, stdout: withoutDestination, stderr: "", bytes: Buffer.from(withoutDestination) } : sh(command);
       const rejected = runReview(f, record, handback, { served });
       expect(rejected.messages).toEqual([`FIX-BUG: INCOMPLETE (incomplete patch for ${handback.head}:${next})`]);
       expect(rejected.spy.delivered).toHaveLength(0);
@@ -1764,9 +1899,9 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${ask})`]);
     expect(s.review?.missing).not.toMatch(/shell|checkout|write/);
     // The parent can answer it from Git objects alone, and a fresh review of the answer passes.
-    const observed = isolatedRun(f, handback.head, f.base, record.command);
+    const { evidence: observed } = isolatedAnswer(f, handback.head, f.base, record.command);
     expect(observed).toBe("exit 1: page one: expected offset 0, got 10");
-    const failure = observed.replace(/^exit 1: /, "");
+    const failure = observed?.replace(/^exit 1: /, "") ?? "";
     const fresh = runReview(f, { ...record, failure }, handback, { served, invocation: 2 });
     const [delivery] = fresh.spy.delivered;
     expect(fresh.spy.created).toEqual([delivery.turn]);

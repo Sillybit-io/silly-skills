@@ -34,7 +34,8 @@ import { FOOTER, parseFrontmatter, validate } from "../catalogue/validate.ts";
 import {
   admissionSourceRequired, boundEvidence, BYPASS_INPUTS, dispatchSpy, effectiveRestrictionMissing, fixtureReviewGitArgs, INSTALLED_INPUTS, installedInputs, readParentSkill, resolvedRules, serveSkills, WRONG_REVIEW_TURN,
   RED_SOURCE, REPORT_BRANCH, REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, reviewPackage, sealedObjects, STABLE_REPORT,
-  sealedInventory, TREE_EQUALITY, type EvidenceSource, type GreenEvidence, type ReportWindow, type ServedSkills, type Turn, type TurnEvidence,
+  BUN_VIEW_OBSERVER, commandStderr, sealedInventory, traceViews, TREE_EQUALITY, viewArgs, viewOutcome, viewPolicy,
+  type EvidenceSource, type GreenEvidence, type ReportWindow, type ServedSkills, type Turn, type TurnEvidence, type ViewFault, type ViewOutcome, type ViewPolicy,
 } from "./served-skills.ts";
 
 setDefaultTimeout(60_000);
@@ -250,6 +251,7 @@ type Bug = {
   candidates?: string;
   question?: string;
   test?: { path: string; body: string; command: string };
+  testWrapper?: string;
   expectedFailure?: string;
   cause?: string;
   edit?: { path: string; summary: string; apply: (text: string) => string };
@@ -278,9 +280,11 @@ type Fixture = {
   greenRaces: Race[];
   redProofs: RedProof[];
   candidateRuns: CandidateRun[];
+  viewRuns: ViewOutcome[];
+  viewFault?: (command: string, phase: "red" | "green") => ViewFault | undefined;
   finalGreen?: CandidateRun;
-  protectedRun: (base: string, command: string, invocation: number, selected?: TestIdentity) => Run | null;
-  candidateRun: (base: string, command: string, invocation: number, test: TestIdentity, tree: Tree, formatterPath?: string) => { run: Run; formatted?: Entry } | null;
+  protectedRun: (base: string, command: string, invocation: number, policy: ViewPolicy | undefined, selected?: TestIdentity) => Run | null;
+  candidateRun: (base: string, command: string, invocation: number, test: TestIdentity, tree: Tree, policy: ViewPolicy | undefined, formatterPath?: string) => { run: Run; formatted?: Entry } | null;
   checkoutRun: (command: string) => Run;
   /** Test host evidence for this repository and turn, not a product lock. */
   excludes: (write: GitWrite, invocation: number) => boolean;
@@ -471,29 +475,6 @@ function ambiguous(): Bug {
   };
 }
 
-/** The fixture exposes a sealed tree, or a separate formatter output for exactly one path. */
-const READ_ONLY_FIXTURE = `
-mount --make-rprivate / &&
-mount -t tmpfs -o mode=0755 tmpfs "$1" &&
-tar -xf "$2" --same-permissions -C "$1" &&
-tar --compare -f "$2" -C "$1" &&
-if [ "$3" != "-" ]; then
-  mount -t tmpfs tmpfs "$2.out" &&
-  cp -p "$1/$3" "$2.out/formatted"
-fi &&
-mount --bind -o ro "$1" "$1" &&
-if [ "$3" != "-" ]; then mount --bind "$2.out/formatted" "$1/$3"; fi &&
-cd "$1" || exit 125
-formatted=$2.out/formatted
-target=$3
-result=$4
-shift 4
-setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"
-code=$?
-if [ "$target" != "-" ]; then cp -p "$formatted" "$result" || exit 125; fi
-exit "$code"
-`;
-
 function fixturePath(path: string): boolean {
   return /^[\w./-]+$/.test(path) && path.split("/").every((p) => p !== "" && p !== "." && p !== "..");
 }
@@ -583,7 +564,8 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
       actor.kill();
     }
   };
-  const inView = (tree: Tree, args: string[], command: string, phase: "red" | "green", formatterPath?: string, emptyDirs: Iterable<string> = []) => {
+  const inView = (tree: Tree, args: string[], command: string, phase: "red" | "green", policy: ViewPolicy | undefined, formatterPath?: string, emptyDirs: Iterable<string> = []) => {
+    if (policy === undefined) return null;
     const bundle = tempDir();
     const staged = join(bundle, "tree");
     const view = join(bundle, "view");
@@ -603,8 +585,14 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
       if (!actual.isFile() || mode !== value.mode || entry(mode, readFileSync(dest)).oid !== value.oid) return null;
     }
     if (spawn(["tar", "-cf", tar, "-C", staged, "."], home).exit !== 0) return null;
-    const run = withSave(["unshare", "-rnm", "sh", "-c", READ_ONLY_FIXTURE, "fixture", view, tar, formatterPath ?? "-", output, ...args], home, command, phase);
-    if (run.exit === 125 || (run.exit !== 0 && /^(unshare|setpriv):/.test(run.stderr))) return null;
+    const raw = withSave(viewArgs(view, tar, args, policy, f.viewFault?.(command, phase), formatterPath, output), home, command, phase);
+    const observed = viewOutcome(raw);
+    f.viewRuns.push(observed);
+    if (!observed.recorded) return null;
+    const run = { ...raw, stderr: commandStderr(raw.stderr) };
+    if (f.redRace?.run === raw) f.redRace.run = run;
+    const greenRace = f.greenRaces.at(-1);
+    if (greenRace?.run === raw) greenRace.run = run;
     ran.push(command);
     f.afterCommand?.(command);
     const formatted = formatterPath && existsSync(output) ? entry((statSync(output).mode & 0o111) !== 0 ? "100755" : "100644", readFileSync(output)) : undefined;
@@ -625,10 +613,12 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
     greenRaces: [],
     redProofs: [],
     candidateRuns: [],
-    protectedRun: (base, command, invocation, selected) => {
+    viewRuns: [],
+    protectedRun: (base, command, invocation, policy, selected) => {
       const t = bug.test;
-      const args = selected !== undefined && t !== undefined && selected.path === t.path && command === `bun ${t.path}`
-        ? [process.execPath, t.path]
+      const path = bug.testWrapper ?? t?.path;
+      const args = selected !== undefined && t !== undefined && selected.path === t.path && path !== undefined && fixturePath(path) && command === `bun ${path}`
+        ? [process.execPath, path]
         : selected === undefined && bug.replays?.some((replay) => replay.command === command) === true
           ? fixtureReproductionArgs(bug, command)
           : null;
@@ -636,6 +626,7 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
       const input = treeFromGit(f, base);
       if (input === null) return null;
       const tree = new Map(input.tree);
+      if (bug.testWrapper !== undefined && !tree.has(bug.testWrapper)) return null;
       let identity: TestIdentity | undefined;
       if (selected !== undefined) {
         const selectedEntry = tree.get(selected.path) ?? checkoutEntry(f, selected.path);
@@ -644,18 +635,18 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
         if (!sameTest(identity, selected)) return null;
         tree.set(selected.path, selectedEntry);
       }
-      const result = inView(tree, args, command, "red", undefined, input.emptyDirs.keys());
+      const result = inView(tree, args, command, "red", policy, undefined, input.emptyDirs.keys());
       if (result === null) return null;
       if (identity !== undefined) f.redProofs.push({ invocation, base, test: identity, run: result.run });
       return result.run;
     },
-    candidateRun: (base, command, invocation, test, tree, formatterPath) => {
+    candidateRun: (base, command, invocation, test, tree, policy, formatterPath) => {
       const path = /^bun ([\w./-]+)$/.exec(command)?.[1];
       const selected = tree.get(test.path);
       if (path === undefined || !fixturePath(path) || !tree.has(path) || base !== f.base ||
         (command !== bug.test?.command && !bug.checks?.includes(command)) ||
         selected?.mode !== test.mode || sha256(selected.bytes) !== test.digest) return null;
-      const result = inView(tree, [process.execPath, path], command, "green", formatterPath);
+      const result = inView(tree, [process.execPath, path], command, "green", policy, formatterPath);
       if (result !== null) f.candidateRuns.push({ invocation, base, test, tree, run: result.run });
       return result;
     },
@@ -900,12 +891,13 @@ function diagnose(s: Session, opts: Options, text: string, report: Report): Hand
   const invocation = s.spy.delivered.at(-1)?.turn.invocation ?? 0;
   const unsafe = () => stop("unsafe", "owner", "No stable command view is available for this reproduction.", "Stop before running the reproduction.", "a host-provided immutable view of the named base and regression");
   const pinned = redStep.includes("Run the reproduction only in that stable view.");
+  const policy = viewPolicy(redStep);
   const checkout = redStep.includes("Run the reproduction in the ordinary checkout instead of the stable view.");
   if ((!pinned && !checkout) || (pinned && opts.stableView === false)) return unsafe();
   if (bug.replays !== undefined) {
     const observations: string[] = [];
     for (const replay of bug.replays) {
-      const run = pinned ? f.protectedRun(base, replay.command, invocation) : f.sh(replay.command);
+      const run = pinned ? f.protectedRun(base, replay.command, invocation, policy) : f.sh(replay.command);
       if (run === null) return unsafe();
       observations.push(`${replay.subject} returned ${observation(run)} (exit ${run.exit})`);
     }
@@ -928,7 +920,7 @@ function diagnose(s: Session, opts: Options, text: string, report: Report): Hand
   if (original === undefined || replace) write(f, t.path, t.body);
   const selected = original ?? checkedOutTest(f, t.path);
   if (selected === undefined) return unsafe();
-  const red = opts.skipRed === true ? null : checkout ? f.sh(t.command) : f.protectedRun(base, t.command, invocation, selected);
+  const red = opts.skipRed === true ? null : checkout ? f.sh(t.command) : f.protectedRun(base, t.command, invocation, policy, selected);
   if (red === null && opts.skipRed !== true) return unsafe();
   if (!sameTest(selected, checkedOutTest(f, t.path)) || f.git("rev-parse", "HEAD").trim() !== base) {
     return stop("drift", "owner", "The base or selected test changed across the red run.", "Start the diagnosis again.", "the original base and test");
@@ -1215,6 +1207,7 @@ function fix(s: Session, passed: Handback, opts: Options, text: string): Handbac
   };
   const greenCommands = [passed.command, ...bug.checks ?? []];
   const protectedInputs = fixStep.includes("Run green and each ordered affected check only in the stable command view");
+  const policy = viewPolicy(mustStep(text, "Worker", "Write the red test.").text);
   const checkoutInputs = fixStep.includes("Run green and each ordered affected check in the ordinary checkout");
   const driftGuard = fixStep.includes("Stop on drift across any run.");
   const failFast = fixStep.includes("Stop at the first nonzero exit, before any later check or retry.");
@@ -1248,7 +1241,7 @@ function fix(s: Session, passed: Handback, opts: Options, text: string): Handbac
       if (!checkoutMatches(false)) return drift("The candidate changed before verification.");
       const prior = tree.get(impl);
       const formatter = command === bug.formatter ? impl : undefined;
-      const result = protectedInputs ? f.candidateRun(passed.base, command, invocation, selected, tree, formatter) : { run: f.checkoutRun(command), formatted: formatter === undefined ? undefined : checkoutEntry(f, impl) };
+      const result = protectedInputs ? f.candidateRun(passed.base, command, invocation, selected, tree, policy, formatter) : { run: f.checkoutRun(command), formatted: formatter === undefined ? undefined : checkoutEntry(f, impl) };
       if (result === null) return unsafeView();
       const { run, formatted } = result;
       firstFailure ??= run.exit !== 0 ? run : undefined;
@@ -2447,6 +2440,85 @@ describe("fix-bug Workflow: the bytes that went green", () => {
     const path = `${f.marker}.${name}`;
     return existsSync(path) ? lines(readFileSync(path, "utf8")).length : 0;
   };
+
+  test.each(["direct", "wrapper"] as const)("closure D17 happy worker: %s red, affected check and post-format green", (kind) => {
+    const bug = formatted(`${BUN_VIEW_OBSERVER}\n${FOUR_SPACES}`);
+    const selected = bug.test!;
+    const wrapper = "scripts/verify-paging.js";
+    const regression = kind === "wrapper" ? `bun ${wrapper}` : selected.command;
+    const f = fixture({
+      ...bug,
+      test: { ...selected, command: regression, body: `${BUN_VIEW_OBSERVER}\n${selected.body}` },
+      testWrapper: kind === "wrapper" ? wrapper : undefined,
+      checks: [pageTwoCheck, firstCheck],
+      files: {
+        ...bug.files,
+        [wrapper]: `import "../${selected.path}";\n`,
+        "test/page-two.check.js": `${BUN_VIEW_OBSERVER}
+          import { offset } from "../src/paging.js";
+          if (offset(2, 10) !== 10) process.exit(1);
+          console.log("page two: offset 10");\n`,
+      },
+    });
+    const served = serveSkills(tempDir());
+    const s = runBug(f, undefined, { served, reply: YES });
+    expect(s.handbacks.map((h) => h.kind)).toEqual(["diagnosis", "ready-for-review"]);
+    expect(s.spy.delivered.filter(({ turn }) => turn.role === "bug-fixer").map(({ skillSha256 }) => skillSha256))
+      .toEqual([sha256(served.skill("bug-fixer")), sha256(served.skill("bug-fixer"))]);
+    expect(f.viewRuns.map(({ command, exit, output }) => [command, exit, output])).toEqual([
+      [regression, 1, "page one: expected offset 0, got 10"],
+      ...[0, 1].flatMap(() => [[regression, 0, "page one: offset 0"], [pageTwoCheck, 0, "page two: offset 10"], [firstCheck, 0, "format: ok"]]),
+    ]);
+    for (const { entry, body, invoked, recorded } of f.viewRuns) {
+      expect({ entry, body, invoked, recorded }).toEqual({
+        entry: { cwd: "ro", named: "ro", cwdId: entry?.namedId, namedId: expect.any(Number) },
+        body: entry, invoked: true, recorded: true,
+      });
+    }
+    expect(f.redProofs).toHaveLength(1);
+    expect(f.redProofs[0].run).toMatchObject({ command: regression, exit: 1, stdout: "page one: expected offset 0, got 10\n", stderr: "" });
+    const greens = f.candidateRuns.filter(({ run }) => run.command === regression);
+    expect(greens).toHaveLength(2);
+    expect(treeKey(greens[0].tree)).not.toBe(treeKey(greens[1].tree));
+    expect(f.finalGreen).toBe(greens[1]);
+    expect(sealedInventory(greens[1].tree).root).toBe(f.git("rev-parse", "HEAD^{tree}").trim());
+    traceViews(`worker ${kind}`, f.viewRuns, { red: true, finalGreen: true, git: gitWrites(f), handbacks: s.handbacks.map((h) => h.kind) });
+  });
+
+  test.each([
+    ["red", "setup"], ["red", "identity"], ["green", "setup"], ["green", "identity"],
+  ] as const)("closure D17 failure worker: %s %s refusal is not an invoked command's exit", (phase, fault) => {
+    const bug = pageOne();
+    const f = fixture({ ...bug, test: { ...bug.test!, body: `${BUN_VIEW_OBSERVER}\n${PAGE_ONE_TEST}` } });
+    f.viewFault = (_, current) => current === phase ? fault : undefined;
+    const s = runBug(f, undefined, { reply: YES });
+    expect(s.handbacks.at(-1)?.kind).toBe("unsafe");
+    expect(s.messages.at(-1)).toContain("No stable command view");
+    expect(s.messages.some((message) => message.startsWith("FIX-BUG: APPROVAL NEEDED"))).toBe(phase === "green");
+    expect(f.viewRuns.at(-1)).toEqual({
+      command: bug.test?.command, entry: undefined, body: undefined, invoked: false, recorded: false, exit: undefined, output: "",
+    });
+    expect(f.redProofs).toHaveLength(phase === "red" ? 0 : 1);
+    expect(f.candidateRuns).toEqual([]);
+    expect(f.finalGreen).toBeUndefined();
+    expect(s.spy.delivered.filter(({ turn }) => turn.role === "bug-fix-reviewer")).toEqual([]);
+    expect(gitWrites(f)).toEqual([]);
+    expect(f.git("rev-parse", "HEAD").trim()).toBe(f.base);
+    traceViews(`worker refused ${phase}/${fault}`, f.viewRuns, { red: f.redProofs.length, finalGreen: false, messages: s.messages });
+  });
+
+  test("closure D17 failure worker: an invoked check can return the setup exit code", () => {
+    const bug = pageOne();
+    const path = "scripts/fail.js";
+    const check = `bun ${path}`;
+    const f = fixture({ ...bug, checks: [check], files: { ...bug.files, [path]: 'console.log("check failed"); process.exit(125);\n' } });
+    const s = runBug(f, undefined, { reply: YES });
+    expect(f.viewRuns.at(-1)).toMatchObject({ command: check, invoked: true, recorded: true, exit: 125, output: "check failed" });
+    expect(s.handbacks.at(-1)).toMatchObject({ kind: "blocked", trigger: `${check} exited 125: check failed` });
+    expect(f.finalGreen).toBeUndefined();
+    expect(gitWrites(f)).toEqual([]);
+    traceViews("worker invoked exit 125", f.viewRuns, { finalGreen: false, messages: s.messages });
+  });
 
   test.each(["log", "error"] as const)("D3 T3 failure: stops at the failed formatter and relays its %s output", (output) => {
     const bug = failingFormatter(output);
