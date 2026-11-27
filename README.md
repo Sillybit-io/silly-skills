@@ -137,6 +137,7 @@ Add `--global` to either command for a user-wide install.
 | run one review round, or decide round by round | plan-reviewer | the plan-reviewer subagent |
 | build a reviewed plan | plan-builder | the main session: say "build this plan" |
 | change a plan that is being built | plan-builder, in the building session: say what to change | the building session: say what to change |
+| fix a small bug | none: say "fix bug" in the main session, such as Build | the main session: say "fix bug" |
 
 The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. `bug-fixer` and `bug-fix-reviewer` are launched by the main session that loads the `fix-bug` skill. `tech-writer` and `ui-engineer` are called by `@` mention. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
 
@@ -156,6 +157,34 @@ The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agen
 | ui-engineer | subagent | no | none |
 
 In OpenCode, the launching agent's `subagent` rules decide, read in order with the last matching rule winning, and the child runs under its own rules; the launch depth is 1 by default, so a child launches nothing, and a higher `subagent_depth` setting allows more levels. In Claude Code, `Agent` in `tools` turns launching on, and the prompt says which agents may be launched, because a type list binds only an agent run as the main thread; launches reach three levels below the main conversation by default. In Cursor, only the prompt holds the rule, since a subagent file has no launch field: its `readonly` field limits writes, and hooks or tool policies outside the file can block a launch; the main agent and its direct subagents may launch, and a subagent launched by a subagent may not. A plan-builder child launches no agent: it is the same agent, launched for one job, and OpenCode's rules cannot tell it from its coordinator, so the prompt holds this rule.
+
+### Fix a small bug
+
+`fix-bug` fixes one small bug, and your main session coordinates the whole run. Install both skills, and both personas for your tool:
+
+```bash
+npx skills add Sillybit-io/silly-skills --skill fix-bug --skill bug-fix-review
+curl -fsSL https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/scripts/agent-install.sh | sh -s -- --tool opencode --agent bug-fixer,bug-fix-reviewer
+```
+
+Swap `opencode` for `claude-code` or `cursor`. Then say "fix bug" in your main session and give it the report: a description, an issue, a log, a CI failure, a failing test, or a screenshot. In OpenCode there is no agent to switch to: stay in your main session, such as Build. That session loads `fix-bug`, launches `bug-fixer` to find the cause, and after the fix launches a fresh `bug-fix-reviewer`. You can also `@`-mention either child in OpenCode, or call it by name in Claude Code and Cursor, like any subagent. That is not the way to start a fix: a child started on its own has no parent to check its limits, ask for your approval, or launch the review.
+
+Before each launch, the main session checks that the child cannot launch an agent. Before the review, it also checks that the reviewer cannot write. In OpenCode and Claude Code, the installed file shows this. In Cursor it cannot: a subagent file has no launch field, and `readonly` does not limit Task or the MCP tools a child inherits. So installing the two Cursor files is not enough for a launch. The main session needs trusted evidence from Cursor itself that Task and every other launch tool are blocked for that child. For the reviewer, it also needs evidence that the child holds only read-only tools: no MCP tool that writes and no unrestricted shell. The wrapper file, the child's own promise, and the main session's tool list do not count. Without that evidence, the main session replies `FIX-BUG: INCOMPLETE (<what is missing>)`. It launches nothing, changes no policy, and runs no probe.
+
+You approve once, in the main session. Until then, the only file the child may add is a regression test that fails for the reported reason. The message `FIX-BUG: APPROVAL NEEDED (<bugRef>)` shows that test, its command, the observed failure, the cause, the scope, and the proposed edit. Reply yes to apply the edit, or no to stop; the test stays either way. Only that yes counts. A permission prompt, an issue comment, a hedged reply, or a yes to an earlier diagnosis does not.
+
+The run ends with one of these lines:
+
+| Line | What it means |
+| --- | --- |
+| `FIX-BUG: FIXED (<branch> at <head>)` | A fresh `bug-fix-reviewer` returned `PASS` for that exact commit. The new branch `fix/<bugRef>` adds one local commit to the base: the fix, the test, and the note `docs/bugs/<bugRef>.md`. Read it with `git show <head>`. |
+| `FIX-BUG: CHANGES NEEDED (<file:line>)` | The reviewer found a problem; the line names the first one's file and line. The commit stays on its local branch, and the bug is not reported fixed. |
+| `FIX-BUG: INCOMPLETE (<what is missing>)` | A restriction or a piece of evidence could not be shown; the line names it. The run launches nothing more, and the bug is not reported fixed. What the run made before the stop stays as it is: nothing yet, the red test, or the unreviewed local commit. |
+| `FIX-BUG: STOPPED (<kind>; <bugRef>)` | The run stopped. The lines below it give the reason and the next action. |
+
+A verdict covers one commit only: a later commit needs a new review. Nothing is pushed. Saying "fix bug" and your yes never cover a push, a pull request, a tracker update, or a release; those stay your own steps.
+
+The next action is planning when the stop is `scope` and names `plan-writer` as the next role. That stop means the fix needs a strict area (security, sign-in, permissions, production, shared services, or stored data and migrations), a second implementation file or package, a dependency, a refactor, or a public-interface change. The stop names the paths it left untouched. Give that evidence to `plan-writer`, or to `plan-loop` to write and review the plan; a plan is still reviewed before anything is built. An `unclear` stop asks instead for the one answer that tells the possible causes apart.
 
 ### Models these skills were designed around
 
