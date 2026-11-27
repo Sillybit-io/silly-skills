@@ -1,0 +1,366 @@
+/** Offline interpreter for the admitted reviewer Workflow and its delivered package. */
+import { displayPath, inconsistentPatch, type CheckedDiff, type ReviewPackage } from "./served-skills.ts";
+
+/** The text of one `## ` section, without its heading. */
+export function section(text: string, title: string): string {
+  const all = text.split("\n");
+  const start = all.indexOf(`## ${title}`);
+  if (start === -1) throw new Error(`the skill has no ## ${title} section`);
+  const end = all.findIndex((line, i) => i > start && /^## /.test(line));
+  return all.slice(start + 1, end === -1 ? undefined : end).join("\n");
+}
+
+export type Role = "Parent" | "Worker" | "Reviewer";
+/** One numbered step of `## Workflow`: its role, its number, its bold label, its text, and its lines [start, end) in the file. */
+type Step = { role: Role; number: number; label: string; text: string; start: number; end: number };
+
+/** The numbered steps under each Workflow role. A step runs on over its indented and blank lines. */
+export function workflowSteps(text: string): Step[] {
+  const all = text.split("\n");
+  const steps: Step[] = [];
+  let inWorkflow = false;
+  let role: Role | null = null;
+  let current: Step | null = null;
+  const close = (): void => {
+    if (current !== null) {
+      while (current.end > current.start + 1 && all[current.end - 1].trim() === "") current.end--;
+      current.text = all.slice(current.start, current.end).join("\n").replace(/^\d+\. /, "");
+    }
+    current = null;
+  };
+  for (let i = 0; i < all.length; i++) {
+    const line = all[i];
+    if (/^## /.test(line)) {
+      close();
+      inWorkflow = line === "## Workflow";
+      role = null;
+      continue;
+    }
+    if (!inWorkflow) continue;
+    if (/^### /.test(line)) {
+      close();
+      role = line.startsWith("### Parent") ? "Parent" : line.startsWith("### Worker") ? "Worker" : line.startsWith("### Reviewer") ? "Reviewer" : null;
+      continue;
+    }
+    if (role === null) continue;
+    const item = /^(\d+)\. \*\*([^*]+)\*\*/.exec(line);
+    if (item) {
+      close();
+      current = { role, number: Number(item[1]), label: item[2], text: "", start: i, end: i + 1 };
+      steps.push(current);
+      continue;
+    }
+    if (current !== null && (line.trim() === "" || /^\s+\S/.test(line))) {
+      (current as Step).end = i + 1;
+      continue;
+    }
+    close();
+  }
+  close();
+  return steps;
+}
+
+export function findStep(text: string, role: Role, label: string): Step | undefined {
+  return workflowSteps(text).find((s) => s.role === role && s.label === label);
+}
+
+export function mustStep(text: string, role: Role, label: string): Step {
+  const found = findStep(text, role, label);
+  if (found === undefined) throw new Error(`the Workflow has no ${role} step **${label}**`);
+  return found;
+}
+
+const lines = (text: string): string[] => text.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+
+/** The lines of the step's `text` block, without their indent. */
+function blockLines(stepText: string): string[] {
+  const m = /^[ \t]*```text\n([\s\S]*?)^[ \t]*```[ \t]*$/m.exec(stepText);
+  if (m === null) throw new Error("the step has no text block");
+  return lines(m[1]);
+}
+
+/** A number the step's text sets as a budget. */
+export function budget(stepText: string, pattern: RegExp): number {
+  const m = pattern.exec(stepText);
+  if (m === null) throw new Error(`the step sets no budget matching ${pattern}`);
+  return Number(m[1]);
+}
+
+/** The package fields, in order, from the text block of Take the package. */
+export function packageFields(text: string): string[] {
+  return blockLines(mustStep(text, "Reviewer", "Take the package.").text).map((line) => /^([a-z]+):/.exec(line)?.[1] ?? "");
+}
+
+/** The fields of the review block, in order, from Output format. */
+export function reviewFields(text: string): string[] {
+  const block = /```text\nBUG-FIX-REVIEW\n([\s\S]*?)```/.exec(section(text, "Output format"));
+  if (block === null) throw new Error("Output format has no BUG-FIX-REVIEW block");
+  return lines(block[1]).map((line) => /^([a-z]+):/.exec(line)?.[1] ?? "");
+}
+
+/** The fields the note must hold, from Judge the note. */
+export function noteFields(stepText: string): string[] {
+  const m = /four fields: ([^.]+)\./.exec(stepText);
+  if (m === null) throw new Error("Judge the note names no fields");
+  return m[1].split(/,\s*/).map((name) => name.replace(/^and\s+/, "").trim());
+}
+
+/** What a real reviewer judges for itself about one bug. */
+export type Judge = {
+  /** The fixture lines that set up and check the reported behavior. */
+  covers: string;
+  /** What a red run must show: the expected and actual values the report implies. */
+  red: RegExp;
+  /** What a green run of the test shows. */
+  green: string;
+  /** The lines the fix removes and adds, in its one implementation file. */
+  fix: { path: string; removed: string[]; added: string[]; ignoreIndent?: boolean };
+};
+
+type DiffLine = { path: string; sign: "+" | "-"; line: number; text: string };
+
+/** The changed lines of a `git diff`, each with its file and its line: at head for an added line, at base for a removed one. */
+export function changedLines(diff: string): DiffLine[] {
+  const out: DiffLine[] = [];
+  let oldPath = "";
+  let newPath = "";
+  let inHunk = false;
+  let oldLine = 0;
+  let newLine = 0;
+  for (const raw of diff.split("\n")) {
+    if (raw.startsWith("diff --git ")) {
+      inHunk = false;
+      oldPath = "";
+      newPath = "";
+      continue;
+    }
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
+    if (hunk) {
+      inHunk = true;
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      continue;
+    }
+    if (!inHunk) {
+      if (raw.startsWith("--- a/")) oldPath = raw.slice(6);
+      if (raw.startsWith("+++ b/")) newPath = raw.slice(6);
+      continue;
+    }
+    if (raw.startsWith("+")) out.push({ path: newPath, sign: "+", line: newLine++, text: raw.slice(1) });
+    else if (raw.startsWith("-")) out.push({ path: oldPath, sign: "-", line: oldLine++, text: raw.slice(1) });
+    else if (raw.startsWith(" ")) {
+      oldLine++;
+      newLine++;
+    }
+  }
+  return out;
+}
+
+export type Committed = { bytes: string; sha256: string };
+type Package = ReviewPackage;
+export type Review = Record<string, string>;
+
+const ENTRY_SOURCE = "Start with `diff.entries`, not the patch headers.";
+export const ENTRY_REVIEW = `${ENTRY_SOURCE} Judge every independent changed entry, including changes with no lines. An unrelated empty file, an unrelated mode change, or either unrelated path of a rename is still a change. Give each such finding its exact path. Use the path alone for a whole-file or metadata change; don't invent a line or require a hunk.`;
+const NOTE_SYMPTOM = "Compare Symptom with `report`. Check all values the note claims, including both ends of any range.";
+const NOTE_CAUSE_FIX = "Compare Root cause and Fix with the regression and the before-and-after implementation, not with each other.";
+const NOTE_PATH_CLAIM = "Compare the Test line's claimed path with `test`.";
+export const NOTE_COMMAND = "Compare the Test line's claimed invocation with `red.command`. Equal outputs do not prove the same invocation.";
+const NOTE_RESULTS = "Check any claimed run results against `red.failure` and `green`. A passing run does not substantiate a claimed mismatch.";
+export const NOTE_EVIDENCE = `${NOTE_SYMPTOM} ${NOTE_CAUSE_FIX} ${NOTE_PATH_CLAIM} ${NOTE_COMMAND} ${NOTE_RESULTS}`;
+
+/** Read the claimed path and invocation, not the prose around the two values. */
+function noteTestClaim(value: string) {
+  const invocation = value.match(/`(bun [^`]+)`/)?.[1] ?? value.match(/\b(bun +.+?)(?=[.!?;](?:\s|$)|$)/)?.[1];
+  const named = value.match(/`([\w./-]+\.js)`/)?.[1] ?? value.match(/\b([\w./-]+\.js)(?=[.!?;,]|\s|$)/)?.[1];
+  return { invocation, named };
+}
+
+/** Interpret the paging fixture's claims, not its example sentences. */
+function describesSymptom(claim: string, report: string): boolean {
+  const shown = /\bpage (\d+) shows rows (\d+)–(\d+) instead of rows (\d+)–(\d+)/i.exec(report);
+  if (shown === null) return false;
+  const [, page, actualStart, actualEnd, expectedStart, expectedEnd] = shown;
+  const pageName = page === "1" ? "(?:page (?:1|one)|first page)" : `page ${page}`;
+  const rows = /\brows? (\d+)(?:\s*(?:[–—-]|to|through)\s*(\d+))?.*?\b(?:instead of|not|rather than|should (?:start|begin) at) (?:rows? )?(\d+)(?:\s*(?:[–—-]|to|through)\s*(\d+))?/i.exec(claim);
+  if (rows === null) return false;
+  return /\borders\b/i.test(claim) && new RegExp(`\\b${pageName}\\b`, "i").test(claim) &&
+    rows[1] === actualStart && (rows[2] === undefined || rows[2] === actualEnd) &&
+    rows[3] === expectedStart && (rows[4] === undefined || rows[4] === expectedEnd);
+}
+
+function describesPagingEdit(claim: string, field: string, committed: Committed, read: DiffLine[], judge: Judge): boolean {
+  const code = (sign: "-" | "+") => read.find((line) => line.path === judge.fix.path && line.sign === sign && line.text.includes("return "))?.text ?? "";
+  const before = code("-");
+  const after = code("+");
+  if (!committed.bytes.includes(judge.covers)) return false;
+  if (field === "Root cause") {
+    const oneBased = /\bone-based\b|\b(?:pages?|numbering) start(?:s|ing|ed)? at (?:one|1)\b|\bfirst page (?:is|was) (?:one|1)\b/i.test(claim);
+    const usedAsZeroBased = /\b(?:as|like) (?:an? )?zero-based\b/i.test(claim);
+    const multipliedPage = /\bmultipli\w*\s+(?:the )?page(?: number)?\s+by\s+(?:the )?page size\b|\bpage\s*[*×]\s*(?:page )?size\b/i.test(claim);
+    const skippedAdjustment = /\bwithout (?:first )?(?:adjust(?:ing|ment)|convert(?:ing|sion)|subtract(?:ing|ion)|accounting|correct(?:ing|ion))\b|\bdid not (?:subtract|adjust|account for|convert)\b/i.test(claim);
+    return /return page \* size;/.test(before) && oneBased && (usedAsZeroBased || (multipliedPage && skippedAdjustment));
+  }
+  return /return \(page - 1\) \* size;/.test(after) &&
+    /(?:subtract (?:one|1) from the page|convert the page to a zero-based index).+(?:before|then).+(?:multiplying|scaling).+page size/i.test(claim);
+}
+
+function falseRunClaim(claim: string, red: Partial<{ command: string; failure: string }> | undefined, green: string, judge: Judge): boolean {
+  const output = (phase: string) => phase.toLowerCase() === "red" ? red?.failure ?? "" : green;
+  for (const [, phase, negative, outcome] of claim.matchAll(/\b(red|green) (did not )?(pass(?:ed)?|fail(?:ed)?)\b/gi)) {
+    const result = output(phase);
+    const observed = phase.toLowerCase() === "red" ? (judge.red.test(result) ? "fail" : undefined) : result === judge.green ? "pass" : undefined;
+    if (observed !== undefined && (outcome.toLowerCase().startsWith(observed) === Boolean(negative))) return true;
+  }
+  for (const [, phase, expected, actual] of claim.matchAll(/\b(red|green) (?:[^.;]*? )?expected offset (\d+), got (\d+)/gi)) {
+    const observed = /expected offset (\d+), got (\d+)/i.exec(output(phase));
+    if (observed === null || observed[1] !== expected || observed[2] !== actual) return true;
+  }
+  for (const [, phase, actual] of claim.matchAll(/\b(red|green) (?:[^.;]*? )?(?:got|returned|reported|observed) (?:an? )?offset (?:of )?(\d+)/gi)) {
+    const observed = /\b(?:got|returned|reported|observed) (?:an? )?(?:offset (?:of )?)?(\d+)\b/i.exec(output(phase));
+    if (observed === null || observed[1] !== actual) return true;
+  }
+  return false;
+}
+
+/** The bug-fix-reviewer, following the review Workflow in `text`. It sees the package and nothing else. */
+export function review(text: string, pkg: Package, judge: Judge): Review {
+  const value = (field: string): string => (typeof pkg[field] === "string" ? (pkg[field] as string) : "");
+  const present = (field: string): boolean => typeof pkg[field] === "object" ? pkg[field] !== null : value(field) !== "";
+  const findings: string[] = [];
+  const asks: string[] = [];
+  const verdictStep = mustStep(text, "Reviewer", "Return the verdict.").text;
+  const block = (verdict: string, reason: string, missing: string[]): Review => {
+    const values: Review = {
+      verdict,
+      base: value("base") || "none",
+      head: value("head") || "none",
+      findings: findings.length === 0 ? "none" : findings.slice(0, budget(verdictStep, /at most (\d+) findings/)).join("; "),
+      missing: missing.length === 0 ? "none" : missing.join("; "),
+      reason,
+    };
+    const out: Review = {};
+    for (const field of reviewFields(text)) {
+      if (!(field in values)) throw new Error(`the test has no value for the review field ${field}`);
+      out[field] = values[field];
+    }
+    return out;
+  };
+
+  // Take the package.
+  const absent = packageFields(text).filter((field) => !present(field));
+  const take = mustStep(text, "Reviewer", "Take the package.").text;
+  const red = pkg.red !== null && typeof pkg.red === "object" ? pkg.red as Partial<{ command: string; failure: string }> : undefined;
+  const diff = pkg.diff !== null && typeof pkg.diff === "object" ? pkg.diff as CheckedDiff : undefined;
+  if (take.includes("Require both `red.command` and `red.failure`") && !absent.includes("red")) {
+    if (typeof red?.command !== "string" || !red.command.trim()) absent.push("red.command");
+    if (typeof red?.failure !== "string" || !red.failure.trim()) absent.push("red.failure");
+  }
+  if (take.includes("Require `diff.entries` and `diff.patch` to agree") && !absent.includes("diff")) {
+    if (!Array.isArray(diff?.entries)) absent.push("diff.entries");
+    if (!diff?.patch) absent.push("diff.patch");
+    if ((present("base") && diff?.base !== value("base")) || (present("head") && diff?.head !== value("head"))) absent.push("diff comparison base/head");
+  }
+  if (absent.length > 0) return block("INCOMPLETE", "The package lacks evidence the review needs.", absent);
+  const inconsistent = diff === undefined ? undefined : inconsistentPatch(diff);
+  if (inconsistent !== undefined) return block("INCOMPLETE", "The patch and changed entries disagree.", [inconsistent]);
+  const committed = pkg.committed as Committed;
+  const [base, head, test, note] = [value("base"), value("head"), value("test"), value("note")];
+
+  // Check the identity.
+  if (findStep(text, "Reviewer", "Check the identity.") !== undefined && value("digest") !== committed.sha256) {
+    findings.push(`${test} — the committed test's SHA-256 is not the digest the owner approved`);
+  }
+
+  const diffStep = findStep(text, "Reviewer", "Judge the diff.");
+  const changes = changedLines(diff?.patch ?? "");
+  const limit = diffStep === undefined ? changes.length : budget(diffStep.text, /up to (\d+) changed lines/);
+  const read = changes.slice(0, limit);
+  const unread = changes.slice(read.length);
+  const unreadOn = (path: string) => unread.some((change) => change.path === path);
+
+  // Judge the regression only when its changed lines are within budget.
+  if (findStep(text, "Reviewer", "Judge the regression.") !== undefined && !unreadOn(test) && !unreadOn(judge.fix.path)) {
+    const assertion = judge.covers.split("\n");
+    const at = committed.bytes.split("\n").findIndex((_, start, lines) => assertion.every((line, offset) => line === lines[start + offset]));
+    if (at === -1) findings.push(`${test} — the test does not check the reported behavior`);
+    else if (!judge.red.test(red?.failure ?? "")) {
+      if (/expected .+ got /.test(red?.failure ?? "")) findings.push(`${test}:${at + assertion.length} — the red run does not fail for the reported reason`);
+      else asks.push(`the output of ${red?.command} with ${head}:${test} against the code at ${base}, in an isolated copy`);
+    }
+    if (value("green") !== judge.green) asks.push(`the output of ${red?.command} with ${head}:${test} against the code at ${head}, in an isolated copy`);
+  }
+
+  // Judge the diff: up to the read limit. A line past it is unchecked, not a finding, and nothing that rests on it is judged.
+  const unreadIsUnchecked = diffStep === undefined || diffStep.text.includes("unchecked, not a finding");
+  const unchecked = unread.length === 0 || !unreadIsUnchecked ? [] : [`${unread.length} unread changed lines from ${unread[0].path}:${unread[0].line}`];
+  if (diffStep !== undefined) {
+    if (diffStep.text.includes(ENTRY_SOURCE)) {
+      const textPaths = new Set(changes.map((change) => change.path));
+      for (const entry of diff?.entries ?? []) {
+        const path = displayPath(entry.pathHex);
+        const metadata = entry.old !== undefined && entry.new !== undefined &&
+          (entry.old.mode !== entry.new.mode || entry.old.type !== entry.new.type);
+        const owned = path === test || path === note || path === judge.fix.path;
+        if (metadata || (!owned && !textPaths.has(path))) findings.push(`${path} — a change the fix does not need`);
+      }
+    }
+    // A Workflow without that rule makes the limit itself a finding, at the first file.
+    if (unread.length > 0 && !unreadIsUnchecked) findings.push(`${changes[0].path} — ${changes.length} changed lines are more than one small fix`);
+    const content = (line: string) => judge.fix.ignoreIndent ? line.trimStart() : line;
+    for (const c of read) {
+      if (c.path === test || c.path === note) continue;
+      const fixLines = c.sign === "-" ? judge.fix.removed : judge.fix.added;
+      if (c.path !== judge.fix.path || !fixLines.includes(content(c.text))) findings.push(`${c.path}:${c.line} — a change the fix does not need`);
+    }
+    const made = (sign: "+" | "-", texts: string[]): boolean => texts.every((t) => read.some((c) => c.path === judge.fix.path && c.sign === sign && content(c.text) === t));
+    if (unread.length === 0 && (!made("-", judge.fix.removed) || !made("+", judge.fix.added))) findings.push(`${judge.fix.path} — the diff does not remove the cause`);
+  }
+
+  // Judge the note, when every line of it was read.
+  const noteStep = findStep(text, "Reviewer", "Judge the note.");
+  if (noteStep !== undefined && !unreadOn(note)) {
+    const added = read.filter((c) => c.path === note && c.sign === "+");
+    const entry = diff?.entries.find((changed) => changed.pathHex === Buffer.from(note).toString("hex"));
+    if (entry?.new === undefined || entry.old !== undefined) asks.push(`${head}:${note}`);
+    else {
+      const fields = added.flatMap((line) => {
+        const match = /^- (Symptom|Root cause|Fix|Test):\s*(.*)$/.exec(line.text);
+        return match === null ? [] : [{ ...line, label: match[1], claim: match[2] }];
+      });
+      for (const name of noteFields(noteStep.text)) {
+        const field = fields.find((line) => line.label === name);
+        if (field === undefined || field.claim.trim() === "") {
+          const at = field === undefined ? note : `${note}:${field.line}`;
+          findings.push(`${at} — the note has no ${name} field`);
+          continue;
+        }
+        const at = `${note}:${field.line}`;
+        if (name === "Symptom" && noteStep.text.includes(NOTE_SYMPTOM) && !describesSymptom(field.claim, value("report"))) {
+          findings.push(`${at} — Symptom disagrees with the report`);
+        } else if ((name === "Root cause" || name === "Fix") && noteStep.text.includes(NOTE_CAUSE_FIX) &&
+          !unreadOn(test) && !unreadOn(judge.fix.path) && !describesPagingEdit(field.claim, name, committed, read, judge)) {
+          findings.push(`${at} — ${name} disagrees with the regression and implementation`);
+        } else if (name === "Test") {
+          const claim = noteTestClaim(field.claim);
+          if ((noteStep.text.includes(NOTE_PATH_CLAIM) && claim.named !== test) ||
+            (noteStep.text.includes(NOTE_COMMAND) && claim.invocation !== red?.command)) {
+            findings.push(`${at} — Test does not name the approved regression path and invocation`);
+          }
+        }
+        if (noteStep.text.includes(NOTE_RESULTS) && falseRunClaim(field.claim, red, value("green"), judge)) {
+          findings.push(`${at} — ${name} claims a result the runs do not show`);
+        }
+      }
+    }
+  }
+
+  // Ask through the parent.
+  const askStep = findStep(text, "Reviewer", "Ask through the parent.");
+  const missing = [...(askStep === undefined ? [] : asks.slice(0, budget(askStep.text, /at most (\d+) items/))), ...unchecked];
+
+  // Return the verdict.
+  if (findings.length > 0) return block("CHANGES NEEDED", "The commit needs a change before the bug can be called fixed.", missing);
+  if (missing.length > 0) return block("INCOMPLETE", unchecked.length > 0 ? "Part of the diff is past the read limit, so the review cannot cover it." : "The package does not show what the test compared.", missing);
+  return block("PASS", "The committed test is the approved one, it fails on base and passes at head for the reported reason, and the diff holds only the fix, the test, and the note.", []);
+}

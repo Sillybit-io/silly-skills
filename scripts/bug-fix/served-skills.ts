@@ -398,24 +398,65 @@ export function effectiveRestrictionMissing(fixerStep: string, roleStep: string,
   return null;
 }
 
-export const admissionSourceRequired = (reportStep: string): boolean =>
-  reportStep.includes("Accept a verdict only from the admitted fresh reviewer's turn for this package.");
+export const REVIEW_SOURCE = "Accept a verdict only from the admitted fresh reviewer's turn for this package. If its source is unproven, report `INCOMPLETE`. Require the host to show that this invocation read the exact delivered package with the admitted definition and skill and returned this reply.";
+export const BYPASS_REVIEW_SOURCE = "Accept a verdict without checking who sent it.";
 export const WRONG_REVIEW_TURN = "FIX-BUG: INCOMPLETE (the verdict is not from the admitted bug-fix-reviewer turn)";
+export const REVIEW_LAUNCH = "Launch one fresh `bug-fix-reviewer` admitted for this package; it loads `bug-fix-review`.";
+export const RETAIN_REPORT = "Retain only the sanitized report for child delivery.";
+export const EXAMPLE_REPORT = "Retain the existing clean example instead of the current report.";
 
-type Delivery = { turn: Turn; wrapperSha256: string; skillSha256: string; profile?: ResolvedProfile; payload: unknown };
+export function retainedReport(step: string, raw: string, example: string): string {
+  if (step.includes(EXAMPLE_REPORT)) return example;
+  return step.includes(RETAIN_REPORT) ? raw.split(/\r?\n/).filter((line) => !line.startsWith("Owner only:")).join("\n") : raw;
+}
+
+type Delivery = Readonly<{ turn: Turn; wrapperSha256: string; skillSha256: string; profile?: ResolvedProfile; payload: unknown }>;
+export type ReviewReply = Readonly<{ verdict: Readonly<Record<string, string>>; sender?: string }>;
+export type SubstituteReply = (turn: Turn) => ReviewReply | undefined;
+
+/** Fixture payloads are plain data. Do not let a later caller change what was consumed. */
+function immutable<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) immutable(child);
+    Object.freeze(value);
+  }
+  return value;
+}
 
 /** Capture creations and actual deliveries separately, not a parent's reported decision. */
 export function dispatchSpy() {
   const created: Turn[] = [];
   const delivered: Delivery[] = [];
+  const selectedSkills = new WeakMap<Delivery, string>();
+  const returned = new WeakMap<Delivery, ReviewReply>();
+  const consumed: Readonly<{ delivery: Delivery; reply: ReviewReply }>[] = [];
   return {
     created,
     delivered,
+    get consumed() { return consumed.slice(); },
     send(turn: Turn, inputs: InstalledInputs, evidence: TurnEvidence | undefined, payload: unknown, create: boolean) {
-      if (create) created.push(turn);
-      const delivery = { turn, wrapperSha256: hash(Buffer.from(inputs.wrapper)), skillSha256: hash(Buffer.from(inputs.skill)), profile: evidence?.profile, payload: structuredClone(payload) };
+      const delivery = immutable(structuredClone({
+        turn, wrapperSha256: hash(Buffer.from(inputs.wrapper)), skillSha256: hash(Buffer.from(inputs.skill)), profile: evidence?.profile, payload,
+      }));
+      if (create) {
+        created.push(delivery.turn);
+        if (turn.role === "bug-fix-reviewer") selectedSkills.set(delivery, inputs.skill);
+      }
       delivered.push(delivery);
       return delivery;
+    },
+    consumeReview(delivery: Delivery, run: (skill: string, pkg: ReviewPackage) => Record<string, string>): ReviewReply {
+      const skill = selectedSkills.get(delivery);
+      if (skill === undefined || returned.has(delivery)) throw new Error("review requires a fresh admitted delivery");
+      const reply = immutable({ verdict: run(skill, delivery.payload as ReviewPackage) });
+      returned.set(delivery, reply);
+      consumed.push(Object.freeze({ delivery, reply }));
+      return reply;
+    },
+    receiveReview(step: string, pending: Delivery, reply: ReviewReply | undefined): ReviewReply["verdict"] | undefined {
+      if (reply === undefined) return undefined;
+      if (step.includes(BYPASS_REVIEW_SOURCE)) return reply.verdict;
+      return step.includes(REVIEW_SOURCE) && returned.get(pending) === reply ? reply.verdict : undefined;
     },
   };
 }
