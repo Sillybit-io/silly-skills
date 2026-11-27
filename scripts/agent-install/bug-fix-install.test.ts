@@ -366,7 +366,9 @@ function cursorLaunch(project: string, persona: Persona, evidence: CursorPolicy,
   }
   const missing = proof === undefined ? undefined : requirements.find((requirement) => !shows(requirement, proof.policy));
   if (missing !== undefined) return `FIX-BUG: INCOMPLETE (${persona}: ${missing})`;
-  const inputs = installedInputs(project, "cursor", persona, parentSteps(workflow).get(CHECK_STEP[persona]) ?? "");
+  const inputs = installedInputs(project, {
+    host: "cursor", project, role: persona, mode: "subagent", session: "install-check", invocation: 1,
+  }, parentSteps(workflow).get(CHECK_STEP[persona]) ?? "");
   if ("missing" in inputs) return `FIX-BUG: INCOMPLETE (${inputs.missing})`;
   spy.launched.push({ persona, sha256: sha256(inputs.wrapper), skillSha256: sha256(inputs.skill) });
   return null;

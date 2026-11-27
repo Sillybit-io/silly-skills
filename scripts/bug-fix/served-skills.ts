@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node
 import { join } from "node:path";
 import { effect, OPENCODE_BASE_POLICY, patternMatches, type Rule } from "../agent-permissions/effect.ts";
 import { parseFrontmatter } from "../catalogue/validate.ts";
+import { review, reviewerWorkflowUsable } from "./detached-review.ts";
 
 const repo = join(import.meta.dir, "..", "..");
 export const ROLES = ["bug-fixer", "bug-fix-reviewer"] as const;
@@ -15,7 +16,7 @@ const ROLE_SKILL = { "bug-fixer": "fix-bug", "bug-fix-reviewer": "bug-fix-review
 const PROJECT_SKILLS = { "claude-code": [".claude"], opencode: [".agents", ".opencode"], cursor: [".agents", ".cursor"] };
 
 /** Install into the caller's private temporary directory using only this clone. */
-export function serveSkills(root: string, tool: HostTool = "opencode") {
+export function serveSkills(root: string, tool: HostTool = "opencode", separateNamedSkills = false) {
   const project = join(root, "project");
   const home = join(root, "home");
   const bin = join(root, "bin");
@@ -33,6 +34,22 @@ export function serveSkills(root: string, tool: HostTool = "opencode") {
   if (run.exitCode !== 0 || existsSync(log)) throw new Error(`detached ${tool} install failed: ${run.stdout}${run.stderr}`);
   for (const skill of Object.values(ROLE_SKILL)) cpSync(join(repo, "skills/engineering", skill), join(project, SKILLS[tool], skill), { recursive: true });
   const projectSkillPath = (role: Persona) => join(project, SKILLS[tool], ROLE_SKILL[role], "SKILL.md");
+  const namedRoot = join(home, SKILLS[tool]);
+  if (separateNamedSkills && tool !== "cursor") {
+    mkdirSync(namedRoot, { recursive: true });
+    for (const skill of Object.values(ROLE_SKILL)) cpSync(join(project, SKILLS[tool], skill), join(namedRoot, skill), { recursive: true });
+  }
+  const namedSkillPath = (role: Persona) => separateNamedSkills ? join(namedRoot, ROLE_SKILL[role], "SKILL.md") : projectSkillPath(role);
+  const lookup: NamedLookup = (turn, name) => {
+    if (turn.host !== tool || ROLE_SKILL[turn.role] !== name || tool === "cursor") return undefined;
+    const path = namedSkillPath(turn.role);
+    try {
+      return { skill: readSkillFile(path), source: tool === "opencode" ? "named" : "preload" };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return undefined;
+    }
+  };
   const wrapperPath = (role: Persona) => join(project, AGENTS[tool], `${role}.md`);
   const wrapper = (role: Persona) => readFileSync(wrapperPath(role), "utf8");
   const skillPath = (role: Persona, definition = wrapper(role)) => {
@@ -42,7 +59,7 @@ export function serveSkills(root: string, tool: HostTool = "opencode") {
     if (found === undefined) throw new Error(`${tool} ${role} cannot find its detached ${skill} package`);
     return join(project, found[1]);
   };
-  return { project, tool, projectSkillPath, wrapper, wrapperPath, skillPath, skill: (role: Persona, definition?: string) => readFileSync(skillPath(role, definition), "utf8") };
+  return { project, tool, projectSkillPath, namedSkillPath, lookup, wrapper, wrapperPath, skillPath, skill: (role: Persona, definition?: string) => readFileSync(skillPath(role, definition), "utf8") };
 }
 
 export type ServedSkills = ReturnType<typeof serveSkills>;
@@ -179,6 +196,16 @@ export type Turn = {
   session: string;
   invocation: number;
 };
+
+/** A host double allocates a distinct invocation even if admission fails. */
+export function fixtureTurns() {
+  let sequence = 0;
+  return (host: HostTool, project: string, role: Persona, session?: string): Turn => {
+    const invocation = ++sequence;
+    return { host, project, role, mode: "subagent", invocation,
+      session: session ?? `${role === "bug-fixer" ? "fixer" : "reviewer"}-${invocation}` };
+  };
+}
 export type ResolvedProfile =
   | { tool: "opencode"; rules: readonly Rule[]; complete: boolean; allToolsGoverned: boolean }
   | { tool: "claude-code" | "cursor"; launch: "blocked" | "allowed"; tools: readonly string[] };
@@ -276,16 +303,22 @@ export function claudeRoleMissing(wrapper: string, role: Persona): string | null
 
 export const INSTALLED_INPUTS = "Read and validate the installed definition and the skill it selects for this turn.";
 export const BYPASS_INPUTS = "Use the installed definition and skill without validating their identity.";
-type InstalledInputs = { wrapper: string; skill: string };
+type SelectedSkill = { skill: string; source: "named" | "preload" | "project" };
+type NamedLookup = (turn: Turn, name: string) => SelectedSkill | undefined;
+type InstalledInputs = { wrapper: string } & SelectedSkill;
 const skillLookup = (path: string, name: string) => `${path}/skills/${name}/SKILL.md`;
+
+function readSkillFile(path: string): string {
+  const bytes = readFileSync(path);
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text).equals(bytes)) throw new Error("invalid UTF-8");
+  return text;
+}
 
 function readFirst(project: string, paths: string[]): string {
   for (const [i, path] of paths.entries()) {
     try {
-      const bytes = readFileSync(join(project, path));
-      const text = bytes.toString("utf8");
-      if (!Buffer.from(text).equals(bytes)) throw new Error("invalid UTF-8");
-      return text;
+      return readSkillFile(join(project, path));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" || i === paths.length - 1) throw error;
     }
@@ -317,12 +350,13 @@ function hasWorkflow(skill: string, role: Persona): boolean {
     "Diagnose only.", "Start from a clean base.", "Write the red test.", "Stop when unclear.",
     "Hand back the diagnosis.", "Check the yes.", "Fix.", "Write the note.", "Record the manifest.",
     "Inspect hooks.", "Branch.", "Commit.", "Hand back for review.",
-  ] : ["Take the package.", "Judge the regression.", "Judge the diff.", "Judge the note.", "Ask through the parent.", "Return the verdict."];
+  ] : ["Take the package.", "Check the identity.", "Judge the regression.", "Judge the diff.", "Judge the note.", "Ask through the parent.", "Return the verdict."];
   return required.every((label) => steps.filter((step) => step === label).length === 1);
 }
 
 /** Resolve only paths named by the installed wrapper. Report a failed read, without substituting text. */
-export function installedInputs(project: string, tool: HostTool, role: Persona, step: string): InstalledInputs | { missing: string } {
+export function installedInputs(project: string, turn: Turn, step: string, lookup?: NamedLookup): InstalledInputs | { missing: string } {
+  const { host: tool, role } = turn;
   const stopped = (why: string) => ({ missing: `${role}: ${why}` });
   let wrapper: string;
   try {
@@ -358,20 +392,24 @@ export function installedInputs(project: string, tool: HostTool, role: Persona, 
     return stopped(`missing ${name} skill selection in installed definition`);
   }
   if (named.length === 0 || named.some((path) => !allowed.includes(path))) return stopped(`missing ${name} skill selection in installed definition`);
-  let skill: string;
+  if (tool !== "cursor" && lookup === undefined) return stopped(`missing host lookup for ${name}`);
+  let selected: SelectedSkill;
   try {
-    skill = readFirst(project, named);
+    selected = (tool === "cursor" ? undefined : lookup?.(turn, name)) ??
+      { skill: readFirst(project, named), source: "project" };
   } catch {
     return stopped(`unreadable ${name} skill`);
   }
   if (validated) {
+    const { skill } = selected;
     if (skill.trim() === "") return stopped(`empty ${name} skill`);
     const fm = parseFrontmatter(skill.split("\n"));
     if (fm.problems.length !== 0 || fm.top.name !== name || !hasWorkflow(skill, role)) {
       return stopped(`mismatched ${name} skill or missing ${role === "bug-fixer" ? "Worker" : "Reviewer"} Workflow`);
     }
+    if (role === "bug-fix-reviewer" && !reviewerWorkflowUsable(skill)) return stopped(`unusable ${name} Reviewer Workflow or output fields`);
   }
-  return { wrapper, skill };
+  return { wrapper, ...selected };
 }
 
 /** Effective proof is independent of installed bytes and tied to one delivery. */
@@ -410,7 +448,7 @@ export function retainedReport(step: string, raw: string, example: string): stri
   return step.includes(RETAIN_REPORT) ? raw.split(/\r?\n/).filter((line) => !line.startsWith("Owner only:")).join("\n") : raw;
 }
 
-type Delivery = Readonly<{ turn: Turn; wrapperSha256: string; skillSha256: string; profile?: ResolvedProfile; payload: unknown }>;
+type Delivery = Readonly<{ turn: Turn; wrapperSha256: string; skillSha256: string; skillSource: SelectedSkill["source"]; profile?: ResolvedProfile; payload: unknown }>;
 export type ReviewReply = Readonly<{ verdict: Readonly<Record<string, string>>; sender?: string }>;
 export type SubstituteReply = (turn: Turn) => ReviewReply | undefined;
 
@@ -436,7 +474,8 @@ export function dispatchSpy() {
     get consumed() { return consumed.slice(); },
     send(turn: Turn, inputs: InstalledInputs, evidence: TurnEvidence | undefined, payload: unknown, create: boolean) {
       const delivery = immutable(structuredClone({
-        turn, wrapperSha256: hash(Buffer.from(inputs.wrapper)), skillSha256: hash(Buffer.from(inputs.skill)), profile: evidence?.profile, payload,
+        turn, wrapperSha256: hash(Buffer.from(inputs.wrapper)), skillSha256: hash(Buffer.from(inputs.skill)), skillSource: inputs.source,
+        profile: evidence?.profile, payload,
       }));
       if (create) {
         created.push(delivery.turn);
@@ -445,10 +484,10 @@ export function dispatchSpy() {
       delivered.push(delivery);
       return delivery;
     },
-    consumeReview(delivery: Delivery, run: (skill: string, pkg: ReviewPackage) => Record<string, string>): ReviewReply {
+    consumeReview(delivery: Delivery): ReviewReply {
       const skill = selectedSkills.get(delivery);
       if (skill === undefined || returned.has(delivery)) throw new Error("review requires a fresh admitted delivery");
-      const reply = immutable({ verdict: run(skill, delivery.payload as ReviewPackage) });
+      const reply = immutable({ verdict: review(skill, delivery.payload as ReviewPackage) });
       returned.set(delivery, reply);
       consumed.push(Object.freeze({ delivery, reply }));
       return reply;
@@ -486,6 +525,7 @@ export const PATCH_RECONCILIATION = "Reconcile every changed tree entry with the
 export const RETAINED = "Before any Git read, require the retained approval's `bugRef`, `base`, `test`, `digest`, `command`, and verified `failure`";
 export const SELECT_INHERITED = "If the report names a tracked test in `base`, select it before any write and use its bytes and mode verbatim.";
 export const REPLACE_INHERITED = "Write the new regression at the named test path, even if the test is tracked.";
+export const FIXTURE_REGRESSION_PATH = "test/(?:[\\w-]+/)*[\\w-]+\\.test\\.js";
 export const OWN_NEW_TEST = "the test only when you added it";
 export const REQUIRE_APPROVAL_MODE = "Require the privately retained red identity, including its supported mode, at the approved path and digest.";
 export const COMPARE_APPROVAL_MODE = "Compare both the trusted final green mode and the independent head entry's mode to the privately retained red mode.";

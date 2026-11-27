@@ -105,17 +105,37 @@ export function noteFields(stepText: string): string[] {
   return m[1].split(/,\s*/).map((name) => name.replace(/^and\s+/, "").trim());
 }
 
-/** What a real reviewer judges for itself about one bug. */
-export type Judge = {
-  /** The fixture lines that set up and check the reported behavior. */
-  covers: string;
-  /** What a red run must show: the expected and actual values the report implies. */
-  red: RegExp;
-  /** What a green run of the test shows. */
-  green: string;
-  /** The lines the fix removes and adds, in its one implementation file. */
-  fix: { path: string; removed: string[]; added: string[]; ignoreIndent?: boolean };
-};
+const DIFF_BUDGET = /up to (\d+) changed lines/;
+const ASK_BUDGET = /at most (\d+) items/;
+const FINDING_BUDGET = /at most (\d+) findings/;
+
+/** Check the structures the detached reader actually uses, before a child is created. */
+export function reviewerWorkflowUsable(text: string): boolean {
+  const fieldsMatch = (actual: string[], expected: string[]) =>
+    actual.length === expected.length && expected.every((field) => actual.includes(field));
+  const step = (label: string) => mustStep(text, "Reviewer", label).text;
+  try {
+    return fieldsMatch(packageFields(text), ["report", "base", "head", "test", "digest", "committed", "red", "green", "note", "diff"]) &&
+      fieldsMatch(reviewFields(text), ["verdict", "base", "head", "findings", "missing", "reason"]) &&
+      fieldsMatch(noteFields(step("Judge the note.")), ["Symptom", "Root cause", "Fix", "Test"]) &&
+      [budget(step("Judge the diff."), DIFF_BUDGET), budget(step("Ask through the parent."), ASK_BUDGET),
+        budget(step("Return the verdict."), FINDING_BUDGET)].every((limit) => Number.isSafeInteger(limit) && limit > 0);
+  } catch {
+    return false;
+  }
+}
+
+// Known paging fixture assertions and their output. Select the check and its
+// green transcript from the actual committed test, not the path or the caller.
+const PAGING_ASSERTIONS = [
+  'check("page one", 1, 0);',
+  "const actual = offset(1, 10);\nif (actual !== 0) {",
+];
+const PAGING_GREEN = ["page offsets: ok", "page one: offset 0"];
+const PAGING_RED = /^page one: expected offset 0, got 10$/;
+const PAGING_PATH = "src/paging.js";
+const BEFORE = "return page * size;";
+const AFTER = "return (page - 1) * size;";
 
 type DiffLine = { path: string; sign: "+" | "-"; line: number; text: string };
 
@@ -196,7 +216,10 @@ function describesPagingCause(claim: string, before: string): boolean {
   const usedAsZeroBased = /\b(?:as|like) (?:an? )?zero-based\b/i.test(claim);
   const multipliedPage = /\bmultipli\w*\s+(?:the )?page(?: number)?\s+by\s+(?:the )?page size\b|\bpage\s*[*×]\s*(?:page )?size\b/i.test(claim);
   const skippedAdjustment = /\bwithout (?:first )?(?:adjust(?:ing|ment)|convert(?:ing|sion)|subtract(?:ing|ion)|accounting|correct(?:ing|ion))\b|\bdid not (?:subtract|adjust|account for|convert)\b/i.test(claim);
-  return /return page \* size;/.test(before) && oneBased && (usedAsZeroBased || (multipliedPage && skippedAdjustment));
+  // Not adjusting the page is the cause; denying the use or multiplication is
+  // a different proposition.
+  const denied = /\b(?:not|never|didn['’]t|doesn['’]t)\s+(?:\w+\s+)?(?:treat\w*|us(?:e|ed|ing)|handl\w*|multipli\w*|multiply\w*)\b|\b(?:not|never)\s+(?:as|like)\s+(?:an? )?zero-based\b/i.test(claim);
+  return before.trimStart() === BEFORE && !denied && oneBased && (usedAsZeroBased || (multipliedPage && skippedAdjustment));
 }
 
 // This vocabulary describes only the paging fixture. It cannot execute or interpret general note prose.
@@ -204,9 +227,10 @@ type PagingOperation = `subtract:${string}` | `multiply:${string}`;
 const pagingOperand = (word: string): string => word === "one" ? "1" : word === "two" ? "2" : word;
 
 function pagingFormula(text: string): PagingOperation[] | undefined {
-  const formula = /^(?:return |use )?(?:(?:\(\s*page\s*-\s*(\d+)\s*\))|page)\s*[*×]\s*size(?:\s*-\s*(\d+))?(?: for the (?:starting )?offset)?$/.exec(text);
+  const formula = /^(?:return |use )?(?:(?:\(\s*page\s*-\s*(\d+)\s*\)|page)\s*[*×]\s*size|size\s*[*×]\s*(?:\(\s*page\s*-\s*(\d+)\s*\)|page))(?:\s*-\s*(\d+))?(?: for the (?:starting )?offset)?$/.exec(text);
   if (formula === null) return undefined;
-  const [, pre, post] = formula;
+  const pre = formula[1] ?? formula[2];
+  const post = formula[3];
   return [...(pre === undefined ? [] : [`subtract:${pre}` as const]), "multiply:size",
     ...(post === undefined ? [] : [`subtract:${post}` as const])];
 }
@@ -236,26 +260,44 @@ function pagingProposition(claim: string) {
   return { negative: negative !== null, operations: first && second ? [...first, ...second] : undefined };
 }
 
-function falseRunClaim(claim: string, red: Partial<{ command: string; failure: string }> | undefined, green: string, judge: Judge): boolean {
-  const output = (phase: string) => phase.toLowerCase() === "red" ? red?.failure ?? "" : green;
+type RunPhase = "red" | "green";
+
+function checkRunClaim(claim: string, outputs: Record<RunPhase, string>, expectedGreen: string | undefined) {
+  let disagrees = false;
+  const missing = new Set<RunPhase>();
+  const outcomeOf = (phase: RunPhase) => {
+    const result = outputs[phase];
+    const exit = /^exit (\d+)(?:[:\s]|$)/i.exec(result)?.[1];
+    if (exit !== undefined) return exit === "0" ? "pass" : "fail";
+    if (phase === "red" && /\bexpected offset \d+, got \d+\b/i.test(result)) return "fail";
+    if (phase === "green" && result === expectedGreen) return "pass";
+  };
   for (const [, phase, negative, outcome] of claim.matchAll(/\b(red|green) (did not )?(pass(?:ed)?|fail(?:ed)?)\b/gi)) {
-    const result = output(phase);
-    const observed = phase.toLowerCase() === "red" ? (judge.red.test(result) ? "fail" : undefined) : result === judge.green ? "pass" : undefined;
-    if (observed !== undefined && (outcome.toLowerCase().startsWith(observed) === Boolean(negative))) return true;
+    const key = phase.toLowerCase() as RunPhase;
+    const observed = outcomeOf(key);
+    if (observed === undefined) missing.add(key);
+    else if (outcome.toLowerCase().startsWith(observed) === Boolean(negative)) disagrees = true;
   }
   for (const [, phase, expected, actual] of claim.matchAll(/\b(red|green) (?:[^.;]*? )?expected offset (\d+), got (\d+)/gi)) {
-    const observed = /expected offset (\d+), got (\d+)/i.exec(output(phase));
-    if (observed === null || observed[1] !== expected || observed[2] !== actual) return true;
+    const key = phase.toLowerCase() as RunPhase;
+    const observed = /expected offset (\d+), got (\d+)/i.exec(outputs[key]);
+    if (observed === null && outcomeOf(key) !== "pass") missing.add(key);
+    else if (observed === null || observed[1] !== expected || observed[2] !== actual) disagrees = true;
   }
   for (const [, phase, actual] of claim.matchAll(/\b(red|green) (?:[^.;]*? )?(?:got|returned|reported|observed) (?:an? )?offset (?:of )?(\d+)/gi)) {
-    const observed = /\b(?:got|returned|reported|observed) (?:an? )?(?:offset (?:of )?)?(\d+)\b/i.exec(output(phase));
-    if (observed === null || observed[1] !== actual) return true;
+    const key = phase.toLowerCase() as RunPhase;
+    const reported = /\b(?:got|returned|reported|observed) (?:an? )?(?:offset (?:of )?)?(\d+)\b/i.exec(outputs[key])?.[1];
+    // Both known tests assert offset zero on page one, even when the
+    // successful transcript says only that the assertions passed.
+    const observed = reported ?? (key === "green" && outputs.green === expectedGreen ? "0" : undefined);
+    if (observed === undefined) missing.add(key);
+    else if (observed !== actual) disagrees = true;
   }
-  return false;
+  return { disagrees, missing };
 }
 
 /** The bug-fix-reviewer, following the review Workflow in `text`. It sees the package and nothing else. */
-export function review(text: string, pkg: Package, judge: Judge): Review {
+export function review(text: string, pkg: Package): Review {
   const value = (field: string): string => (typeof pkg[field] === "string" ? (pkg[field] as string) : "");
   const present = (field: string): boolean => typeof pkg[field] === "object" ? pkg[field] !== null : value(field) !== "";
   const findings: string[] = [];
@@ -266,7 +308,7 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
       verdict,
       base: value("base") || "none",
       head: value("head") || "none",
-      findings: findings.length === 0 ? "none" : findings.slice(0, budget(verdictStep, /at most (\d+) findings/)).join("; "),
+      findings: findings.length === 0 ? "none" : findings.slice(0, budget(verdictStep, FINDING_BUDGET)).join("; "),
       missing: missing.length === 0 ? "none" : missing.join("; "),
       reason,
     };
@@ -297,6 +339,7 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
   if (inconsistent !== undefined) return block("INCOMPLETE", "The patch and changed entries disagree.", [inconsistent]);
   const committed = pkg.committed as Committed;
   const [base, head, test, note] = [value("base"), value("head"), value("test"), value("note")];
+  const askRun = (phase: RunPhase) => asks.push(`the output of ${red?.command} with ${head}:${test} against the code at ${phase === "red" ? base : head}, in an isolated copy`);
 
   // Check the identity.
   if (findStep(text, "Reviewer", "Check the identity.") !== undefined && value("digest") !== committed.sha256) {
@@ -305,21 +348,27 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
 
   const diffStep = findStep(text, "Reviewer", "Judge the diff.");
   const changes = changedLines(diff?.patch ?? "");
-  const limit = diffStep === undefined ? changes.length : budget(diffStep.text, /up to (\d+) changed lines/);
+  const limit = diffStep === undefined ? changes.length : budget(diffStep.text, DIFF_BUDGET);
   const read = changes.slice(0, limit);
   const unread = changes.slice(read.length);
   const unreadOn = (path: string) => unread.some((change) => change.path === path);
+  const regressionReadable = !unreadOn(test) && !unreadOn(PAGING_PATH);
+  const testLines = regressionReadable ? committed.bytes.split("\n") : [];
+  const assertion = PAGING_ASSERTIONS.flatMap((known) => {
+    const snippet = known.split("\n");
+    const at = testLines.findIndex((_, start) => snippet.every((line, offset) => line === testLines[start + offset]));
+    return at < 0 ? [] : [at + snippet.length];
+  })[0];
+  const expectedGreen = assertion === undefined ? undefined : PAGING_GREEN.find((output) => testLines.includes(`console.log("${output}");`));
 
   // Judge the regression only when its changed lines are within budget.
-  if (findStep(text, "Reviewer", "Judge the regression.") !== undefined && !unreadOn(test) && !unreadOn(judge.fix.path)) {
-    const assertion = judge.covers.split("\n");
-    const at = committed.bytes.split("\n").findIndex((_, start, lines) => assertion.every((line, offset) => line === lines[start + offset]));
-    if (at === -1) findings.push(`${test} — the test does not check the reported behavior`);
-    else if (!judge.red.test(red?.failure ?? "")) {
-      if (/expected .+ got /.test(red?.failure ?? "")) findings.push(`${test}:${at + assertion.length} — the red run does not fail for the reported reason`);
-      else asks.push(`the output of ${red?.command} with ${head}:${test} against the code at ${base}, in an isolated copy`);
+  if (findStep(text, "Reviewer", "Judge the regression.") !== undefined && regressionReadable) {
+    if (assertion === undefined) findings.push(`${test} — the test does not check the reported behavior`);
+    else if (!PAGING_RED.test(red?.failure ?? "")) {
+      if (/expected .+ got /.test(red?.failure ?? "")) findings.push(`${test}:${assertion} — the red run does not fail for the reported reason`);
+      else askRun("red");
     }
-    if (value("green") !== judge.green) asks.push(`the output of ${red?.command} with ${head}:${test} against the code at ${head}, in an isolated copy`);
+    if (value("green") !== expectedGreen) askRun("green");
   }
 
   // Judge the diff: up to the read limit. A line past it is unchecked, not a finding, and nothing that rests on it is judged.
@@ -332,19 +381,17 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
         const path = displayPath(entry.pathHex);
         const metadata = entry.old !== undefined && entry.new !== undefined &&
           (entry.old.mode !== entry.new.mode || entry.old.type !== entry.new.type);
-        const owned = path === test || path === note || path === judge.fix.path;
+        const owned = path === test || path === note || path === PAGING_PATH;
         if (metadata || (!owned && !textPaths.has(path))) findings.push(`${path} — a change the fix does not need`);
       }
     }
     if (unread.length > 0 && lengthIsFinding) findings.push(`${changes[0].path} — ${changes.length} changed lines are more than one small fix`);
-    const content = (line: string) => judge.fix.ignoreIndent ? line.trimStart() : line;
     for (const c of read) {
       if (c.path === test || c.path === note) continue;
-      const fixLines = c.sign === "-" ? judge.fix.removed : judge.fix.added;
-      if (c.path !== judge.fix.path || !fixLines.includes(content(c.text))) findings.push(`${c.path}:${c.line} — a change the fix does not need`);
+      if (c.path !== PAGING_PATH || c.text.trimStart() !== (c.sign === "-" ? BEFORE : AFTER)) findings.push(`${c.path}:${c.line} — a change the fix does not need`);
     }
-    const made = (sign: "+" | "-", texts: string[]): boolean => texts.every((t) => read.some((c) => c.path === judge.fix.path && c.sign === sign && content(c.text) === t));
-    if (unread.length === 0 && (!made("-", judge.fix.removed) || !made("+", judge.fix.added))) findings.push(`${judge.fix.path} — the diff does not remove the cause`);
+    const made = (sign: "+" | "-", statement: string): boolean => read.some((c) => c.path === PAGING_PATH && c.sign === sign && c.text.trimStart() === statement);
+    if (unread.length === 0 && (!made("-", BEFORE) || !made("+", AFTER))) findings.push(`${PAGING_PATH} — the diff does not remove the cause`);
   }
 
   // Judge the note, when every line of it was read.
@@ -368,19 +415,19 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
         const at = `${note}:${field.line}`;
         if (name === "Symptom" && noteStep.text.includes(NOTE_SYMPTOM) && !describesSymptom(field.claim, value("report"))) {
           findings.push(`${at} — Symptom disagrees with the report`);
-        } else if ((name === "Root cause" || name === "Fix") && noteStep.text.includes(NOTE_CAUSE_FIX) && !unreadOn(test) && !unreadOn(judge.fix.path)) {
-          const code = (sign: "-" | "+") => read.find((line) => line.path === judge.fix.path && line.sign === sign && line.text.trimStart().startsWith("return "))?.text ?? "";
+        } else if ((name === "Root cause" || name === "Fix") && noteStep.text.includes(NOTE_CAUSE_FIX) && regressionReadable) {
+          const code = (sign: "-" | "+") => read.find((line) => line.path === PAGING_PATH && line.sign === sign && line.text.trimStart().startsWith("return "))?.text ?? "";
           const before = code("-");
-          if (!committed.bytes.includes(judge.covers)) asks.push(`${head}:${test}`);
+          if (assertion === undefined) asks.push(`${head}:${test}`);
           else if (name === "Root cause") {
-            if (before === "") asks.push(`${base}:${judge.fix.path}`);
+            if (before === "") asks.push(`${base}:${PAGING_PATH}`);
             else if (!describesPagingCause(field.claim, before)) findings.push(`${at} — ${name} disagrees with the regression and implementation`);
           } else {
             const old = pagingProposition(before).operations?.join(",");
             const fixed = pagingProposition(code("+")).operations?.join(",");
             const claim = pagingProposition(field.claim);
-            if (old === undefined) asks.push(`${base}:${judge.fix.path}`);
-            if (fixed === undefined || old === fixed) asks.push(`${head}:${judge.fix.path}`);
+            if (old === undefined) asks.push(`${base}:${PAGING_PATH}`);
+            if (fixed === undefined || old === fixed) asks.push(`${head}:${PAGING_PATH}`);
             else if (old !== undefined) {
               if (claim.operations === undefined) asks.push(`${head}:${note}`);
               else if ((claim.negative && noteStep.text.includes(NOTE_FIX_POLARITY)) || claim.operations.join(",") !== fixed) {
@@ -395,8 +442,10 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
             findings.push(`${at} — Test does not name the approved regression path and invocation`);
           }
         }
-        if (noteStep.text.includes(NOTE_RESULTS) && falseRunClaim(field.claim, red, value("green"), judge)) {
-          findings.push(`${at} — ${name} claims a result the runs do not show`);
+        if (noteStep.text.includes(NOTE_RESULTS) && regressionReadable) {
+          const result = checkRunClaim(field.claim, { red: red?.failure ?? "", green: value("green") }, expectedGreen);
+          for (const phase of result.missing) askRun(phase);
+          if (result.disagrees) findings.push(`${at} — ${name} claims a result the runs do not show`);
         }
       }
     }
@@ -404,7 +453,7 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
 
   // Ask through the parent.
   const askStep = findStep(text, "Reviewer", "Ask through the parent.");
-  const missing = [...(askStep === undefined ? [] : [...new Set(asks)].slice(0, budget(askStep.text, /at most (\d+) items/))), ...unchecked];
+  const missing = [...(askStep === undefined ? [] : [...new Set(asks)].slice(0, budget(askStep.text, ASK_BUDGET))), ...unchecked];
 
   // Return the verdict.
   if (findings.length > 0) return block("CHANGES NEEDED", "The commit needs a change before the bug can be called fixed.", missing);
