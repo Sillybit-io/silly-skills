@@ -30,7 +30,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { parseFrontmatter } from "../catalogue/validate.ts";
-import { claudeRoleMissing, OPENCODE_ROLE_RULES, openCodeRoleMissing } from "../bug-fix/served-skills.ts";
+import { claudeRoleMissing, installedInputs, OPENCODE_ROLE_RULES, openCodeRoleMissing, readParentSkill, sameTurn, type Turn } from "../bug-fix/served-skills.ts";
 
 setDefaultTimeout(60_000);
 
@@ -270,6 +270,10 @@ function packageBreaks(project: string, host: Host, persona: Persona): string[] 
 
 /** What a trusted Cursor host shows for one child in the current mode: whether Task and every other launch tool are blocked, and the tools the child holds, inherited MCP tools included. The test supplies it; no installer output and no wrapper does. */
 type EffectivePolicy = { task: "blocked" | "allowed"; tools: string[] };
+type CursorProof = { binding: Turn; throughCompletion: boolean; coversQueuedWork: boolean; policy: EffectivePolicy };
+type CursorPolicy = (turn: Turn) => CursorProof | undefined;
+const boundCursor = (policy?: EffectivePolicy): CursorPolicy => (turn) => policy === undefined ? undefined
+  : { binding: { ...turn }, throughCompletion: true, coversQueuedWork: true, policy };
 
 /** The tools these synthetic policies count as known and read-only. */
 const KNOWN_READ_ONLY = new Set(["read", "grep", "glob"]);
@@ -334,7 +338,7 @@ function shows(requirement: string, policy: EffectivePolicy): boolean {
 }
 
 /** Records each launch the parent makes, with the bytes of the wrapper it would launch, instead of running a host. */
-type Spy = { launched: { persona: Persona; sha256: string }[] };
+type Spy = { launched: { persona: Persona; sha256: string; skillSha256: string }[] };
 
 const workflowPath = (project: string): string => join(project, SKILLS_DIR.cursor, OWN_SKILL["bug-fixer"], "SKILL.md");
 
@@ -344,14 +348,27 @@ const workflowPath = (project: string): string => join(project, SKILLS_DIR.curso
  * Returns the parent's `FIX-BUG: INCOMPLETE` line, or null after a launch.
  * The wrapper is only what would be launched, never evidence.
  */
-function cursorLaunch(project: string, persona: Persona, policy: EffectivePolicy | undefined, spy: Spy): string | null {
-  const requirements = cursorRequirements(readFileSync(workflowPath(project), "utf8"), persona);
-  if (requirements.length > 0 && policy === undefined) return `FIX-BUG: INCOMPLETE (${persona}: trusted host evidence of its effective restrictions)`;
-  const missing = policy === undefined ? undefined : requirements.find((requirement) => !shows(requirement, policy));
+function cursorLaunch(project: string, persona: Persona, evidence: CursorPolicy, spy: Spy): string | null {
+  let workflow: string;
+  try {
+    workflow = readParentSkill(project, "cursor");
+  } catch {
+    return "FIX-BUG: INCOMPLETE (unreadable parent fix-bug skill)";
+  }
+  const requirements = cursorRequirements(workflow, persona);
+  const turn: Turn = { host: "cursor", project, mode: "subagent", role: persona, session: `cursor-${spy.launched.length + 1}`, invocation: spy.launched.length + 1 };
+  const proof = evidence(turn);
+  if (requirements.length > 0) {
+    if (proof === undefined) return `FIX-BUG: INCOMPLETE (${persona}: trusted host evidence of its effective restrictions)`;
+    if (!sameTurn(proof.binding, turn) || !proof.throughCompletion || !proof.coversQueuedWork) {
+      return `FIX-BUG: INCOMPLETE (${persona}: effective restrictions bound to this turn)`;
+    }
+  }
+  const missing = proof === undefined ? undefined : requirements.find((requirement) => !shows(requirement, proof.policy));
   if (missing !== undefined) return `FIX-BUG: INCOMPLETE (${persona}: ${missing})`;
-  const wrapper = wrapperPath(project, "cursor", persona);
-  if (!existsSync(wrapper)) return `FIX-BUG: INCOMPLETE (${persona}: an installed wrapper)`;
-  spy.launched.push({ persona, sha256: sha256(readFileSync(wrapper)) });
+  const inputs = installedInputs(project, "cursor", persona, parentSteps(workflow).get(CHECK_STEP[persona]) ?? "");
+  if ("missing" in inputs) return `FIX-BUG: INCOMPLETE (${inputs.missing})`;
+  spy.launched.push({ persona, sha256: sha256(inputs.wrapper), skillSha256: sha256(inputs.skill) });
   return null;
 }
 
@@ -387,7 +404,7 @@ function launchDifferences(project: string): string[] {
   const out: string[] = [];
   for (const c of LAUNCH_CASES) {
     const spy: Spy = { launched: [] };
-    const message = cursorLaunch(project, c.persona, c.policy, spy);
+    const message = cursorLaunch(project, c.persona, boundCursor(c.policy), spy);
     const got = message ?? `launched ${spy.launched.map((l) => l.persona).join(", ")}`;
     const want = c.missing === null ? `launched ${c.persona}` : `FIX-BUG: INCOMPLETE (${c.persona}: ${c.missing})`;
     if (got !== want) out.push(`${c.name}: ${got}, not ${want}`);
@@ -636,6 +653,30 @@ describe("bug-fix install: the detached packages", () => {
 /* ── the parent's launch check on Cursor ───────────────────────────────────── */
 
 describe("fix-bug parent on Cursor: the launch check in the installed Workflow", () => {
+  test.each(PERSONAS)("closure D19 Cursor %s empty definition", (persona) => {
+    const s = detachedProject("cursor");
+    writeFileSync(wrapperPath(s.project, "cursor", persona), "");
+    const spy: Spy = { launched: [] };
+    const message = cursorLaunch(s.project, persona, boundCursor(persona === "bug-fixer" ? FIXER_POLICY : REVIEWER_POLICY), spy);
+    expect({ message, launched: spy.launched }).toEqual({
+      message: `FIX-BUG: INCOMPLETE (${persona}: empty installed definition)`,
+      launched: [],
+    });
+  });
+
+  test("closure D19 Cursor valid package cannot reuse a previous launch policy", () => {
+    const s = detachedProject("cursor");
+    const spy: Spy = { launched: [] };
+    let proof: CursorProof | undefined;
+    const evidence: CursorPolicy = (turn) => proof ??= boundCursor(REVIEWER_POLICY)(turn);
+    expect(cursorLaunch(s.project, "bug-fix-reviewer", evidence, spy)).toBeNull();
+    expect(cursorLaunch(s.project, "bug-fix-reviewer", evidence, spy)).toBe(
+      "FIX-BUG: INCOMPLETE (bug-fix-reviewer: effective restrictions bound to this turn)",
+    );
+    expect(spy.launched).toHaveLength(1);
+    expect(fetches(s)).toEqual([]);
+  });
+
   test("the installed Workflow requires a launch block for each child, and read-only tools for the reviewer", () => {
     const s = detachedProject("cursor");
     const workflow = readFileSync(workflowPath(s.project), "utf8");
@@ -646,9 +687,12 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
   test("happy: with Task blocked for each Cursor child and read-only reviewer tools, the parent launches each role once, with the installed wrapper", () => {
     const s = detachedProject("cursor");
     const spy: Spy = { launched: [] };
-    expect(cursorLaunch(s.project, "bug-fixer", FIXER_POLICY, spy)).toBeNull();
-    expect(cursorLaunch(s.project, "bug-fix-reviewer", REVIEWER_POLICY, spy)).toBeNull();
-    expect(spy.launched).toEqual(PERSONAS.map((persona) => ({ persona, sha256: sha256(source("cursor", persona)) })));
+    expect(cursorLaunch(s.project, "bug-fixer", boundCursor(FIXER_POLICY), spy)).toBeNull();
+    expect(cursorLaunch(s.project, "bug-fix-reviewer", boundCursor(REVIEWER_POLICY), spy)).toBeNull();
+    expect(spy.launched).toEqual(PERSONAS.map((persona) => ({
+      persona, sha256: sha256(source("cursor", persona)),
+      skillSha256: sha256(readFileSync(join(s.project, SKILLS_DIR.cursor, OWN_SKILL[persona], "SKILL.md"))),
+    })));
     expect(fetches(s)).toEqual([]);
   });
 
@@ -661,7 +705,7 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     expect(installedTop(s.project, "cursor", "bug-fix-reviewer").readonly).toBe("true");
     for (const c of LAUNCH_CASES.filter((launch) => launch.missing !== null)) {
       const spy: Spy = { launched: [] };
-      const message = cursorLaunch(s.project, c.persona, c.policy, spy);
+      const message = cursorLaunch(s.project, c.persona, boundCursor(c.policy), spy);
       expect({ case: c.name, message, launched: spy.launched }).toEqual({ case: c.name, message: `FIX-BUG: INCOMPLETE (${c.persona}: ${c.missing})`, launched: [] });
     }
     // The same wrapper bytes: only the policy decided, and the policies that show every restriction still launch.

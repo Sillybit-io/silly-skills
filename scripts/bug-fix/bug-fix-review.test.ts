@@ -25,13 +25,14 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { FOOTER, parseFrontmatter, validate } from "../catalogue/validate.ts";
 import {
-  admissionSourceRequired, boundEvidence, claudeRoleMissing, dispatchSpy, effectiveRestrictionMissing, fixtureReviewGitArgs, resolvedRules, serveSkills, workflowOpenCodeRoleMissing,
+  admissionSourceRequired, boundEvidence, BYPASS_INPUTS, claudeRoleMissing, dispatchSpy, effectiveRestrictionMissing, fixtureReviewGitArgs, INSTALLED_INPUTS, installedInputs,
+  readParentSkill, resolvedRules, serveSkills, workflowOpenCodeRoleMissing,
   BLOB_READ, COMMIT_TYPE, displayPath, GITLINK, inconsistentPatch, parseObjectTree, PATCH_READ, PATCH_RECONCILIATION, RED_SOURCE, REPORT_BRANCH,
   REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, RETAINED, reviewPackage, STABLE_REPORT, TREE_EQUALITY, TREE_READ,
   WRONG_REVIEW_TURN, type CheckedDiff, type EvidenceSource, type GreenEvidence, type ObjectTree, type ReportWindow, type ReviewPackage, type ServedSkills, type Turn,
@@ -771,7 +772,7 @@ function report(f: Fixture, text: string, record: Rec, handback: Rec, outcome: R
 
 type Session = { dispatches: number; spy: ReturnType<typeof dispatchSpy>; messages: string[]; pkg?: Package; review?: Review; outcome: string };
 type ReviewOptions = {
-  host?: Host;
+  host?: Omit<Host, "file">;
   served?: ServedSkills;
   evidence?: EvidenceSource;
   /** A verdict with an untrusted claimed sender, not a host-bound response. */
@@ -795,22 +796,32 @@ type ReviewOptions = {
 function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions = {}): Session {
   const s: Session = { dispatches: 0, spy: dispatchSpy(), messages: [], outcome: "" };
   const served = opts.served ?? serveSkills(tempDir(), opts.host?.tool);
-  if (opts.reviewText !== undefined && opts.reviewText !== REVIEW) writeFileSync(served.skillPath("bug-fix-reviewer"), opts.reviewText);
-  const parentText = served.skill("bug-fixer");
-  const host: Host = opts.host ?? { tool: "opencode", file: existsSync(served.wrapperPath("bug-fix-reviewer")) ? served.wrapper("bug-fix-reviewer") : "" };
-  const invocation = opts.invocation ?? 1;
-  const turn: Turn = { host: host.tool, project: f.dir, mode: "subagent", role: "bug-fix-reviewer", session: `reviewer-${invocation}`, invocation };
-  const proof = opts.evidence !== undefined ? opts.evidence(turn)
-    : host.tool === "cursor" && host.policy !== undefined ? { ...boundEvidence(turn), profile: { tool: host.tool, ...host.policy } }
-    : boundEvidence(turn);
-  const fixerStep = mustStep(parentText, "Parent", "Check the fixer.").text;
-  const reviewStep = mustStep(parentText, "Parent", "Check the reviewer.").text;
-  const missing = reviewerRestrictionMissing(parentText, host) ?? effectiveRestrictionMissing(fixerStep, reviewStep, turn, proof);
-  if (missing !== null) {
+  if (opts.reviewText !== undefined && opts.reviewText !== REVIEW) writeFileSync(served.projectSkillPath("bug-fix-reviewer"), opts.reviewText);
+  const stop = (missing: string) => {
     s.messages.push(`FIX-BUG: INCOMPLETE (${missing})`);
     s.outcome = "incomplete";
     return s;
+  };
+  let parentText: string;
+  try {
+    parentText = readParentSkill(served.project, served.tool);
+  } catch {
+    return stop("unreadable parent fix-bug skill");
   }
+  const invocation = opts.invocation ?? 1;
+  const turn: Turn = { host: served.tool, project: f.dir, mode: "subagent", role: "bug-fix-reviewer", session: `reviewer-${invocation}`, invocation };
+  const fixerStep = findStep(parentText, "Parent", "Check the fixer.")?.text;
+  const reviewStep = findStep(parentText, "Parent", "Check the reviewer.")?.text;
+  if (fixerStep === undefined || reviewStep === undefined) return stop("missing parent fix-bug Workflow");
+  const inputs = installedInputs(served.project, turn.host, turn.role, reviewStep);
+  if ("missing" in inputs) return stop(inputs.missing);
+  const host = opts.host;
+  if (opts.evidence === undefined && host?.tool === "cursor" && host.policy === undefined) return stop(MISSING_POLICY);
+  const proof = opts.evidence !== undefined ? opts.evidence(turn)
+    : host?.tool === "cursor" && host.policy !== undefined ? { ...boundEvidence(turn), profile: { tool: host.tool, ...host.policy } }
+    : boundEvidence(turn);
+  const missing = effectiveRestrictionMissing(fixerStep, reviewStep, turn, proof);
+  if (missing !== null) return stop(missing);
   const green = opts.green === undefined ? f.green : opts.green();
   const boundGreen = green?.project === f.dir && green.invocation === f.fixerInvocation ? green : undefined;
   const built = reviewPackage(mustStep(parentText, "Parent", "Send for review.").text, f.sh, record, handback, REPORT, boundGreen);
@@ -823,16 +834,15 @@ function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions =
   for (const field of opts.withhold ?? []) delete pkg[field];
   opts.alterPackage?.(pkg);
   s.pkg = pkg;
-  if (host.launch === "denied") {
+  if (host?.launch === "denied") {
     report(f, parentText, record, handback, "launch denied", (message) => s.messages.push(message));
     s.outcome = "not fixed";
     return s;
   }
   s.dispatches++;
-  const delivery = s.spy.send(turn, host.file, proof, pkg, true);
-  const reviewerText = served.skill("bug-fix-reviewer", host.file);
+  const delivery = s.spy.send(turn, inputs, proof, pkg, true);
   const response = opts.injected === undefined
-    ? { verdict: review(reviewerText, structuredClone(delivery.payload as Package), opts.judge ?? PAGE_OFFSET), source: delivery }
+    ? { verdict: review(inputs.skill, structuredClone(delivery.payload as Package), opts.judge ?? PAGE_OFFSET), source: delivery }
     : { verdict: opts.injected.verdict, source: undefined };
   if (admissionSourceRequired(mustStep(parentText, "Parent", "Report.").text) && response.source !== delivery) {
     s.messages.push(WRONG_REVIEW_TURN);
@@ -870,6 +880,82 @@ function mutateServing(role: Role, label: string, from: string, to: string): Ser
 }
 
 describe("OpenCode reviewer admission from the detached fix-bug package", () => {
+  test("closure D19 reviewer skill checked before Git reads or delivery", () => {
+    const served = serveSkills(tempDir());
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    writeFileSync(served.skillPath("bug-fix-reviewer"), "");
+    const s = runReview(f, record, handback, {
+      served,
+      injected: { verdict: { verdict: "PASS", base: f.base, head: handback.head, findings: "none", missing: "none" }, sender: "outside" },
+    });
+    expect({
+      message: s.messages.at(-1), creations: s.spy.created.length, deliveries: s.spy.delivered.length, gitReads: f.ran,
+    }).toEqual({
+      message: "FIX-BUG: INCOMPLETE (bug-fix-reviewer: empty bug-fix-review skill)",
+      creations: 0, deliveries: 0, gitReads: [],
+    });
+  });
+
+  test.each([
+    ["definition", "absent", "unreadable installed definition"], ["definition", "unreadable", "unreadable installed definition"],
+    ["skill", "absent", "unreadable bug-fix-review skill"], ["skill", "unreadable", "unreadable bug-fix-review skill"],
+  ] as const)("closure D19 fresh reviewer: %s %s", (part, damage, missing) => {
+    const served = serveSkills(tempDir(), "claude-code");
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    const path = part === "skill" ? served.projectSkillPath("bug-fix-reviewer") : served.wrapperPath("bug-fix-reviewer");
+    renameSync(path, `${path}.withheld`);
+    if (damage === "unreadable") {
+      mkdirSync(path);
+      expect(() => readFileSync(path)).toThrow(/EISDIR/);
+    }
+    const s = runReview(f, record, handback, { served });
+    expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (bug-fix-reviewer: ${missing})`]);
+    expect(s.spy.created).toEqual([]);
+    expect(s.spy.delivered).toEqual([]);
+    expect(f.ran).toEqual([]);
+    expect(f.git("rev-parse", "HEAD").trim()).toBe(handback.head);
+  });
+
+  test("closure D19 fresh reviewer consumes admitted bytes and requires current read-only proof", () => {
+    const served = serveSkills(tempDir(), "cursor");
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    const role = "bug-fix-reviewer";
+    const path = served.projectSkillPath(role);
+    const skill = served.skill(role);
+    const wrapper = served.wrapper(role);
+    const good = runReview(f, record, handback, {
+      served,
+      evidence: (turn) => {
+        writeFileSync(path, "");
+        return boundEvidence(turn);
+      },
+    });
+    expect(good.spy.delivered).toHaveLength(1);
+    expect(good.spy.delivered[0]).toMatchObject({ wrapperSha256: sha256(wrapper), skillSha256: sha256(skill) });
+    expect(good.review).toMatchObject({ verdict: "PASS", head: handback.head });
+    expect(good.messages.at(-1)).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
+    expect(readFileSync(path, "utf8")).toBe("");
+    writeFileSync(path, skill);
+    const reads = f.ran.slice();
+    const stale = runReview(f, record, handback, { served, invocation: 2, evidence: () => boundEvidence(good.spy.created[0]) });
+    const writable = runReview(f, record, handback, {
+      served, invocation: 2, host: { tool: "cursor", policy: { launch: "blocked", tools: ["Read", "Edit"] } },
+    });
+    expect(stale.messages).toEqual(["FIX-BUG: INCOMPLETE (bug-fix-reviewer: effective restrictions bound to this turn)"]);
+    expect(writable.messages).toEqual(["FIX-BUG: INCOMPLETE (bug-fix-reviewer: effective read-only access)"]);
+    for (const s of [stale, writable]) {
+      expect(s.spy.created).toEqual([]);
+      expect(s.spy.delivered).toEqual([]);
+    }
+    expect(f.ran).toEqual(reads);
+  });
+
   function withChangedStep(label: string, from: string, to: string): ServedSkills {
     return mutateServing("Parent", label, from, to);
   }
@@ -1106,14 +1192,16 @@ describe("bug-fix-reviewer persona", () => {
       ["OpenCode that allows launches", { tool: "opencode", file: launches }, "the subagent deny"],
       ["Claude Code with Agent", { tool: "claude-code", file: withAgent }, "a tools list without Agent"],
       ["Claude Code with Bash", { tool: "claude-code", file: withBash }, "read-only access"],
-      ["Cursor with Task allowed", { ...cursor, policy: { launch: "allowed", tools: ["read"] } }, "a block on Task and every other launch tool"],
-      ["Cursor with a mutating MCP tool", { ...cursor, policy: { launch: "blocked", tools: ["read", "synthetic_ticket_update"] } }, "read-only access"],
+      ["Cursor with Task allowed", { ...cursor, policy: { launch: "allowed", tools: ["read"] } }, "bug-fix-reviewer: an effective block on every launch tool"],
+      ["Cursor with a mutating MCP tool", { ...cursor, policy: { launch: "blocked", tools: ["read", "synthetic_ticket_update"] } }, "bug-fix-reviewer: effective read-only access"],
     ];
     for (const [name, host, missing] of cases) {
       const f = fixture();
       const record = approve(f);
       const handback = commitFix(f, record);
-      const s = runReview(f, record, handback, { host });
+      const served = serveSkills(tempDir(), host.tool);
+      writeFileSync(served.wrapperPath("bug-fix-reviewer"), host.file);
+      const s = runReview(f, record, handback, { served, host: { tool: host.tool, policy: host.policy } });
       expect({ name, dispatches: s.dispatches, messages: s.messages, ran: f.ran }).toEqual({ name, dispatches: 0, messages: [`FIX-BUG: INCOMPLETE (${missing})`], ran: [] });
     }
   });
@@ -1702,17 +1790,19 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
       file.replaceAll("/skills/bug-fix-review/SKILL.md", "/skills/fix-bug/SKILL.md"),
     ]) {
       writeFileSync(served.wrapperPath(role), bad);
-      const s = runReview(f, record, handback, { served, host: { tool: "cursor", file: served.wrapper(role), policy: READ_ONLY_POLICY } });
+      const s = runReview(f, record, handback, { served, host: { tool: "cursor", policy: READ_ONLY_POLICY } });
       expect(s.spy.created).toEqual([]);
       expect(s.spy.delivered).toEqual([]);
-      expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${MISSING_CURSOR_DEFINITION})`]);
+      expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${bad === "" ? `${role}: empty installed definition`
+        : bad.includes("/skills/bug-fix-review/SKILL.md") ? MISSING_CURSOR_DEFINITION
+        : `${role}: missing bug-fix-review skill selection in installed definition`})`]);
       expect(f.ran).toEqual([]);
     }
     const wrongMode = file.replace("readonly: true\n", "readonly: false\n");
     writeFileSync(served.wrapperPath(role), wrongMode);
     writeFileSync(served.skillPath("bug-fixer"), mutateStep(served.skill("bug-fixer"), "Parent", "Check the reviewer.",
-      (raw) => raw.replace(`For Cursor, ${CURSOR_DEFINITION} `, "")));
-    const weak = runReview(f, record, handback, { served, host: { tool: "cursor", file: served.wrapper(role), policy: READ_ONLY_POLICY } });
+      (raw) => raw.replace(INSTALLED_INPUTS, BYPASS_INPUTS)));
+    const weak = runReview(f, record, handback, { served, host: { tool: "cursor", policy: READ_ONLY_POLICY } });
     expect(weak.spy.delivered[0]?.wrapperSha256).toBe(sha256(wrongMode));
     expect(weak.messages[0]).toStartWith("FIX-BUG: FIXED");
   });
@@ -1752,12 +1842,11 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
   });
 
   test("failure: without the reviewer's host policy on Cursor, no launch and INCOMPLETE, even with matching bytes", () => {
-    const cursorFile = wrapper(REVIEWER_DIR, "cursor.md");
     const withheld = fixture();
     const record = approve(withheld);
     const handback = commitFix(withheld, record);
     expect(sha256(withheld.gitBytes("show", `${handback.head}:${TEST_PATH}`))).toBe(record.digest);
-    const s = runReview(withheld, record, handback, { host: { tool: "cursor", file: cursorFile } });
+    const s = runReview(withheld, record, handback, { host: { tool: "cursor" } });
     expect({ dispatches: s.dispatches, messages: s.messages, ran: withheld.ran, review: s.review }).toEqual({
       dispatches: 0,
       messages: [`FIX-BUG: INCOMPLETE (${MISSING_POLICY})`],
@@ -1767,7 +1856,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     // The same wrapper bytes, with the effective policy shown: one launch, and the review passes.
     const shown = fixture();
     const again = approve(shown);
-    const t = runReview(shown, again, commitFix(shown, again), { host: { tool: "cursor", file: cursorFile, policy: READ_ONLY_POLICY } });
+    const t = runReview(shown, again, commitFix(shown, again), { host: { tool: "cursor", policy: READ_ONLY_POLICY } });
     expect({ dispatches: t.dispatches, verdict: t.review?.verdict, outcome: t.outcome }).toEqual({ dispatches: 1, verdict: "PASS", outcome: "fixed" });
   });
 
@@ -1775,7 +1864,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     const f = fixture();
     const record = approve(f);
     const handback = commitFix(f, record);
-    const denied = runReview(f, record, handback, { host: { ...OPENCODE, launch: "denied" } });
+    const denied = runReview(f, record, handback, { host: { tool: "opencode", launch: "denied" } });
     expect({ dispatches: denied.dispatches, outcome: denied.outcome, messages: denied.messages }).toEqual({
       dispatches: 0,
       outcome: "not fixed",

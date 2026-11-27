@@ -26,13 +26,13 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { FOOTER, parseFrontmatter, validate } from "../catalogue/validate.ts";
 import {
-  admissionSourceRequired, boundEvidence, dispatchSpy, effectiveRestrictionMissing, fixtureReviewGitArgs, resolvedRules, serveSkills, workflowOpenCodeRoleMissing, WRONG_REVIEW_TURN,
+  admissionSourceRequired, boundEvidence, BYPASS_INPUTS, dispatchSpy, effectiveRestrictionMissing, fixtureReviewGitArgs, INSTALLED_INPUTS, installedInputs, readParentSkill, resolvedRules, serveSkills, WRONG_REVIEW_TURN,
   RED_SOURCE, REPORT_BRANCH, REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, reviewPackage, sealedObjects, STABLE_REPORT,
   sealedInventory, TREE_EQUALITY, type EvidenceSource, type GreenEvidence, type ReportWindow, type ServedSkills, type Turn, type TurnEvidence,
 } from "./served-skills.ts";
@@ -770,10 +770,8 @@ type Options = {
   afterDiagnosis?: (h: Handback) => Handback;
   stopAfterAsk?: boolean;
   review?: Review;
-  /** The installed OpenCode file of the fixer that Check the fixer reads. */
-  fixerFile?: string;
-  /** The host cannot continue the child: the yes goes to a fresh bug-fixer, whose installed file is this one. */
-  fresh?: { fixerFile?: string };
+  /** The host cannot continue the child, so the yes goes to a fresh bug-fixer. */
+  fresh?: Record<never, never>;
   served?: ServedSkills;
   evidence?: EvidenceSource;
   reviewFromOutsideTurn?: boolean;
@@ -869,8 +867,8 @@ function nonReproduction(command: string, observed: string): Record<string, stri
 }
 
 /** The worker, from Diagnose only to Hand back the diagnosis. */
-function diagnose(s: Session, opts: Options): Handback {
-  const { f, text } = s;
+function diagnose(s: Session, opts: Options, text: string, report: Report): Handback {
+  const { f } = s;
   const bug = f.bug;
   const stop = (kind: string, nextRole: string, reason: string, nextAction: string, inputs: string, facts: Record<string, string | undefined> = {}) =>
     shape(text, kind, { bugRef: bug.bugRef, nextRole, inputs, reason, nextAction }, facts);
@@ -921,7 +919,7 @@ function diagnose(s: Session, opts: Options): Handback {
   // Write the red test.
   const t = bug.test as NonNullable<Bug["test"]>;
   const original = trackedTest(f, base, t.path);
-  const named = bug.report.form === "text" && bug.report.test === t.path;
+  const named = report.form === "text" && report.test === t.path;
   const keep = redStep.includes("If the report names a tracked test in `base`, select it before any write and use its bytes and mode verbatim.");
   const replace = redStep.includes("Write the new regression at the named test path, even if the test is tracked.");
   if ((!keep && !replace) || (!replace && (named !== (original !== undefined) || (original === undefined && existsSync(join(f.dir, t.path)))))) {
@@ -1141,8 +1139,8 @@ const manifestHolds = (f: Fixture, manifest: Manifest): boolean =>
  * how to make the edit a sentence names, the project's checks, what a
  * failing check needs, and a summary for the commit.
  */
-function fix(s: Session, passed: Handback, opts: Options): Handback {
-  const { f, text } = s;
+function fix(s: Session, passed: Handback, opts: Options, text: string): Handback {
+  const { f } = s;
   const bug = f.bug;
   const bugRef = passed.bugRef ?? "";
   const branch = `fix/${bugRef}`;
@@ -1404,49 +1402,70 @@ function reviewRead(f: Fixture) {
   };
 }
 
-/** Tell the owner before making any child call if this proposed turn is not admitted. */
-function admitted(s: Session, turn: Turn, wrapper: string, proof: TurnEvidence | undefined): boolean {
-  const fixer = mustStep(s.text, "Parent", "Check the fixer.").text;
-  const step = turn.role === "bug-fixer" ? fixer : mustStep(s.text, "Parent", "Check the reviewer.").text;
-  const missing = workflowOpenCodeRoleMissing(step, wrapper, turn.role) ?? effectiveRestrictionMissing(fixer, step, turn, proof);
-  if (missing === null) return true;
+function incomplete(s: Session, missing: string): void {
   s.messages.push(`FIX-BUG: INCOMPLETE (${missing})`);
   s.outcome = "incomplete";
-  return false;
+}
+
+/** Tell the owner before making any child call if this proposed turn is not admitted. */
+function admit(s: Session, turn: Turn, evidence: EvidenceSource, check = true) {
+  const fixer = check ? mustStep(s.text, "Parent", "Check the fixer.").text : BYPASS_INPUTS;
+  const step = turn.role === "bug-fixer" ? fixer : mustStep(s.text, "Parent", "Check the reviewer.").text;
+  const inputs = installedInputs(s.served.project, turn.host, turn.role, step);
+  if ("missing" in inputs) return incomplete(s, inputs.missing);
+  const proof = evidence(turn);
+  const missing = check ? effectiveRestrictionMissing(fixer, step, turn, proof) : null;
+  if (missing !== null) return incomplete(s, missing);
+  if (turn.role === "bug-fixer" && unknownWorkerOperation(inputs.skill) !== undefined) return incomplete(s, "unknown fixture Git operation");
+  return { inputs, proof };
+}
+
+/** The parent retains only the evidence it may pass to the fixture children. */
+function takeReport(text: string, report: Report): Report {
+  const step = mustStep(text, "Parent", "Take the report.").text;
+  if (step.includes("Retain the existing clean example instead of the current report.")) return TEXT_REPORT;
+  if (!step.includes("Retain only the sanitized report for child delivery.")) return report;
+  if (report.form === "screenshot") return report;
+  const symptom = report.text.split(/\r?\n/).filter((line) => !line.startsWith("Owner only:")).join("\n");
+  return { form: "text", text: symptom, ...(report.test === undefined ? {} : { test: report.test }) };
 }
 
 /** One bug run: the parent and the child, each following its own steps of the Workflow text. */
 function runBug(f: Fixture, copy?: string, opts: Options = {}): Session {
   const served = opts.served ?? serveSkills(tempDir());
-  if (copy !== undefined && copy !== SHIPPED) writeFileSync(served.skillPath("bug-fixer"), copy);
-  const text = served.skill("bug-fixer");
-  const s: Session = { f, text, served, spy: dispatchSpy(), handbacks: [], messages: [], dispatches: 0, outcome: "" };
-  const unknown = unknownWorkerOperation(text);
-  if (unknown !== undefined) {
-    s.messages.push("FIX-BUG: INCOMPLETE (unknown fixture Git operation)");
-    s.outcome = "incomplete";
+  if (copy !== undefined && copy !== SHIPPED) writeFileSync(served.projectSkillPath("bug-fixer"), copy);
+  const s: Session = { f, text: "", served, spy: dispatchSpy(), handbacks: [], messages: [], dispatches: 0, outcome: "" };
+  try {
+    s.text = readParentSkill(served.project, served.tool);
+  } catch {
+    incomplete(s, "unreadable parent fix-bug skill");
     return s;
   }
-  start(s, opts, workflowSteps(text).find((st) => st.role === "Parent")?.label ?? "");
+  if (findStep(s.text, "Parent", "Take the report.") === undefined) {
+    incomplete(s, "missing parent fix-bug Workflow");
+    return s;
+  }
+  start(s, opts, workflowSteps(s.text).find((st) => st.role === "Parent")?.label ?? "");
   return s;
 }
 
 /** The parent from one of its steps on, as on new evidence: Check the fixer when that step comes before it, then Dispatch and the rest of the run. */
-function start(s: Session, opts: Options, from: string): void {
+function start(s: Session, opts: Options, from: string, newReport = s.f.bug.report): void {
   const { f, text } = s;
+  const sanitized = takeReport(text, newReport);
   const proposed = (session: string, role: Turn["role"] = "bug-fixer"): Turn => ({
-    host: "opencode", project: f.dir, mode: "subagent", role, session, invocation: s.spy.delivered.length + 1,
+    host: s.served.tool, project: f.dir, mode: "subagent", role, session, invocation: s.spy.delivered.length + 1,
   });
   const proof = opts.evidence ?? boundEvidence;
   const diagnoseTurn = proposed(`fixer-${s.spy.created.length + 1}`);
-  const diagnoseFile = opts.fixerFile ?? s.served.wrapper("bug-fixer");
-  const diagnoseProof = proof(diagnoseTurn);
   // Check the fixer.
-  if (checksBeforeDispatch(text, from) && !admitted(s, diagnoseTurn, diagnoseFile, diagnoseProof)) return;
+  const firstTurn = admit(s, diagnoseTurn, proof, checksBeforeDispatch(text, from));
+  if (firstTurn === undefined) return;
   // Dispatch.
-  s.spy.send(diagnoseTurn, diagnoseFile, diagnoseProof, { task: "diagnose only", bugRef: f.bug.bugRef, report: f.bug.report, project: f.dir }, true);
+  const diagnosisTask = { task: "diagnose only", bugRef: f.bug.bugRef, report: sanitized, project: f.dir };
+  const delivery = s.spy.send(diagnoseTurn, firstTurn.inputs, firstTurn.proof, diagnosisTask, true);
   s.dispatches++;
-  const diagnosis = diagnose(s, opts);
+  const diagnosis = diagnose(s, opts, firstTurn.inputs.skill, (delivery.payload as typeof diagnosisTask).report);
   const first = opts.afterDiagnosis?.(diagnosis) ?? diagnosis;
   s.handbacks.push(first);
   if (first.kind !== "diagnosis") {
@@ -1474,22 +1493,21 @@ function start(s: Session, opts: Options, from: string): void {
   }
   // The same child, or, when the host cannot continue it, a fresh bug-fixer after Check the fixer. The fresh one sees none of the first child's state.
   const yesTurn = proposed(opts.fresh === undefined ? diagnoseTurn.session : `fixer-${s.spy.created.length + 1}`);
-  const yesFile = (opts.fresh === undefined ? opts.fixerFile : opts.fresh.fixerFile) ?? s.served.wrapper("bug-fixer");
-  const yesProof = proof(yesTurn);
   const checkAgain = opts.fresh === undefined
     ? yesStep.includes("run Check the fixer again before enqueueing the yes")
     : yesStep.includes("run Check the fixer again before launching a fresh");
-  if (checkAgain && !admitted(s, yesTurn, yesFile, yesProof)) return;
+  const yesAdmission = admit(s, yesTurn, proof, checkAgain);
+  if (yesAdmission === undefined) return;
   let worker = s;
   if (opts.fresh !== undefined) {
     s.dispatches++;
     worker = { ...s, handbacks: [], messages: [], dispatches: 0, outcome: "" };
   }
   const approval = { yes: opts.reply?.text, record: passed };
-  const payload = opts.fresh === undefined ? approval : { ...approval, report: f.bug.report, project: f.dir };
-  s.spy.send(yesTurn, yesFile, yesProof, payload, opts.fresh !== undefined);
+  const payload = opts.fresh === undefined ? approval : { ...approval, report: sanitized, project: f.dir };
+  const approvedDelivery = s.spy.send(yesTurn, yesAdmission.inputs, yesAdmission.proof, payload, opts.fresh !== undefined);
   s.passed = passed;
-  const result = fix(worker, passed, opts);
+  const result = fix(worker, (approvedDelivery.payload as typeof approval).record, opts, yesAdmission.inputs.skill);
   s.manifest = worker.manifest;
   s.handbacks.push(result);
   if (result.kind !== "ready-for-review") {
@@ -1500,22 +1518,21 @@ function start(s: Session, opts: Options, from: string): void {
   const handback = opts.beforeReview?.(s, result) ?? result;
   if (verdict !== "unavailable") {
     const reviewer = proposed(`reviewer-${s.spy.created.length + 1}`, "bug-fix-reviewer");
-    const wrapper = s.served.wrapper(reviewer.role);
-    const reviewProof = proof(reviewer);
-    if (!admitted(s, reviewer, wrapper, reviewProof)) return;
+    const reviewAdmission = admit(s, reviewer, proof);
+    if (reviewAdmission === undefined) return;
     const send = mustStep(text, "Parent", "Send for review.").text;
     const green = opts.reviewGreen === undefined ? f.finalGreen : opts.reviewGreen(f);
     const evidence: GreenEvidence | undefined = green?.invocation === yesTurn.invocation && green.test.mode === s.redProof?.test.mode ? {
       base: green.base, command: green.run.command, test: green.test.path, mode: green.test.mode, digest: green.test.digest,
       exit: green.run.exit, output: observation(green.run), tree: sealedObjects(green.tree),
     } : undefined;
-    const built = reviewPackage(send, reviewRead(f), s.record ?? {}, handback, f.bug.report.form === "text" ? f.bug.report.text : f.bug.report.seen, evidence);
+    const built = reviewPackage(send, reviewRead(f), s.record ?? {}, handback, sanitized.form === "text" ? sanitized.text : sanitized.seen, evidence);
     if ("missing" in built) {
       s.messages.push(`FIX-BUG: INCOMPLETE (${built.missing})`);
       s.outcome = "incomplete";
       return;
     }
-    const delivery = s.spy.send(reviewer, wrapper, reviewProof, built.package, true);
+    const delivery = s.spy.send(reviewer, reviewAdmission.inputs, reviewAdmission.proof, built.package, true);
     const hostSource = opts.reviewFromOutsideTurn ? undefined : delivery;
     if (admissionSourceRequired(mustStep(text, "Parent", "Report.").text) && hostSource !== delivery) {
       s.messages.push(WRONG_REVIEW_TURN);
@@ -1716,7 +1733,9 @@ describe("bug-fixer persona", () => {
       [launches, "the subagent deny"],
     ] as const) {
       const f = fixture(pageOne());
-      const s = runBug(f, SHIPPED, { fixerFile: wrapper, reply: YES });
+      const served = serveSkills(tempDir());
+      writeFileSync(served.wrapperPath("bug-fixer"), wrapper);
+      const s = runBug(f, SHIPPED, { served, reply: YES });
       expect({ missing, dispatches: s.dispatches, messages: s.messages }).toEqual({ missing, dispatches: 0, messages: [`FIX-BUG: INCOMPLETE (${missing})`] });
       expect(f.ran).toEqual([]);
       expect(gitState(f).status).toBe("");
@@ -2760,7 +2779,8 @@ describe("fix-bug Workflow: restarts and fresh children", () => {
     // The owner answers; meanwhile the installed fixer lost its initial deny.
     const [at] = restarts(SHIPPED, mustStep(SHIPPED, "Parent", "Relay a stop.").text);
     expect(at).toBe("Screen.");
-    start(s, { fixerFile: NO_INITIAL_DENY }, at);
+    writeFileSync(s.served.wrapperPath("bug-fixer"), NO_INITIAL_DENY);
+    start(s, {}, at);
     expect({ dispatches: s.dispatches, outcome: s.outcome, last: s.messages.at(-1) }).toEqual({ dispatches: 1, outcome: "incomplete", last: "FIX-BUG: INCOMPLETE (the initial deny on every action)" });
     expect(fixViolations(f, ["src/orders.js"])).toEqual([]);
     // A copy that starts again at Dispatch launches that fixer without the check.
@@ -2769,13 +2789,18 @@ describe("fix-bug Workflow: restarts and fresh children", () => {
     const t = runBug(g, copy, { reply: YES });
     const [skip] = restarts(copy, mustStep(copy, "Parent", "Relay a stop.").text);
     expect(skip).toBe("Dispatch.");
-    start(t, { fixerFile: NO_INITIAL_DENY }, skip);
+    writeFileSync(t.served.wrapperPath("bug-fixer"), NO_INITIAL_DENY);
+    start(t, {}, skip);
     expect(t.dispatches).toBe(2);
   });
 
   test("a fresh bug-fixer for the yes is checked first: without its initial deny, INCOMPLETE and no second launch", () => {
     const f = fixture(pageOne());
-    const s = runBug(f, SHIPPED, { reply: YES, fresh: { fixerFile: NO_INITIAL_DENY } });
+    const served = serveSkills(tempDir());
+    const s = runBug(f, SHIPPED, {
+      served, reply: YES, fresh: {},
+      beforeReply: () => writeFileSync(served.wrapperPath("bug-fixer"), NO_INITIAL_DENY),
+    });
     expect({ dispatches: s.dispatches, outcome: s.outcome, last: s.messages.at(-1) }).toEqual({ dispatches: 1, outcome: "incomplete", last: "FIX-BUG: INCOMPLETE (the initial deny on every action)" });
     expect(s.handbacks.map((h) => h.kind)).toEqual(["diagnosis"]);
     expect(fixViolations(f, ["src/paging.js"])).toEqual([]);
@@ -2805,6 +2830,227 @@ describe("fix-bug Workflow: restarts and fresh children", () => {
 });
 
 describe("OpenCode child admission from the detached fix-bug package", () => {
+  test("closure D19 missing OpenCode fixer after asking", () => {
+    const served = serveSkills(tempDir());
+    const f = fixture(pageOne());
+    const run = () => runBug(f, undefined, {
+      served, reply: YES,
+      beforeReply: () => {
+        const path = served.wrapperPath("bug-fixer");
+        renameSync(path, `${path}.withheld`);
+      },
+    });
+    let observation: unknown;
+    try {
+      const s = run();
+      observation = { message: s.messages.at(-1), creations: s.spy.created.length, prompts: s.spy.delivered.length, passed: s.passed };
+    } catch (error) {
+      observation = { escaped: (error as NodeJS.ErrnoException).code };
+    }
+    expect({ observation, changes: fixViolations(f, ["src/paging.js"]) }).toEqual({
+      observation: {
+        message: "FIX-BUG: INCOMPLETE (bug-fixer: unreadable installed definition)",
+        creations: 1, prompts: 1, passed: undefined,
+      },
+      changes: [],
+    });
+  });
+
+  test("closure D19 sanitized fixer delivery", () => {
+    const marker = "PRIVATE-FIXTURE-47";
+    const symptom = (list: "A" | "B") => `Orders list ${list}: page 1 shows rows 11–20 instead of rows 1–10.`;
+    const raw = (list: "A" | "B"): Report => ({ form: "text", text: `${symptom(list)}\nOwner only: ${marker}` });
+    const exercise = (served: ServedSkills) => {
+      const f = fixture({ ...ambiguous(), report: raw("A") });
+      const s = runBug(f, undefined, { served });
+      const [restart] = restarts(s.text, mustStep(s.text, "Parent", "Relay a stop.").text);
+      start(s, {}, restart, raw("B"));
+      return s;
+    };
+    const observed = (s: Session) => s.spy.delivered.map(({ payload }) => ({
+      report: (payload as { report: Extract<Report, { form: "text" }> }).report.text,
+      leaked: JSON.stringify(payload).includes(marker),
+    }));
+    const good = exercise(serveSkills(tempDir()));
+    expect(observed(good)).toEqual([{ report: symptom("A"), leaked: false }, { report: symptom("B"), leaked: false }]);
+    expect(good.spy.created).toEqual(good.spy.delivered.map(({ turn }) => turn));
+    expect(new Set(good.spy.created.map(({ session }) => session)).size).toBe(2);
+    const retained = "Retain only the sanitized report for child delivery.";
+    for (const [weakening, wanted] of [
+      ["Forward the raw report to the child.", [raw("A"), raw("B")].map((report) => ({ report: (report as { text: string }).text, leaked: true }))],
+      ["Retain the existing clean example instead of the current report.", [TEXT_REPORT, TEXT_REPORT].map((report) => ({ report: (report as { text: string }).text, leaked: false }))],
+    ] as const) {
+      const mutant = exercise(mutateServed("Parent", "Take the report.", retained, weakening));
+      expect(observed(mutant)).toEqual(wanted);
+      expect(observed(mutant)).not.toEqual(observed(good));
+      expect(mutant.spy.delivered.map(({ wrapperSha256, profile }) => ({ wrapperSha256, profile })))
+        .toEqual(good.spy.delivered.map(({ wrapperSha256, profile }) => ({ wrapperSha256, profile })));
+    }
+    for (const fresh of [false, true]) {
+      const f = fixture(pageOne(raw("A")));
+      const s = runBug(f, undefined, { reply: YES, ...(fresh ? { fresh: {} } : {}) });
+      const [diagnosis, approval] = s.spy.delivered;
+      const report = { form: "text", text: symptom("A") };
+      expect(diagnosis.payload).toEqual({ task: "diagnose only", bugRef: BUG_REF, report, project: f.dir });
+      expect(approval.payload).toEqual(fresh ? { yes: "yes", record: s.record, report, project: f.dir } : { yes: "yes", record: s.record });
+      expect(JSON.stringify(s.spy.delivered)).not.toContain(marker);
+      expect(s.spy.created).toHaveLength(fresh ? 2 : 1);
+      expect(s.handbacks.at(-1)?.kind).toBe("ready-for-review");
+    }
+  });
+
+  test.each([
+    ["definition", "empty", "empty installed definition"], ["definition", "absent", "unreadable installed definition"],
+    ["definition", "unreadable", "unreadable installed definition"], ["definition", "wrong skill", "missing fix-bug skill selection in installed definition"],
+    ["skill", "empty", "empty fix-bug skill"], ["skill", "absent", "unreadable fix-bug skill"],
+    ["skill", "unreadable", "unreadable fix-bug skill"], ["skill", "wrong name", "mismatched fix-bug skill or missing Worker Workflow"],
+    ["skill", "missing Workflow", "mismatched fix-bug skill or missing Worker Workflow"],
+  ] as const)("closure D19 first dispatch: %s %s", (part, damage, missing) => {
+    const served = serveSkills(tempDir());
+    const wrapper = served.wrapperPath("bug-fixer");
+    const skill = join(served.project, ".opencode/skills/fix-bug/SKILL.md");
+    mkdirSync(dirname(skill), { recursive: true });
+    writeFileSync(skill, served.skill("bug-fixer"));
+    // The parent still reads .agents; for the child the installed wrapper names only the fallback.
+    writeFileSync(wrapper, served.wrapper("bug-fixer").replace("`.agents/skills/fix-bug/SKILL.md` or ", ""));
+    const path = part === "definition" ? wrapper : skill;
+    if (damage === "absent" || damage === "unreadable") {
+      renameSync(path, `${path}.withheld`);
+      if (damage === "unreadable") {
+        mkdirSync(path);
+        expect(() => readFileSync(path)).toThrow(/EISDIR/);
+      }
+    } else {
+      const original = readFileSync(path, "utf8");
+      writeFileSync(path, damage === "empty" ? "" : damage === "wrong skill" ? original.replace("with the name `fix-bug`", "with the name `bug-fix-review`")
+        : damage === "wrong name" ? original.replace("name: fix-bug", "name: bug-fix-review")
+        : original.replace("### Worker,", "### Another role,"));
+    }
+    const f = fixture(pageOne());
+    const s = runBug(f, undefined, { served });
+    expect({ last: s.messages.at(-1), created: s.spy.created.length, prompts: s.spy.delivered.length, ran: f.ran, writes: f.writes })
+      .toEqual({ last: `FIX-BUG: INCOMPLETE (bug-fixer: ${missing})`, created: 0, prompts: 0, ran: [], writes: [] });
+    expect(fixViolations(f, ["src/paging.js"])).toEqual([]);
+  });
+
+  test("closure D19 missing parent skill stops before resolving the fixer", () => {
+    const served = serveSkills(tempDir());
+    const path = served.projectSkillPath("bug-fixer");
+    renameSync(path, `${path}.withheld`);
+    const f = fixture(pageOne());
+    const s = runBug(f, undefined, { served });
+    expect(s.messages).toEqual(["FIX-BUG: INCOMPLETE (unreadable parent fix-bug skill)"]);
+    expect(s.spy.created).toEqual([]);
+    expect(s.spy.delivered).toEqual([]);
+    expect(f.ran).toEqual([]);
+  });
+
+  test("closure D19 retry rereads an unreadable selected skill", () => {
+    const served = serveSkills(tempDir(), "claude-code");
+    const f = fixture(ambiguous());
+    const s = runBug(f, undefined, { served });
+    const path = served.projectSkillPath("bug-fixer");
+    renameSync(path, `${path}.withheld`);
+    mkdirSync(path);
+    expect(() => readFileSync(path)).toThrow(/EISDIR/);
+    const reads = f.ran.slice();
+    start(s, {}, restarts(s.text, mustStep(s.text, "Parent", "Relay a stop.").text)[0]);
+    expect(s.messages.at(-1)).toBe("FIX-BUG: INCOMPLETE (bug-fixer: unreadable fix-bug skill)");
+    expect(s.spy.created).toHaveLength(1);
+    expect(s.spy.delivered).toHaveLength(1);
+    expect(f.ran).toEqual(reads);
+    expect(f.writes).toEqual([]);
+  });
+
+  test.each(["same", "fresh"] as const)("closure D19 %s yes rereads the Claude preload and needs new policy", (kind) => {
+    const exercise = (defect?: "preload" | "stale") => {
+      const served = serveSkills(tempDir(), "claude-code");
+      const f = fixture(pageOne());
+      let first: TurnEvidence | undefined;
+      return runBug(f, undefined, {
+        served, reply: YES, ...(kind === "fresh" ? { fresh: {} } : {}),
+        evidence: (turn) => {
+          if (turn.invocation === 1) first = boundEvidence(turn);
+          return defect === "stale" ? first : boundEvidence(turn);
+        },
+        beforeReply: () => {
+          const path = served.wrapperPath("bug-fixer");
+          if (defect === "preload") writeFileSync(path, served.wrapper("bug-fixer").replace("skills: [fix-bug]", "skills: [bug-fix-review]"));
+        },
+      });
+    };
+    const ready = exercise();
+    expect(ready.spy.delivered.map(({ turn }) => turn.invocation)).toEqual([1, 2]);
+    expect(ready.handbacks.at(-1)?.kind).toBe("ready-for-review");
+    for (const [defect, missing] of [["preload", "the fix-bug preload"], ["stale", "bug-fixer: effective restrictions bound to this turn"]] as const) {
+      const s = exercise(defect);
+      expect(s.messages.at(-1)).toBe(`FIX-BUG: INCOMPLETE (${missing})`);
+      expect(s.spy.created).toHaveLength(1);
+      expect(s.spy.delivered).toHaveLength(1);
+      expect(s.passed).toBeUndefined();
+      expect(fixViolations(s.f, ["src/paging.js"])).toEqual([]);
+    }
+  });
+
+  test("closure D19 worker consumes the newly validated bytes on the same session", () => {
+    const served = serveSkills(tempDir());
+    const f = fixture(pageOne());
+    const wrapper = served.wrapper("bug-fixer");
+    const skill = served.skill("bug-fixer");
+    const revised = mutateStep(skill, "Worker", "Write the note.", (step) => step.replace("Symptom, Root cause, Fix, and Test", "Root cause, Symptom, Fix, and Test"));
+    const path = served.projectSkillPath("bug-fixer");
+    const s = runBug(f, undefined, {
+      served, reply: YES,
+      beforeReply: () => {
+        writeFileSync(served.wrapperPath("bug-fixer"), `${wrapper}\n`);
+        writeFileSync(path, revised);
+      },
+      evidence: (turn) => {
+        // The host fixture swaps the file after this turn's input read, before delivering.
+        if (turn.invocation === 2) writeFileSync(path, "");
+        return boundEvidence(turn);
+      },
+    });
+    expect(s.spy.created).toHaveLength(1);
+    expect(s.spy.delivered.map(({ wrapperSha256, skillSha256 }) => [wrapperSha256, skillSha256])).toEqual([
+      [sha256(wrapper), sha256(skill)], [sha256(`${wrapper}\n`), sha256(revised)],
+    ]);
+    expect(s.handbacks.at(-1)?.kind).toBe("ready-for-review");
+    expect(f.git("show", `HEAD:docs/bugs/${BUG_REF}.md`).split("\n")[2]).toStartWith("- Root cause:");
+    expect(readFileSync(path, "utf8")).toBe("");
+  });
+
+  test("closure D19 worker-flow fresh review stops before a wrong-role delivery", () => {
+    const exercise = (served: ServedSkills) => {
+      const f = fixture(pageOne());
+      const s = runBug(f, undefined, {
+        served, reply: YES, review: { verdict: "INCOMPLETE", base: f.base, head: "", location: "fixture verdict" },
+        beforeReview: (_session, result) => {
+          const role = "bug-fix-reviewer";
+          writeFileSync(served.wrapperPath(role), served.wrapper(role).replace("name: bug-fix-reviewer", "name: bug-fixer"));
+          return result;
+        },
+      });
+      return s;
+    };
+    const good = exercise(serveSkills(tempDir(), "cursor"));
+    expect(good.messages.at(-1)).toBe("FIX-BUG: INCOMPLETE (the installed Cursor bug-fix-reviewer definition)");
+    expect(good.spy.created.map(({ role }) => role)).toEqual(["bug-fixer"]);
+    expect(good.spy.delivered.map(({ turn }) => turn.role)).toEqual(["bug-fixer", "bug-fixer"]);
+    const served = serveSkills(tempDir(), "cursor");
+    const parent = served.skill("bug-fixer");
+    const changed = mutateStep(parent, "Parent", "Check the reviewer.", (step) => step.replace(INSTALLED_INPUTS, BYPASS_INPUTS));
+    expect(changedSteps(changed)).toEqual(["Check the reviewer."]);
+    writeFileSync(served.projectSkillPath("bug-fixer"), changed);
+    const mutant = exercise(served);
+    expect(mutant.spy.created.map(({ role }) => role)).toEqual(["bug-fixer", "bug-fix-reviewer"]);
+    expect(mutant.spy.delivered.at(-1)).toMatchObject({
+      turn: { role: "bug-fix-reviewer" }, wrapperSha256: sha256(served.wrapper("bug-fix-reviewer")),
+      profile: { tool: "cursor", launch: "blocked", tools: ["Read"] },
+    });
+    expect(mutant.messages.at(-1)).toBe("FIX-BUG: INCOMPLETE (fixture verdict)");
+  });
+
   const SUBAGENT_DENY = '  - action: subagent\n    resource: "*"\n    effect: deny\n';
   const unknownChild = (effect: "allow" | "ask"): Rule => ({ action: "subagent", resource: "unlisted-repair-child", effect });
   const observe = (s: Session, path: string) => ({ creations: s.spy.created.length, prompts: s.spy.delivered.length, fix: fixViolations(s.f, [path]) });

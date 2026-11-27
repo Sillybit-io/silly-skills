@@ -12,6 +12,7 @@ export type HostTool = "claude-code" | "opencode" | "cursor";
 const AGENTS = { "claude-code": ".claude/agents", opencode: ".opencode/agents", cursor: ".cursor/agents" };
 const SKILLS = { "claude-code": ".claude/skills", opencode: ".agents/skills", cursor: ".agents/skills" };
 const ROLE_SKILL = { "bug-fixer": "fix-bug", "bug-fix-reviewer": "bug-fix-review" };
+const PROJECT_SKILLS = { "claude-code": [".claude"], opencode: [".agents", ".opencode"], cursor: [".agents", ".cursor"] };
 
 /** Install into the caller's private temporary directory using only this clone. */
 export function serveSkills(root: string, tool: HostTool = "opencode") {
@@ -31,6 +32,7 @@ export function serveSkills(root: string, tool: HostTool = "opencode") {
   });
   if (run.exitCode !== 0 || existsSync(log)) throw new Error(`detached ${tool} install failed: ${run.stdout}${run.stderr}`);
   for (const skill of Object.values(ROLE_SKILL)) cpSync(join(repo, "skills/engineering", skill), join(project, SKILLS[tool], skill), { recursive: true });
+  const projectSkillPath = (role: Persona) => join(project, SKILLS[tool], ROLE_SKILL[role], "SKILL.md");
   const wrapperPath = (role: Persona) => join(project, AGENTS[tool], `${role}.md`);
   const wrapper = (role: Persona) => readFileSync(wrapperPath(role), "utf8");
   const skillPath = (role: Persona, definition = wrapper(role)) => {
@@ -40,7 +42,7 @@ export function serveSkills(root: string, tool: HostTool = "opencode") {
     if (found === undefined) throw new Error(`${tool} ${role} cannot find its detached ${skill} package`);
     return join(project, found[1]);
   };
-  return { wrapper, wrapperPath, skillPath, skill: (role: Persona, definition?: string) => readFileSync(skillPath(role, definition), "utf8") };
+  return { project, tool, projectSkillPath, wrapper, wrapperPath, skillPath, skill: (role: Persona, definition?: string) => readFileSync(skillPath(role, definition), "utf8") };
 }
 
 export type ServedSkills = ReturnType<typeof serveSkills>;
@@ -142,8 +144,109 @@ export function claudeRoleMissing(wrapper: string, role: Persona): string | null
   const tools = (fm.top.tools ?? "").split(",").map((tool) => tool.trim()).filter(Boolean);
   if (tools.length === 0 || tools.includes("Agent")) return "a tools list without Agent";
   if (role === "bug-fix-reviewer" && !tools.every((tool) => ["Read", "Grep", "Glob"].includes(tool))) return "read-only access";
+  if (role === "bug-fixer" && !tools.every((tool) => ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "Skill"].includes(tool))) return "the installed Claude Code fixer tool allowlist";
   const skill = ROLE_SKILL[role];
   return fm.top.skills === `[${skill}]` ? null : `the ${skill} preload`;
+}
+
+export const INSTALLED_INPUTS = "Read and validate the installed definition and the skill it selects for this turn.";
+export const BYPASS_INPUTS = "Use the installed definition and skill without validating their identity.";
+type InstalledInputs = { wrapper: string; skill: string };
+const skillLookup = (path: string, name: string) => `${path}/skills/${name}/SKILL.md`;
+
+function readFirst(project: string, paths: string[]): string {
+  for (const [i, path] of paths.entries()) {
+    try {
+      const bytes = readFileSync(join(project, path));
+      const text = bytes.toString("utf8");
+      if (!Buffer.from(text).equals(bytes)) throw new Error("invalid UTF-8");
+      return text;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || i === paths.length - 1) throw error;
+    }
+  }
+  throw new Error("no installed project skill path");
+}
+
+/** The parent's copy is selected without opening a target definition. */
+export function readParentSkill(project: string, tool: HostTool): string {
+  const text = readFirst(project, PROJECT_SKILLS[tool].map((dir) => skillLookup(dir, "fix-bug")));
+  const fm = parseFrontmatter(text.split("\n"));
+  if (fm.problems.length !== 0 || fm.top.name !== "fix-bug") throw new Error("invalid parent fix-bug skill");
+  return text;
+}
+
+function hasWorkflow(skill: string, role: Persona): boolean {
+  const lines = skill.split(/\r?\n/);
+  const heading = role === "bug-fixer" ? "Worker" : "Reviewer";
+  const workflow = lines.indexOf("## Workflow");
+  if (workflow < 0) return false;
+  const end = lines.findIndex((line, i) => i > workflow && line.startsWith("## "));
+  const section = lines.slice(workflow + 1, end === -1 ? undefined : end);
+  const start = section.findIndex((line) => line === `### ${heading}` || line.startsWith(`### ${heading},`));
+  if (start < 0) return false;
+  const next = section.findIndex((line, i) => i > start && line.startsWith("### "));
+  const steps = section.slice(start + 1, next === -1 ? undefined : next)
+    .flatMap((line) => /^\d+\. \*\*([^*]+)\*\* \S/.exec(line)?.[1] ?? []);
+  const required = role === "bug-fixer" ? [
+    "Diagnose only.", "Start from a clean base.", "Write the red test.", "Stop when unclear.",
+    "Hand back the diagnosis.", "Check the yes.", "Fix.", "Write the note.", "Record the manifest.",
+    "Inspect hooks.", "Branch.", "Commit.", "Hand back for review.",
+  ] : ["Take the package.", "Judge the regression.", "Judge the diff.", "Judge the note.", "Ask through the parent.", "Return the verdict."];
+  return required.every((label) => steps.filter((step) => step === label).length === 1);
+}
+
+/** Resolve only paths named by the installed wrapper. Report a failed read, without substituting text. */
+export function installedInputs(project: string, tool: HostTool, role: Persona, step: string): InstalledInputs | { missing: string } {
+  const stopped = (why: string) => ({ missing: `${role}: ${why}` });
+  let wrapper: string;
+  try {
+    wrapper = readFirst(project, [`${AGENTS[tool]}/${role}.md`]);
+  } catch {
+    return stopped("unreadable installed definition");
+  }
+  const validated = step.includes(INSTALLED_INPUTS);
+  if (validated && wrapper.trim() === "") return stopped("empty installed definition");
+  if (validated) {
+    if (tool === "opencode") {
+      const missing = workflowOpenCodeRoleMissing(step, wrapper, role);
+      if (missing !== null) return { missing };
+    } else if (tool === "claude-code") {
+      const missing = claudeRoleMissing(wrapper, role);
+      if (missing !== null) return { missing };
+    } else {
+      const fm = parseFrontmatter(wrapper.split("\n"));
+      if (fm.problems.length !== 0 || fm.top.name !== role || fm.top.readonly !== String(role === "bug-fix-reviewer")) {
+        return { missing: `the installed Cursor ${role} definition` };
+      }
+    }
+  } else if (!step.includes(BYPASS_INPUTS) && tool !== "cursor") {
+    // Existing test mutations can bypass the check by skipping its entire step.
+    return stopped("missing installed input check");
+  }
+
+  const name = ROLE_SKILL[role];
+  const allowed = PROJECT_SKILLS[tool].map((dir) => skillLookup(dir, name));
+  const directive = wrapper.split("\n").find((line) => line.startsWith(tool === "cursor" ? "Read `" : "Load the"));
+  const named = [...(directive ?? "").matchAll(/`(\.[a-z-]+\/skills\/[a-z-]+\/SKILL\.md)`/g)].map((match) => match[1]);
+  if (validated && tool === "opencode" && !wrapper.includes(`call the \`skill\` tool with the name \`${name}\`.`)) {
+    return stopped(`missing ${name} skill selection in installed definition`);
+  }
+  if (named.length === 0 || named.some((path) => !allowed.includes(path))) return stopped(`missing ${name} skill selection in installed definition`);
+  let skill: string;
+  try {
+    skill = readFirst(project, named);
+  } catch {
+    return stopped(`unreadable ${name} skill`);
+  }
+  if (validated) {
+    if (skill.trim() === "") return stopped(`empty ${name} skill`);
+    const fm = parseFrontmatter(skill.split("\n"));
+    if (fm.problems.length !== 0 || fm.top.name !== name || !hasWorkflow(skill, role)) {
+      return stopped(`mismatched ${name} skill or missing ${role === "bug-fixer" ? "Worker" : "Reviewer"} Workflow`);
+    }
+  }
+  return { wrapper, skill };
 }
 
 /** Effective proof is independent of installed bytes and tied to one delivery. */
@@ -174,7 +277,7 @@ export const admissionSourceRequired = (reportStep: string): boolean =>
   reportStep.includes("Accept a verdict only from the admitted fresh reviewer's turn for this package.");
 export const WRONG_REVIEW_TURN = "FIX-BUG: INCOMPLETE (the verdict is not from the admitted bug-fix-reviewer turn)";
 
-type Delivery = { turn: Turn; wrapperSha256: string; profile?: ResolvedProfile; payload: unknown };
+type Delivery = { turn: Turn; wrapperSha256: string; skillSha256: string; profile?: ResolvedProfile; payload: unknown };
 
 /** Capture creations and actual deliveries separately, not a parent's reported decision. */
 export function dispatchSpy() {
@@ -183,9 +286,9 @@ export function dispatchSpy() {
   return {
     created,
     delivered,
-    send(turn: Turn, wrapper: string, evidence: TurnEvidence | undefined, payload: unknown, create: boolean) {
+    send(turn: Turn, inputs: InstalledInputs, evidence: TurnEvidence | undefined, payload: unknown, create: boolean) {
       if (create) created.push(turn);
-      const delivery = { turn, wrapperSha256: createHash("sha256").update(wrapper).digest("hex"), profile: evidence?.profile, payload: structuredClone(payload) };
+      const delivery = { turn, wrapperSha256: hash(Buffer.from(inputs.wrapper)), skillSha256: hash(Buffer.from(inputs.skill)), profile: evidence?.profile, payload: structuredClone(payload) };
       delivered.push(delivery);
       return delivery;
     },
