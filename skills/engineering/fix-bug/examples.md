@@ -82,7 +82,15 @@ The note in that commit:
 - Test: test/paging-page-one.test.js, run with bun test/paging-page-one.test.js.
 ```
 
-The parent checks the reviewer the same way, launches a fresh `bug-fix-reviewer` with the report, the diff from `4f2a9c1` to `7d03b5e`, the red and green lines, the note, and the committed test's SHA-256 from `git show 7d03b5e:test/paging-page-one.test.js`. The reviewer returns `PASS` for base `4f2a9c1`, the record's base, and head `7d03b5e`. HEAD is still `7d03b5e`, and the parent reports:
+The parent reads both trees, checks the regular test blob's SHA-256, and matches the host's final green record to the head tree. It reconciles the patch with every changed entry. The fresh read-only reviewer gets the report, approved identity, committed test, note path, and final green output. Its package also includes two distinct parts of `diff` (the changed entries and the checked patch for `4f2a9c1` to `7d03b5e`) and two distinct values in `red`:
+
+```text
+red:
+  command: bun test/paging-page-one.test.js
+  failure: page one: expected offset 0, got 10
+```
+
+The admitted reviewer returns `PASS` for base `4f2a9c1`, the record's base, and head `7d03b5e`. Fresh host protection excludes checkout and ref writers. Within that interval the parent observes `fix/2026-11-27-page-one-offset` checked out, verifies that HEAD and the expected branch ref both name `7d03b5e`, and sends:
 
 ```markdown
 FIX-BUG: FIXED (fix/2026-11-27-page-one-offset at 7d03b5e)

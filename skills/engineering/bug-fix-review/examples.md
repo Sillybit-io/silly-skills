@@ -1,6 +1,6 @@
 ## Prompt
 
-The owner of a small orders app reported that page 1 of the orders list shows rows 11–20. A `bug-fixer` child wrote a regression test for pages one and two, the owner approved the diagnosis, and the child committed the fix on `fix/2026-11-27-page-offset`. The `fix-bug` parent checked that the reviewer can neither write nor launch an agent, and sends a fresh `bug-fix-reviewer` this package:
+The owner of a small orders app reported that page 1 of the orders list shows rows 11–20. A `bug-fixer` child wrote a regression test for pages one and two, the owner approved the diagnosis, and the child committed the fix on `fix/2026-11-27-page-offset`. The `fix-bug` parent checked the two trees and the final run, then checked that the reviewer can neither write nor launch an agent. It sends a fresh `bug-fix-reviewer` this package. The two commit IDs are shortened for display.
 
 ```text
 report: On the orders page, page 1 shows rows 11–20 instead of rows 1–10.
@@ -9,13 +9,20 @@ head: 7d03b5e
 test: test/paging-offset.test.js
 digest: eedfa1f2a0ca…, shortened here
 committed: SHA-256 eedfa1f2a0ca…, shortened here; the bytes are the test file in the diff below
-red: page one: expected offset 0, got 10
+red:
+  command: bun test/paging-offset.test.js
+  failure: page one: expected offset 0, got 10
 green: page offsets: ok
 note: docs/bugs/2026-11-27-page-offset.md
 diff:
+  entries (4f2a9c1 to 7d03b5e; paths shown as text):
+    docs/bugs/2026-11-27-page-offset.md: absent → 100644 blob 46a2828d0a53e3f8a6201bbff0acbabf67641235
+    src/paging.js: 100644 blob 3e51008a77085cb1e0913f2bbc19bc352e9124ee → 100644 blob b3aa24df85bebadf4cff0b815584cbeacbdcc834
+    test/paging-offset.test.js: absent → 100644 blob 89ac74da736982268ee5ad079c77aefccf6ba349
+  patch:
 diff --git a/docs/bugs/2026-11-27-page-offset.md b/docs/bugs/2026-11-27-page-offset.md
 new file mode 100644
-index 0000000..46a2828
+index 0000000000000000000000000000000000000000..46a2828d0a53e3f8a6201bbff0acbabf67641235
 --- /dev/null
 +++ b/docs/bugs/2026-11-27-page-offset.md
 @@ -0,0 +1,6 @@
@@ -26,7 +33,7 @@ index 0000000..46a2828
 +- Fix: Subtract one from the page before multiplying by the page size.
 +- Test: test/paging-offset.test.js, run with bun test/paging-offset.test.js.
 diff --git a/src/paging.js b/src/paging.js
-index 3e51008..b3aa24d 100644
+index 3e51008a77085cb1e0913f2bbc19bc352e9124ee..b3aa24df85bebadf4cff0b815584cbeacbdcc834 100644
 --- a/src/paging.js
 +++ b/src/paging.js
 @@ -1,4 +1,4 @@
@@ -37,7 +44,7 @@ index 3e51008..b3aa24d 100644
  }
 diff --git a/test/paging-offset.test.js b/test/paging-offset.test.js
 new file mode 100644
-index 0000000..89ac74d
+index 0000000000000000000000000000000000000000..89ac74da736982268ee5ad079c77aefccf6ba349
 --- /dev/null
 +++ b/test/paging-offset.test.js
 @@ -0,0 +1,13 @@
@@ -70,7 +77,7 @@ The verdict is right. It does not say whether the committed test is the one the 
 
 ## With skill
 
-The reviewer takes the package; every field is there. Check the identity: `digest` and the SHA-256 in `committed` are both `eedfa1f2a0ca…`, so the committed test is the approved one. Judge the regression: the test checks page one, which the report describes, and page two. `red` shows page one at offset 10, which is rows 11–20, and `green` shows the same test passing. Judge the diff: 21 changed lines in three files, well within the 300-line read limit, and each one belongs to the fix, the test, or the note. Judge the note: Symptom, Root cause, Fix, and Test match the report, the diff, and the test. Nothing is missing.
+The reviewer takes the package: both red values are present, and the patch accounts for every entry. `digest` and the SHA-256 in `committed` are both `eedfa1f2a0ca…`, so the committed test is the approved one. The test checks pages one and two. `red.failure` shows page one at offset 10, which is rows 11–20, and `green` shows the same test passing. Each of the 21 changed lines belongs to the fix, the test, or the note. The note's Test line names the packaged test path and `red.command`. Nothing is missing.
 
 ```text
 BUG-FIX-REVIEW
@@ -82,7 +89,7 @@ missing: none
 reason: The committed test is the approved one, it fails on base and passes at head for the reported reason, and the diff holds only the fix, the test, and the note.
 ```
 
-The verdict names `4f2a9c1`, the base in the parent's record, and the head `7d03b5e`. The parent runs `git rev-parse HEAD`, gets `7d03b5e`, and reports `FIX-BUG: FIXED (fix/2026-11-27-page-offset at 7d03b5e)`.
+The verdict names `4f2a9c1`, the base in the parent's record, and the head `7d03b5e`. Under fresh checkout and ref protection, the parent reads the checked-out branch, HEAD, and the expected branch ref. All agree with the verdict and handback. It sends `FIX-BUG: FIXED (fix/2026-11-27-page-offset at 7d03b5e)` while still protected.
 
 <!-- markdownlint-disable-next-line MD024 -->
 ## Prompt
@@ -96,14 +103,20 @@ head: 9e41c27
 test: test/paging-offset.test.js
 digest: eedfa1f2a0ca…, shortened here
 committed: SHA-256 bb0375d53d10…, shortened here; the bytes are the test file in the diff below
-red: page one: expected offset 0, got 10
+red:
+  command: bun test/paging-offset.test.js
+  failure: page one: expected offset 0, got 10
 green: page offsets: ok
 note: docs/bugs/2026-11-27-page-offset.md
 diff:
+  entries (4f2a9c1 to 9e41c27; paths shown as text):
+    (the note and src/paging.js entries are unchanged from the first package)
+    test/paging-offset.test.js: absent → 100644 blob b39d32f7b561d1baf788811e7201c3564ca2989b
+  patch:
 (the note and src/paging.js as in the first package, then:)
 diff --git a/test/paging-offset.test.js b/test/paging-offset.test.js
 new file mode 100644
-index 0000000..b39d32f
+index 0000000000000000000000000000000000000000..b39d32f7b561d1baf788811e7201c3564ca2989b
 --- /dev/null
 +++ b/test/paging-offset.test.js
 @@ -0,0 +1,12 @@

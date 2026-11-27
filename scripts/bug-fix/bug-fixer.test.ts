@@ -33,7 +33,8 @@ import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { FOOTER, parseFrontmatter, validate } from "../catalogue/validate.ts";
 import {
   admissionSourceRequired, boundEvidence, dispatchSpy, effectiveRestrictionMissing, resolvedRules, serveSkills, workflowOpenCodeRoleMissing, WRONG_REVIEW_TURN,
-  type EvidenceSource, type ServedSkills, type Turn, type TurnEvidence,
+  RED_SOURCE, REPORT_BRANCH, REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, reviewPackage, sealedObjects, STABLE_REPORT,
+  TREE_EQUALITY, type EvidenceSource, type GreenEvidence, type ReportWindow, type ServedSkills, type Turn, type TurnEvidence,
 } from "./served-skills.ts";
 
 setDefaultTimeout(60_000);
@@ -746,6 +747,9 @@ type Options = {
   served?: ServedSkills;
   evidence?: EvidenceSource;
   reviewFromOutsideTurn?: boolean;
+  reviewGreen?: (f: Fixture) => CandidateRun | undefined;
+  beforeReview?: (s: Session, result: Handback) => Handback;
+  window?: ReportWindow;
 };
 type Manifest = Map<string, { mode: string; sha: string; blob: string }>;
 type Session = {
@@ -1308,23 +1312,26 @@ function fix(s: Session, passed: Handback, opts: Options): Handback {
 }
 
 /** Check the reviewer, Send for review, and Report. The test plays the host and the reviewer. */
-function report(s: Session, result: Handback, review: Review): void {
+function report(s: Session, result: Handback, review: Review, window = reportWindow()): void {
   if (review === "unavailable") {
     s.messages.push("FIX-BUG: INCOMPLETE (no bug-fix-reviewer that is shown to be read-only and unable to launch agents)");
     s.outcome = "incomplete";
     return;
   }
-  const st = mustStep(s.text, "Parent", "Report.").text;
-  const head = s.f.sh(gitCommand(st, (c) => c === "git rev-parse HEAD", "HEAD")).stdout.trim();
-  // A PASS for that same head and the record's base. A Workflow that does not bind the base takes a PASS for any base.
-  const baseBound = st.includes("the record's `base`");
-  if (review.verdict === "PASS" && (!baseBound || review.base === s.record?.base) && review.head === head && head === result.head) {
-    s.messages.push([`FIX-BUG: FIXED (${result.branch} at ${head})`, `base: ${result.base}`, `note: ${result.note}`, `review: PASS from bug-fix-reviewer for ${head}`, "Local commit only; nothing was pushed."].join("\n"));
-    s.outcome = "fixed";
-    return;
-  }
-  s.messages.push(review.verdict === "CHANGES NEEDED" ? `FIX-BUG: CHANGES NEEDED (${review.location})` : `FIX-BUG: INCOMPLETE (the review does not cover base ${s.record?.base} and HEAD ${head})`);
-  s.outcome = "not fixed";
+  const send = (message: string) => {
+    s.messages.push(message);
+    s.outcome = message.startsWith("FIX-BUG: FIXED") ? "fixed" : "not fixed";
+  };
+  if (review.verdict === "CHANGES NEEDED") return send(`FIX-BUG: CHANGES NEEDED (${review.location})`);
+  if (review.verdict !== "PASS") return send(`FIX-BUG: INCOMPLETE (${review.location ?? "review evidence missing"})`);
+  reportPass(mustStep(s.text, "Parent", "Report.").text, reviewRead(s.f), s.record ?? {}, result, review, window, send);
+}
+
+function reviewRead(f: Fixture) {
+  return (command: string) => {
+    const run = f.sh(command);
+    return { exit: run.exit, bytes: Buffer.from(run.stdout) };
+  };
 }
 
 /** Tell the owner before making any child call if this proposed turn is not admitted. */
@@ -1363,8 +1370,8 @@ function start(s: Session, opts: Options, from: string): void {
   // Dispatch.
   s.spy.send(diagnoseTurn, diagnoseFile, diagnoseProof, { task: "diagnose only", bugRef: f.bug.bugRef, report: f.bug.report, project: f.dir }, true);
   s.dispatches++;
-  const handback = diagnose(s, opts);
-  const first = opts.afterDiagnosis?.(handback) ?? handback;
+  const diagnosis = diagnose(s, opts);
+  const first = opts.afterDiagnosis?.(diagnosis) ?? diagnosis;
   s.handbacks.push(first);
   if (first.kind !== "diagnosis") {
     relayStop(s, first);
@@ -1414,20 +1421,25 @@ function start(s: Session, opts: Options, from: string): void {
     return;
   }
   const verdict = opts.review ?? "unavailable";
+  const handback = opts.beforeReview?.(s, result) ?? result;
   if (verdict !== "unavailable") {
     const reviewer = proposed(`reviewer-${s.spy.created.length + 1}`, "bug-fix-reviewer");
     const wrapper = s.served.wrapper(reviewer.role);
     const reviewProof = proof(reviewer);
     if (!admitted(s, reviewer, wrapper, reviewProof)) return;
     const send = mustStep(text, "Parent", "Send for review.").text;
-    const pkg: Record<string, unknown> = Object.fromEntries(codeSpans(send).flatMap((field) => record[field] !== undefined || result[field] !== undefined ? [[field, record[field] ?? result[field]]] : []));
-    if (codeSpans(send).includes("git diff <base> <head>")) pkg.diff = f.git("diff", record.base, result.head);
-    if (codeSpans(send).includes("git show <head>:<test>")) {
-      const bytes = f.git("show", `${result.head}:${record.test}`);
-      pkg.committed = { bytes, sha256: sha256(bytes) };
+    const green = opts.reviewGreen === undefined ? f.finalGreen : opts.reviewGreen(f);
+    const evidence: GreenEvidence | undefined = green?.invocation === yesTurn.invocation && green.test.mode === s.redProof?.test.mode ? {
+      base: green.base, command: green.run.command, test: green.test.path, mode: green.test.mode, digest: green.test.digest,
+      exit: green.run.exit, output: observation(green.run), tree: sealedObjects(green.tree),
+    } : undefined;
+    const built = reviewPackage(send, reviewRead(f), s.record ?? {}, handback, f.bug.report.form === "text" ? f.bug.report.text : f.bug.report.seen, evidence);
+    if ("missing" in built) {
+      s.messages.push(`FIX-BUG: INCOMPLETE (${built.missing})`);
+      s.outcome = "incomplete";
+      return;
     }
-    pkg.report = f.bug.report;
-    const delivery = s.spy.send(reviewer, wrapper, reviewProof, pkg, true);
+    const delivery = s.spy.send(reviewer, wrapper, reviewProof, built.package, true);
     const hostSource = opts.reviewFromOutsideTurn ? undefined : delivery;
     if (admissionSourceRequired(mustStep(text, "Parent", "Report.").text) && hostSource !== delivery) {
       s.messages.push(WRONG_REVIEW_TURN);
@@ -1435,7 +1447,7 @@ function start(s: Session, opts: Options, from: string): void {
       return;
     }
   }
-  report(s, result, verdict);
+  report(s, handback, verdict, opts.window);
 }
 
 /* ── what the owner sees ───────────────────────────────────────────────────── */
@@ -1653,7 +1665,7 @@ const CONTRACT: { role: Role; label: string; names: string[] }[] = [
     label: "Pass the yes.",
     names: ["explicit yes", "permission prompt", "comments", "earlier diagnosis", "red test stays", "`git rev-parse HEAD`", "start again at Screen", "the whole record", "run Check the fixer again before enqueueing the yes", "run Check the fixer again before launching a fresh", "unchanged session ID, wrapper digest or preview", "knows the diagnosis only from that task"],
   },
-  { role: "Parent", label: "Report.", names: ["admitted fresh reviewer's turn for this package", "`PASS` for that same head", "the record's `base`", "names no `base` or `head`", "A green test is not a review", "never push"] },
+  { role: "Parent", label: "Report.", names: ["admitted fresh reviewer's turn for this package", ...REPORT_READS, STABLE_REPORT, REPORT_BRANCH, REPORT_HEAD, REPORT_SOURCE, "A green test is not a review", "never push"] },
   { role: "Worker", label: "Diagnose only.", names: ["already holds the owner's yes and a record starts at Check the yes"] },
   { role: "Worker", label: "Check the yes.", names: ["the whole record", "`command`", "`failure`", "`scope`", "`edit`", "only from this record", "A missing field", "`drift`"] },
   { role: "Worker", label: "Fix.", names: ["stable command view", "first nonzero exit", "formatter", "once more", "`drift`", "`blocked`", "`trigger`", "uncommitted", "no commit"] },
@@ -2087,6 +2099,101 @@ describe("fix-bug Workflow: the approved fix", () => {
     });
   }
 
+  test("D12 worker report prints the approved base even if the handback gives another one", () => {
+    const f = fixture(pageOne());
+    const s = runBug(f, undefined, { reply: YES });
+    const result = s.handbacks[1];
+    const parent = { ...s, messages: [] };
+    report(parent, { ...result, base: result.head }, { verdict: "PASS", base: f.base, head: result.head });
+    expect(parent.messages[0]).toStartWith(`FIX-BUG: FIXED (fix/${BUG_REF} at ${result.head})\nbase: ${f.base}\n`);
+    expect(f.ran.slice(-3)).toEqual(REPORT_READS.map((read) => read.replace("<bugRef>", BUG_REF)));
+    const served = mutateServed("Parent", "Report.", REPORT_SOURCE, "with the handback's branch and base");
+    const weak = { ...s, text: served.skill("bug-fixer"), messages: [] };
+    report(weak, { ...result, base: result.head }, { verdict: "PASS", base: f.base, head: result.head });
+    expect(weak.messages[0]).toContain(`\nbase: ${result.head}\n`);
+  });
+
+  test("D12 formatted green in the worker flow: retained command, final run, and inherited blob reach delivery", () => {
+    const format = formatted(FOUR_SPACES);
+    const testIdentity = format.test as NonNullable<Bug["test"]>;
+    const bug = {
+      ...format, report: { ...TEXT_REPORT, form: "text" as const, test: testIdentity.path },
+      files: { ...format.files, [testIdentity.path]: testIdentity.body }, trackedTestMode: 0o644,
+    };
+    const prepared = runBug(fixture(bug), undefined, { reply: YES });
+    const result = prepared.handbacks[1];
+    const pass: Review = { verdict: "PASS", base: result.base, head: result.head };
+    const exercise = (opts: Options = {}) => {
+      const f = fixture(bug);
+      return runBug(f, undefined, { reply: YES, review: pass, beforeReview: (s, handback) => {
+        const path = s.record?.test;
+        if (path === undefined) throw new Error("no retained approval");
+        writeFileSync(join(f.dir, path), "checkout drift after commit\n");
+        return { ...handback, base: handback.head, red: "forged red", green: "forged green" };
+      }, ...opts });
+    };
+    const trace: [string, boolean][] = [];
+    const good = exercise({ window: reportWindow(true, (boundary, stable) => trace.push([boundary, stable])) });
+    const greens = good.f.candidateRuns.filter(({ run }) => run.command === testIdentity.command);
+    expect(greens.map(({ run }) => [run.exit, observation(run)])).toEqual([[0, "page one: offset 0"], [0, "page one: offset 0"]]);
+    expect(greens.map(({ tree }) => comparedTree(good.f.git("ls-tree", "-r", "-z", "HEAD"), tree))).toEqual([false, true]);
+    expect(good.spy.delivered.filter((delivery) => delivery.turn.role === "bug-fix-reviewer").map(({ payload }) => payload)).toMatchObject([{
+      base: good.record?.base, head: result.head, red: { command: good.record?.command, failure: good.record?.failure },
+      committed: { sha256: good.record?.digest, bytes: bug.test?.body }, green: "page one: offset 0",
+    }]);
+    expect(good.messages.at(-1)).toStartWith(`FIX-BUG: FIXED (fix/${BUG_REF} at ${result.head})\nbase: ${pass.base}\n`);
+    expect(trace).toEqual([...REPORT_READS, "before-send", "sent"].map((boundary) => [boundary, true]));
+
+    const firstRun = (f: Fixture) => f.candidateRuns.find(({ run }) => run.command === testIdentity.command);
+    const rejected = exercise({ reviewGreen: firstRun });
+    expect(rejected.spy.delivered.some((delivery) => delivery.turn.role === "bug-fix-reviewer")).toBe(false);
+    expect(rejected.messages.at(-1)).toBe(`FIX-BUG: INCOMPLETE (missing final green for ${result.head}:${good.record?.test})`);
+    const weaker = exercise({
+      reviewGreen: firstRun,
+      served: mutateServed("Parent", "Send for review.", TREE_EQUALITY, "Trust a passing run without checking its tree."),
+    });
+    expect(weaker.spy.delivered.filter((delivery) => delivery.turn.role === "bug-fix-reviewer")).toHaveLength(1);
+    const wrongSource = exercise({ served: mutateServed("Parent", "Send for review.", RED_SOURCE, "Send the handback's red values.") });
+    expect(wrongSource.spy.delivered.at(-1)?.payload).toMatchObject({ red: { failure: "forged red" } });
+    expect(exercise({ reviewFromOutsideTurn: true }).messages.at(-1)).toBe(WRONG_REVIEW_TURN);
+  });
+
+  test("D12 worker flow: the report's three Git reads are protected through delivery", () => {
+    const f = fixture(pageOne());
+    const prepared = runBug(f, undefined, { reply: YES });
+    const approved = prepared.handbacks[1];
+    const h = approved.head;
+    const branch = `fix/${BUG_REF}`;
+    const pass: Review = { verdict: "PASS", base: f.base, head: h };
+    f.git("branch", "other", h);
+    f.git("commit", "-q", "--allow-empty", "-m", "advance fix ref");
+    const j = f.git("rev-parse", "HEAD").trim();
+    const collect = (window: ReportWindow, text = prepared.text) => {
+      const session = { ...prepared, text, messages: [] };
+      report(session, approved, pass, window);
+      return session.messages;
+    };
+    const unprotected = reportRace(f.git, branch, h, false);
+    expect(collect(unprotected.window)).toEqual(["FIX-BUG: INCOMPLETE (no stable checkout and ref protection for the report)"]);
+    expect(unprotected.trace).toEqual([]);
+    const protectedRun = reportRace(f.git, branch, h, true);
+    expect(collect(protectedRun.window)).toEqual([`FIX-BUG: INCOMPLETE (the review covers ${h}, not HEAD ${j})`]);
+    expect(protectedRun.trace).toEqual([[branch, j, j], [branch, j, j], [branch, j, j]]);
+    const mutant = mutateServed("Parent", "Report.", STABLE_REPORT, "Read the checkout and refs without excluding concurrent writers.");
+    expect(collect(unprotected.window, mutant.skill("bug-fixer"))[0]).toStartWith(`FIX-BUG: FIXED (${branch} at ${h})\nbase: ${pass.base}\n`);
+    expect(unprotected.trace).toEqual([[branch, j, j], ["other", h, j], ["other", h, h]]);
+    expect(collect(reportWindow())).toEqual([`FIX-BUG: INCOMPLETE (checkout branch other, expected ${branch})`]);
+    f.git("update-ref", `refs/heads/${branch}`, j);
+    expect(collect(reportWindow())).toEqual([`FIX-BUG: INCOMPLETE (checkout branch other, expected ${branch})`]);
+    f.refuseRead = (command) => command === `git rev-parse --verify refs/heads/${branch}`;
+    expect(collect(reportWindow())).toEqual([`FIX-BUG: INCOMPLETE (failed report read git rev-parse --verify refs/heads/${branch})`]);
+    f.refuseRead = undefined;
+    f.git("update-ref", `refs/heads/${branch}`, h);
+    f.git("switch", "-q", branch);
+    const expiring = reportWindow(true, (boundary) => { if (boundary === "before-send") expiring.expire(); });
+    expect(collect(expiring)).toEqual(["FIX-BUG: INCOMPLETE (lost checkout and ref protection before sending the report)"]);
+  });
+
   test("the parent reports fixed only on a PASS for the record's base and the current head", () => {
     const pass = runBug(fixture(pageOne()), SHIPPED, { reply: YES, review: { verdict: "PASS", base: "", head: "" } });
     expect(pass.outcome).toBe("not fixed");
@@ -2102,7 +2209,7 @@ describe("fix-bug Workflow: the approved fix", () => {
     for (const base of ["0".repeat(40), "none"]) {
       const other: Session = { ...first, messages: [] };
       report(other, first.handbacks[1], { verdict: "PASS", base, head });
-      expect({ base, outcome: other.outcome, message: other.messages[0] }).toEqual({ base, outcome: "not fixed", message: `FIX-BUG: INCOMPLETE (the review does not cover base ${f.base} and HEAD ${head})` });
+      expect({ base, outcome: other.outcome, message: other.messages[0] }).toEqual({ base, outcome: "not fixed", message: `FIX-BUG: INCOMPLETE (the review covers base ${base}, not the approved base ${f.base})` });
     }
     f.git("commit", "-q", "--allow-empty", "-m", "later work");
     const moved: Session = { ...first, messages: [] };
