@@ -1290,7 +1290,8 @@ function fix(s: Session, passed: Handback, opts: Options): Handback {
     const current = f.sh("git rev-parse HEAD");
     if (current.exit !== 0 || !/^[a-f0-9]{40}$/.test(current.stdout.trim())) return drift("Unable to read the commit back.");
     verifiedHead = current.stdout.trim();
-    if (!readEquals("git branch --show-current", branch) || !readEquals(expectedRef, verifiedHead)) return drift("The commit is not on the expected branch and ref.");
+    if (commitStep.includes("Independently verify the expected branch ref before releasing protection.") &&
+      (!readEquals("git branch --show-current", branch) || !readEquals(expectedRef, verifiedHead))) return drift("The commit is not on the expected branch and ref.");
     return null;
   });
   if (committed !== null) return committed;
@@ -2577,6 +2578,26 @@ describe("fix-bug Workflow: the bytes that went green", () => {
     const observed = exercise(mutant);
     expect(observed).not.toEqual(expected);
     expect(observed).toEqual({ ...expected, kind: "ready-for-review" });
+  });
+
+  test("D8 failed protected ref readback blocks handback even if the later ref read would pass", () => {
+    const exercise = (served = serveSkills(tempDir())) => {
+      const f = fixture(pageOne());
+      let refused = 0;
+      let atHandback = false;
+      f.beforeHandback = () => { atHandback = true; };
+      f.refuseRead = (command) => {
+        if (command !== `git rev-parse --verify ${fixRef}` || commitCalls(f).length === 0 || atHandback) return false;
+        refused++;
+        return true;
+      };
+      const s = runBug(f, undefined, { served, reply: YES });
+      return { refused, commits: commitCalls(f).length, kind: s.handbacks.at(-1)?.kind, head: rev(f, "HEAD"), ref: rev(f, fixRef) };
+    };
+    const intact = exercise();
+    expect(intact).toMatchObject({ refused: 1, commits: 1, kind: "drift", ref: intact.head });
+    const mutant = mutateServed("Worker", "Commit.", "Independently verify the expected branch ref before releasing protection.", "Treat the later read at handback as sufficient.");
+    expect(exercise(mutant)).toMatchObject({ refused: 0, commits: 1, kind: "ready-for-review" });
   });
 });
 
