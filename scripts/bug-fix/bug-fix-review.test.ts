@@ -25,16 +25,16 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { FOOTER, parseFrontmatter, validate } from "../catalogue/validate.ts";
 import {
-  admissionSourceRequired, boundEvidence, claudeRoleMissing, dispatchSpy, effectiveRestrictionMissing, resolvedRules, serveSkills, workflowOpenCodeRoleMissing,
+  admissionSourceRequired, boundEvidence, claudeRoleMissing, dispatchSpy, effectiveRestrictionMissing, fixtureReviewGitArgs, resolvedRules, serveSkills, workflowOpenCodeRoleMissing,
   BLOB_READ, COMMIT_TYPE, displayPath, GITLINK, inconsistentPatch, parseObjectTree, PATCH_READ, PATCH_RECONCILIATION, RED_SOURCE, REPORT_BRANCH,
   REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, RETAINED, reviewPackage, STABLE_REPORT, TREE_EQUALITY, TREE_READ,
-  WRONG_REVIEW_TURN, type CheckedDiff, type EvidenceSource, type GreenEvidence, type ReportWindow, type ReviewPackage, type ServedSkills, type Turn,
+  WRONG_REVIEW_TURN, type CheckedDiff, type EvidenceSource, type GreenEvidence, type ObjectTree, type ReportWindow, type ReviewPackage, type ServedSkills, type Turn,
 } from "./served-skills.ts";
 
 setDefaultTimeout(60_000);
@@ -270,7 +270,7 @@ type Fixture = {
   /** A command the parent runs, recorded in `ran`. */
   sh: (command: string) => Run;
   /** A command the fixer or the test runs, not recorded. */
-  exec: (command: string, cwd?: string) => Run;
+  exec: (args: string[], cwd: string) => Run;
   /** The test's own Git read or setup, not recorded. */
   git: (...args: string[]) => string;
   gitBytes: (...args: string[]) => Buffer;
@@ -317,10 +317,12 @@ function fixture(): Fixture {
     fixerInvocation: 0,
     ran: [],
     sh: (command) => {
+      const args = fixtureReviewGitArgs(command);
+      if (args === null) throw new Error("unknown fixture Git read");
       f.ran.push(command);
-      return { ...spawn(["sh", "-c", command], dir), command };
+      return { ...spawn(args, dir), command };
     },
-    exec: (command, cwd = dir) => ({ ...spawn(["sh", "-c", command], cwd), command }),
+    exec: spawn,
     git: (...args) => gitBytes(...args).toString(),
     gitBytes,
   };
@@ -359,27 +361,65 @@ function gitState(f: Fixture) {
 
 type Rec = Record<string, string>;
 
-/** The host sees a complete staged input tree before launching an allowlisted fixture command. */
-function sealedRun(f: Fixture, record: Rec): SealedRun {
-  const cmd = record.command;
-  if (cmd !== COMMAND && cmd !== WRAPPER_COMMAND) throw new Error("unknown fixture command");
-  const id = f.git("write-tree").trim();
-  const tree = parseObjectTree(f.gitBytes("ls-tree", "-r", "-t", "-z", "--full-tree", id), id.length);
-  if (tree === undefined) throw new Error("invalid sealed fixture tree");
+function materialize(f: Fixture, tree: ObjectTree, test: string): { dir: string; mode: string; digest: string } | undefined {
+  const entries = [...tree].map(([key, entry]) => ({ ...entry, path: displayPath(key) }));
+  if (entries.some(({ path, type, mode }) => !/^[\w./-]+$/.test(path) || path.split("/").some((part) => ["", ".", ".."].includes(part)) ||
+    !(type === "tree" && mode === "040000") && !(type === "commit" && mode === "160000" && path === "vendor/lib") &&
+    !(type === "blob" && ["100644", "100755"].includes(mode)))) return undefined;
   const dir = tempDir();
   let digest = "";
   let mode = "";
-  for (const [key, entry] of tree) {
-    if (entry.type !== "blob") continue;
-    const path = displayPath(key);
-    if (!/^[\w./-]+$/.test(path) || path.split("/").some((part) => ["", ".", ".."].includes(part))) throw new Error("unsupported fixture path");
+  for (const entry of entries) {
+    const target = join(dir, entry.path);
+    if (entry.type === "tree" || entry.type === "commit") {
+      // D13's gitlink is an inert checkout directory, never an initialized submodule.
+      mkdirSync(target, { recursive: true });
+      continue;
+    }
     const bytes = f.gitBytes("cat-file", "blob", entry.oid);
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), bytes, { mode: Number.parseInt(entry.mode.slice(-3), 8) });
-    if (path === record.test) [mode, digest] = [entry.mode, sha256(bytes)];
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, bytes, { mode: Number.parseInt(entry.mode.slice(-3), 8) });
   }
-  const run = f.exec(`unshare -rm sh -c 'mount --make-rprivate / && mount --bind -o ro "$PWD" "$PWD" && cd "$PWD" && exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs ${cmd}'`, dir);
+  for (const entry of entries) {
+    const target = join(dir, entry.path);
+    const actual = lstatSync(target);
+    if (entry.type === "tree" || entry.type === "commit") {
+      if (!actual.isDirectory() || (entry.type === "commit" && readdirSync(target).length !== 0)) return undefined;
+      continue;
+    }
+    if (!actual.isFile() || ((actual.mode & 0o111) ? "100755" : "100644") !== entry.mode) return undefined;
+    const bytes = readFileSync(target);
+    const algorithm = entry.oid.length === 40 ? "sha1" : "sha256";
+    if (createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest("hex") !== entry.oid) return undefined;
+    if (entry.path === test) [mode, digest] = [entry.mode, sha256(bytes)];
+  }
+  return digest === "" ? undefined : { dir, mode, digest };
+}
+
+function runInView(f: Fixture, command: string, dir: string): Run {
+  const path = command === COMMAND ? TEST_PATH : command === WRAPPER_COMMAND ? "checks/verify-paging.js" : undefined;
+  if (path === undefined) throw new Error("unknown fixture invocation");
+  return f.exec(["unshare", "-rm", "sh", "-c",
+    'mount --make-rprivate / && mount --bind -o ro "$PWD" "$PWD" && exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"',
+    "fixture", process.execPath, path], dir);
+}
+
+/** Attest only a materialized view whose entries match its staged input tree. */
+function sealedRun(f: Fixture, record: Rec): SealedRun | undefined {
+  const cmd = record.command;
+  const id = f.git("write-tree").trim();
+  const tree = parseObjectTree(f.gitBytes("ls-tree", "-r", "-t", "-z", "--full-tree", id), id.length);
+  const input = tree === undefined ? undefined : materialize(f, tree, record.test);
+  if (tree === undefined || input === undefined) return undefined;
+  const { dir, mode, digest } = input;
+  const run = runInView(f, cmd, dir);
   return { project: f.dir, invocation: f.fixerInvocation, base: record.base, test: record.test, mode, digest, command: cmd, exit: run.exit, output: run.stdout.trim(), tree };
+}
+
+function requireSealedRun(f: Fixture, record: Rec): SealedRun {
+  const run = sealedRun(f, record);
+  if (run === undefined) throw new Error("fixture setup did not produce a sealed view");
+  return run;
 }
 
 /** Before the yes: the child adds the red test, by default for pages one and two, and runs it on the untouched code, and the parent keeps its record, the digest included. */
@@ -387,7 +427,7 @@ function approve(f: Fixture, body: string = TWO_PAGES, command = COMMAND): Rec {
   write(f, TEST_PATH, body);
   f.git("add", "--", TEST_PATH);
   const record = { bugRef: BUG_REF, base: f.base, test: TEST_PATH, command };
-  const red = sealedRun(f, record);
+  const red = requireSealedRun(f, record);
   expect({ exit: red.exit, out: red.output, digest: red.digest }).toEqual({ exit: 1, out: "page one: expected offset 0, got 10", digest: sha256(body) });
   return { ...record, failure: red.output, digest: red.digest };
 }
@@ -402,12 +442,12 @@ function commitFix(f: Fixture, record: Rec, change: Change = {}): Rec {
   const paths = [NOTE_PATH, "src/paging.js", TEST_PATH];
   f.git("add", "--", ...paths);
   f.fixerInvocation++;
-  f.green = sealedRun(f, record);
+  f.green = requireSealedRun(f, record);
   change.initialGreen?.(f.green);
   if (change.formatted !== undefined) {
     write(f, "src/paging.js", change.formatted(fixOffset(PAGING)));
     f.git("add", "--", "src/paging.js");
-    f.green = sealedRun(f, record);
+    f.green = requireSealedRun(f, record);
   }
   expect({ exit: f.green.exit, out: f.green.output }).toEqual({ exit: 0, out: change.greenOutput ?? "page offsets: ok" });
   f.git("switch", "-q", "-c", BRANCH);
@@ -427,15 +467,17 @@ function commitFix(f: Fixture, record: Rec, change: Change = {}): Rec {
 
 /** The test at `testRev` run against the code at `codeRev`, in a new directory built from Git objects alone. */
 function isolatedRun(f: Fixture, testRev: string, codeRev: string, command: string): string {
-  if (command !== COMMAND && command !== WRAPPER_COMMAND) throw new Error("unknown isolated fixture invocation");
-  const dir = tempDir();
-  for (const path of lines(f.git("ls-tree", "-r", "--name-only", codeRev))) {
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), f.gitBytes("show", `${codeRev}:${path}`));
-  }
-  mkdirSync(dirname(join(dir, TEST_PATH)), { recursive: true });
-  writeFileSync(join(dir, TEST_PATH), f.gitBytes("show", `${testRev}:${TEST_PATH}`));
-  const r = f.exec(command, dir);
+  const read = (rev: string) => parseObjectTree(f.gitBytes("ls-tree", "-r", "-t", "-z", "--full-tree", rev), rev.length);
+  const tree = read(codeRev);
+  const test = Buffer.from(TEST_PATH).toString("hex");
+  const entry = read(testRev)?.get(test);
+  if (tree === undefined || entry?.type !== "blob") throw new Error("missing isolated fixture input");
+  tree.set(test, entry);
+  const parent = Buffer.from(dirname(TEST_PATH)).toString("hex");
+  if (!tree.has(parent)) tree.set(parent, { mode: "040000", type: "tree", oid: "" });
+  const input = materialize(f, tree, TEST_PATH);
+  if (input === undefined) throw new Error("unsupported isolated fixture input");
+  const r = runInView(f, command, input.dir);
   return `exit ${r.exit}: ${r.stdout.trim()}`;
 }
 
@@ -486,11 +528,11 @@ type Review = Record<string, string>;
 
 const ENTRY_SOURCE = "Start with `diff.entries`, not the patch headers.";
 const ENTRY_REVIEW = `${ENTRY_SOURCE} Judge every independent changed entry, including changes with no lines. An unrelated empty file, an unrelated mode change, or either unrelated path of a rename is still a change. Give each such finding its exact path. Use the path alone for a whole-file or metadata change; don't invent a line or require a hunk.`;
-const NOTE_SYMPTOM = "Compare Symptom with `report`.";
+const NOTE_SYMPTOM = "Compare Symptom with `report`. Check all values the note claims, including both ends of any range.";
 const NOTE_CAUSE_FIX = "Compare Root cause and Fix with the regression and the before-and-after implementation, not with each other.";
 const NOTE_PATH_CLAIM = "Compare the Test line's claimed path with `test`.";
 const NOTE_COMMAND = "Compare the Test line's claimed invocation with `red.command`. Equal outputs do not prove the same invocation.";
-const NOTE_RESULTS = "Check any claimed run results against `red.failure` and `green`.";
+const NOTE_RESULTS = "Check any claimed run results against `red.failure` and `green`. A passing run does not substantiate a claimed mismatch.";
 const NOTE_EVIDENCE = `${NOTE_SYMPTOM} ${NOTE_CAUSE_FIX} ${NOTE_PATH_CLAIM} ${NOTE_COMMAND} ${NOTE_RESULTS}`;
 
 /** Read the claimed path and invocation, not the prose around the two values. */
@@ -502,12 +544,15 @@ function noteTestClaim(value: string) {
 
 /** Interpret the paging fixture's claims, not its example sentences. */
 function describesSymptom(claim: string, report: string): boolean {
-  const shown = /\bpage (\d+) shows rows (\d+)–\d+ instead of rows (\d+)–\d+/i.exec(report);
+  const shown = /\bpage (\d+) shows rows (\d+)–(\d+) instead of rows (\d+)–(\d+)/i.exec(report);
   if (shown === null) return false;
-  const [, page, actual, expected] = shown;
+  const [, page, actualStart, actualEnd, expectedStart, expectedEnd] = shown;
   const pageName = page === "1" ? "(?:page (?:1|one)|first page)" : `page ${page}`;
-  const rows = new RegExp(`\\brows? ${actual}\\b.+\\b(?:instead of|not|rather than|should (?:start|begin) at) (?:rows? )?${expected}\\b`, "i");
-  return /\borders\b/i.test(claim) && new RegExp(`\\b${pageName}\\b`, "i").test(claim) && rows.test(claim);
+  const rows = /\brows? (\d+)(?:\s*(?:[–—-]|to|through)\s*(\d+))?.*?\b(?:instead of|not|rather than|should (?:start|begin) at) (?:rows? )?(\d+)(?:\s*(?:[–—-]|to|through)\s*(\d+))?/i.exec(claim);
+  if (rows === null) return false;
+  return /\borders\b/i.test(claim) && new RegExp(`\\b${pageName}\\b`, "i").test(claim) &&
+    rows[1] === actualStart && (rows[2] === undefined || rows[2] === actualEnd) &&
+    rows[3] === expectedStart && (rows[4] === undefined || rows[4] === expectedEnd);
 }
 
 function describesPagingEdit(claim: string, field: string, committed: Committed, read: DiffLine[], judge: Judge): boolean {
@@ -516,7 +561,11 @@ function describesPagingEdit(claim: string, field: string, committed: Committed,
   const after = code("+");
   if (!committed.bytes.includes(judge.covers)) return false;
   if (field === "Root cause") {
-    return /return page \* size;/.test(before) && /\b(?:offset(?:\(\))?|offset calculation)\b.*\bone-based page\b.*\b(?:as|like) (?:a )?zero-based\b/i.test(claim);
+    const oneBased = /\bone-based\b|\b(?:pages?|numbering) start(?:s|ing|ed)? at (?:one|1)\b|\bfirst page (?:is|was) (?:one|1)\b/i.test(claim);
+    const usedAsZeroBased = /\b(?:as|like) (?:an? )?zero-based\b/i.test(claim);
+    const multipliedPage = /\bmultipli\w*\s+(?:the )?page(?: number)?\s+by\s+(?:the )?page size\b|\bpage\s*[*×]\s*(?:page )?size\b/i.test(claim);
+    const skippedAdjustment = /\bwithout (?:first )?(?:adjust(?:ing|ment)|convert(?:ing|sion)|subtract(?:ing|ion)|accounting|correct(?:ing|ion))\b|\bdid not (?:subtract|adjust|account for|convert)\b/i.test(claim);
+    return /return page \* size;/.test(before) && oneBased && (usedAsZeroBased || (multipliedPage && skippedAdjustment));
   }
   return /return \(page - 1\) \* size;/.test(after) &&
     /(?:subtract (?:one|1) from the page|convert the page to a zero-based index).+(?:before|then).+(?:multiplying|scaling).+page size/i.test(claim);
@@ -531,7 +580,11 @@ function falseRunClaim(claim: string, red: Partial<{ command: string; failure: s
   }
   for (const [, phase, expected, actual] of claim.matchAll(/\b(red|green) (?:[^.;]*? )?expected offset (\d+), got (\d+)/gi)) {
     const observed = /expected offset (\d+), got (\d+)/i.exec(output(phase));
-    if (observed !== null && (observed[1] !== expected || observed[2] !== actual)) return true;
+    if (observed === null || observed[1] !== expected || observed[2] !== actual) return true;
+  }
+  for (const [, phase, actual] of claim.matchAll(/\b(red|green) (?:[^.;]*? )?(?:got|returned|reported|observed) (?:an? )?offset (?:of )?(\d+)/gi)) {
+    const observed = /\b(?:got|returned|reported|observed) (?:an? )?(?:offset (?:of )?)?(\d+)\b/i.exec(output(phase));
+    if (observed === null || observed[1] !== actual) return true;
   }
   return false;
 }
@@ -688,12 +741,19 @@ const OPENCODE: Host = { tool: "opencode", file: wrapper(REVIEWER_DIR, "opencode
 const KNOWN_READ_ONLY = new Set(["read", "grep", "glob"]);
 const READ_ONLY_POLICY: Policy = { launch: "blocked", tools: ["read", "grep", "glob"] };
 const MISSING_POLICY = "trusted host evidence of the reviewer's effective restrictions";
+const CURSOR_DEFINITION = "check the installed definition for this turn: it must name `bug-fix-reviewer`, set `readonly: true`, and load `bug-fix-review`.";
+const MISSING_CURSOR_DEFINITION = "the installed Cursor bug-fix-reviewer definition";
 
 /** Check the reviewer: the restriction the host does not show for the bug-fix-reviewer child, or null when it shows them all. */
 function reviewerRestrictionMissing(text: string, host: Host): string | null {
   const step = mustStep(text, "Parent", "Check the reviewer.").text;
   if (host.tool === "opencode") return workflowOpenCodeRoleMissing(step, host.file, "bug-fix-reviewer");
   if (host.tool === "claude-code") return claudeRoleMissing(host.file, "bug-fix-reviewer");
+  if (step.includes(CURSOR_DEFINITION)) {
+    const fm = parseFrontmatter(host.file.split("\n"));
+    if (fm.problems.length !== 0 || fm.top.name !== "bug-fix-reviewer" || fm.top.readonly !== "true" ||
+      !/`\.(?:agents|cursor)\/skills\/bug-fix-review\/SKILL\.md`/.test(host.file)) return MISSING_CURSOR_DEFINITION;
+  }
   if (host.policy === undefined) return MISSING_POLICY;
   if (host.policy.launch !== "blocked") return "a block on Task and every other launch tool";
   return host.policy.tools.every((t) => KNOWN_READ_ONLY.has(t)) ? null : "read-only access";
@@ -726,6 +786,7 @@ type ReviewOptions = {
   green?: () => SealedRun | undefined;
   window?: ReportWindow;
   judge?: Judge;
+  invocation?: number;
   /** Replace package bytes at delivery for reviewer-only negative cases. */
   alterPackage?: (pkg: Package) => void;
 };
@@ -736,9 +797,9 @@ function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions =
   const served = opts.served ?? serveSkills(tempDir(), opts.host?.tool);
   if (opts.reviewText !== undefined && opts.reviewText !== REVIEW) writeFileSync(served.skillPath("bug-fix-reviewer"), opts.reviewText);
   const parentText = served.skill("bug-fixer");
-  const reviewerText = served.skill("bug-fix-reviewer");
-  const host: Host = opts.host ?? { tool: "opencode", file: served.wrapper("bug-fix-reviewer") };
-  const turn: Turn = { host: host.tool, project: f.dir, mode: "subagent", role: "bug-fix-reviewer", session: "reviewer-1", invocation: 1 };
+  const host: Host = opts.host ?? { tool: "opencode", file: existsSync(served.wrapperPath("bug-fix-reviewer")) ? served.wrapper("bug-fix-reviewer") : "" };
+  const invocation = opts.invocation ?? 1;
+  const turn: Turn = { host: host.tool, project: f.dir, mode: "subagent", role: "bug-fix-reviewer", session: `reviewer-${invocation}`, invocation };
   const proof = opts.evidence !== undefined ? opts.evidence(turn)
     : host.tool === "cursor" && host.policy !== undefined ? { ...boundEvidence(turn), profile: { tool: host.tool, ...host.policy } }
     : boundEvidence(turn);
@@ -769,6 +830,7 @@ function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions =
   }
   s.dispatches++;
   const delivery = s.spy.send(turn, host.file, proof, pkg, true);
+  const reviewerText = served.skill("bug-fix-reviewer", host.file);
   const response = opts.injected === undefined
     ? { verdict: review(reviewerText, structuredClone(delivery.payload as Package), opts.judge ?? PAGE_OFFSET), source: delivery }
     : { verdict: opts.injected.verdict, source: undefined };
@@ -1312,11 +1374,13 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
 
   test.each([
     ["Symptom", 3, "All prices showed the wrong currency."],
+    ["Symptom", 3, "Page 1 of the orders list showed rows 11–99 instead of rows 1–2."],
     ["Root cause", 4, "the wrong currency"],
     ["Fix", 5, "Multiply the page by two."],
     ["Test", 6, `test/other.test.js, run with ${COMMAND}.`],
     ["Test", 6, `${TEST_PATH}, run with ${COMMAND} --skip.`],
     ["Test", 6, `${TEST_PATH}, run with ${COMMAND}; green failed.`],
+    ["Test", 6, `${TEST_PATH}, run with ${COMMAND}; green got offset 20.`],
     ["Test", 6, `${TEST_PATH}, run with ${COMMAND}; red expected offset 0, got 20.`],
   ] as const)("D14 false %s is a finding on its field's own line (%d): %s", (field, line, lie) => {
     const f = fixture();
@@ -1359,13 +1423,13 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     const note = [
       `# ${BUG_REF}`, "",
       "- Symptom: The orders list started at row 11, not row 1, on its first page.",
-      "- Root cause: The offset calculation used the one-based page as a zero-based index.",
+      "- Root cause: The old formula multiplied the page number by the page size without adjusting for numbering starting at one.",
       "- Fix: Convert the page to a zero-based index before scaling it by the page size.",
       `- Test: For \`${TEST_PATH}\`, the approved run was \`${COMMAND}\`. Red failed with expected offset 0, got 10; green passed.`,
       "",
     ].join("\n");
     const runs: SealedRun[] = [];
-    const handback = commitFix(f, direct, { note, initialGreen: (green) => runs.push(green, sealedRun(f, wrapped)) });
+    const handback = commitFix(f, direct, { note, initialGreen: (green) => runs.push(green, requireSealedRun(f, wrapped)) });
     const [directGreen, wrappedGreen] = runs;
     expect(wrappedGreen).toEqual({ ...directGreen, command: WRAPPER_COMMAND, exit: 0 });
     const before = gitState(f);
@@ -1601,11 +1665,12 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     }
   });
 
-  test("failure: a red run that shows no values: the reviewer asks the parent for an isolated run by revision, not for a shell", () => {
+  test("D12 isolated-run answer reaches a fresh detached reviewer and the installed parent reports its verdict", () => {
     const f = fixture();
     const record = approve(f);
     const handback = commitFix(f, record);
-    const s = runReview(f, record, handback, { alterPackage: (pkg) => { pkg.red = { command: record.command, failure: "exit 1" }; } });
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, alterPackage: (pkg) => { pkg.red = { command: record.command, failure: "exit 1" }; } });
     const ask = `the output of ${record.command} with ${handback.head}:${TEST_PATH} against the code at ${f.base}, in an isolated copy`;
     expect(s.review).toMatchObject({ verdict: "INCOMPLETE", findings: "none", missing: ask });
     expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${ask})`]);
@@ -1613,8 +1678,77 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     // The parent can answer it from Git objects alone, and a fresh review of the answer passes.
     const observed = isolatedRun(f, handback.head, f.base, record.command);
     expect(observed).toBe("exit 1: page one: expected offset 0, got 10");
-    const answer = { ...(s.pkg as Package), red: { command: record.command, failure: observed.replace(/^exit 1: /, "") } };
-    expect(review(REVIEW, answer, PAGE_OFFSET).verdict).toBe("PASS");
+    const failure = observed.replace(/^exit 1: /, "");
+    const fresh = runReview(f, { ...record, failure }, handback, { served, invocation: 2 });
+    const [delivery] = fresh.spy.delivered;
+    expect(fresh.spy.created).toEqual([delivery.turn]);
+    expect(delivery.turn).toMatchObject({ session: "reviewer-2", invocation: 2, role: "bug-fix-reviewer" });
+    expect(delivery.turn).not.toEqual(s.spy.delivered[0].turn);
+    expect(delivery.wrapperSha256).toBe(sha256(served.wrapper("bug-fix-reviewer")));
+    expect(delivery.payload).toEqual({ ...s.pkg, red: { command: record.command, failure } });
+    expect(fresh.review).toMatchObject({ verdict: "PASS", base: f.base, head: handback.head });
+    expect(fresh.messages[0]).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})\nbase: ${f.base}`);
+  });
+
+  test("D15 Cursor requires the installed definition even with a bound read-only profile", () => {
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    const served = serveSkills(tempDir(), "cursor");
+    const role = "bug-fix-reviewer";
+    const file = served.wrapper(role);
+    for (const bad of [
+      "", file.replace("readonly: true\n", "readonly: false\n"), file.replace("name: bug-fix-reviewer", "name: another-role"),
+      file.replaceAll("/skills/bug-fix-review/SKILL.md", "/skills/fix-bug/SKILL.md"),
+    ]) {
+      writeFileSync(served.wrapperPath(role), bad);
+      const s = runReview(f, record, handback, { served, host: { tool: "cursor", file: served.wrapper(role), policy: READ_ONLY_POLICY } });
+      expect(s.spy.created).toEqual([]);
+      expect(s.spy.delivered).toEqual([]);
+      expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${MISSING_CURSOR_DEFINITION})`]);
+      expect(f.ran).toEqual([]);
+    }
+    const wrongMode = file.replace("readonly: true\n", "readonly: false\n");
+    writeFileSync(served.wrapperPath(role), wrongMode);
+    writeFileSync(served.skillPath("bug-fixer"), mutateStep(served.skill("bug-fixer"), "Parent", "Check the reviewer.",
+      (raw) => raw.replace(`For Cursor, ${CURSOR_DEFINITION} `, "")));
+    const weak = runReview(f, record, handback, { served, host: { tool: "cursor", file: served.wrapper(role), policy: READ_ONLY_POLICY } });
+    expect(weak.spy.delivered[0]?.wrapperSha256).toBe(sha256(wrongMode));
+    expect(weak.messages[0]).toStartWith("FIX-BUG: FIXED");
+  });
+
+  test("D12 unsupported sealed input does not turn a local symlink into a regular file or yield review", () => {
+    const f = fixture();
+    const link = "paging-help";
+    symlinkSync("src/paging.js", join(f.dir, link));
+    f.git("add", "--", link);
+    f.git("commit", "-q", "-m", "inherit a local fixture symlink");
+    f.base = f.git("rev-parse", "HEAD").trim();
+    write(f, TEST_PATH, TWO_PAGES);
+    f.git("add", "--", TEST_PATH);
+    const record = { bugRef: BUG_REF, base: f.base, test: TEST_PATH, command: COMMAND, failure: "page one: expected offset 0, got 10", digest: sha256(TWO_PAGES) };
+    const commands: string[][] = [];
+    const exec = f.exec;
+    f.exec = (args, cwd) => {
+      commands.push(args);
+      return exec(args, cwd);
+    };
+    expect(f.git("ls-tree", f.base, "--", link)).toStartWith("120000 blob ");
+    expect(sealedRun(f, record)).toBeUndefined();
+    write(f, "src/paging.js", fixOffset(PAGING));
+    write(f, NOTE_PATH, NOTE);
+    f.git("add", "--", "src/paging.js", NOTE_PATH);
+    expect(sealedRun(f, record)).toBeUndefined();
+    expect(commands).toEqual([]);
+    // Present the committed candidate independently of the absent host proof.
+    f.git("switch", "-q", "-c", BRANCH);
+    f.git("commit", "-q", "-m", "fix: page-one offset");
+    const head = f.git("rev-parse", "HEAD").trim();
+    expect(f.git("ls-tree", head, "--", link)).toBe(f.git("ls-tree", f.base, "--", link));
+    const s = runReview(f, record, { ...record, kind: "ready-for-review", branch: BRANCH, head, note: NOTE_PATH, green: "page offsets: ok" });
+    expect(s.spy.created).toEqual([]);
+    expect(s.spy.delivered).toEqual([]);
+    expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (missing final green for ${head}:${TEST_PATH})`]);
   });
 
   test("failure: without the reviewer's host policy on Cursor, no launch and INCOMPLETE, even with matching bytes", () => {
@@ -1662,32 +1796,41 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     });
   });
 
-  test("failure: a PASS for another base, with the same head, is no completion", () => {
+  test("D12 a PASS for another base from a fresh detached reviewer cannot complete the installed parent's approval", () => {
     const f = fixture();
     const earlier = f.base;
     f.git("commit", "-q", "--allow-empty", "-m", "another base");
     f.base = f.git("rev-parse", "HEAD").trim();
     const record = approve(f);
     const handback = commitFix(f, record);
-    // A package for the comparison from the earlier base: the reviewer passes it, and its verdict names that base.
-    const pack = runReview(f, record, handback).pkg as Package;
-    const other = review(REVIEW, { ...pack, base: earlier, diff: { ...pack.diff as CheckedDiff, base: earlier } }, PAGE_OFFSET);
-    expect({ verdict: other.verdict, base: other.base, head: other.head }).toEqual({ verdict: "PASS", base: earlier, head: handback.head });
+    const served = serveSkills(tempDir());
+    const approved = runReview(f, record, handback, { served });
     expect(f.git("rev-parse", "HEAD").trim()).toBe(handback.head);
+    // The earlier commit has the same tree, so the alternate comparison carries the same patch.
+    expect(f.git("rev-parse", `${earlier}^{tree}`)).toBe(f.git("rev-parse", `${record.base}^{tree}`));
+    expect({ base: approved.review?.base, outcome: approved.outcome }).toEqual({ base: record.base, outcome: "fixed" });
+    const differentBase = (base: string) => (pkg: Package) => {
+      pkg.base = base;
+      pkg.diff = { ...pkg.diff as CheckedDiff, base };
+    };
+    const other = runReview(f, record, handback, { served, invocation: 2, alterPackage: differentBase(earlier) });
+    expect(other.review).toMatchObject({ verdict: "PASS", base: earlier, head: handback.head });
+    expect(other.spy.delivered).toHaveLength(1);
+    expect(other.spy.delivered[0]).toMatchObject({
+      turn: { session: "reviewer-2", invocation: 2 },
+      wrapperSha256: sha256(served.wrapper("bug-fix-reviewer")),
+      payload: { base: earlier, head: handback.head, diff: { base: earlier } },
+    });
+    expect(other.messages).toEqual([`FIX-BUG: INCOMPLETE (the review covers base ${earlier}, not the approved base ${record.base})`]);
+    // Even an admitted reviewer's malformed PASS must not complete the approval.
     const messages: string[] = [];
-    const send = (message: string) => { messages.push(message); };
-    report(f, FIX_BUG, record, handback, other, send);
-    expect(messages.at(-1)).toBe(`FIX-BUG: INCOMPLETE (the review covers base ${earlier}, not the approved base ${record.base})`);
-    // A PASS that names no base is no completion either.
-    report(f, FIX_BUG, record, handback, { ...other, base: "none" }, send);
-    expect(messages.at(-1)).toBe(`FIX-BUG: INCOMPLETE (the review covers base none, not the approved base ${record.base})`);
-    // The review of the approved base and the same head completes.
-    const s = runReview(f, record, handback);
-    expect({ base: s.review?.base, outcome: s.outcome }).toEqual({ base: record.base, outcome: "fixed" });
-    // A copy of Report that does not bind the base reports the other comparison as fixed.
-    const copy = mutateStep(FIX_BUG, "Parent", "Report.", (raw) => raw.replaceAll("the record's `base`", "the base"));
-    report(f, copy, record, handback, other, send);
-    expect(messages.at(-1)?.split("\n")[0]).toBe(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
+    report(f, served.skill("bug-fixer"), record, handback, { ...other.review, verdict: "PASS", base: "none", head: handback.head },
+      (message) => messages.push(message));
+    expect(messages).toEqual([`FIX-BUG: INCOMPLETE (the review covers base none, not the approved base ${record.base})`]);
+    const weakParent = mutateServing("Parent", "Report.", "the record's `base`", "the base");
+    const weak = runReview(f, record, handback, { served: weakParent, invocation: 4, alterPackage: differentBase(earlier) });
+    expect(weak.spy.delivered).toHaveLength(1);
+    expect(weak.messages[0]).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
   });
 
   test("D13 a long approved regression stays INCOMPLETE past the read limit", () => {

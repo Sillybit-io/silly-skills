@@ -33,14 +33,14 @@ export function serveSkills(root: string, tool: HostTool = "opencode") {
   for (const skill of Object.values(ROLE_SKILL)) cpSync(join(repo, "skills/engineering", skill), join(project, SKILLS[tool], skill), { recursive: true });
   const wrapperPath = (role: Persona) => join(project, AGENTS[tool], `${role}.md`);
   const wrapper = (role: Persona) => readFileSync(wrapperPath(role), "utf8");
-  const skillPath = (role: Persona) => {
+  const skillPath = (role: Persona, definition = wrapper(role)) => {
     const skill = ROLE_SKILL[role];
-    const named = [...wrapper(role).matchAll(/`(\.[a-z-]+\/skills\/([a-z-]+)\/SKILL\.md)`/g)];
+    const named = [...definition.matchAll(/`(\.[a-z-]+\/skills\/([a-z-]+)\/SKILL\.md)`/g)];
     const found = named.find((match) => match[2] === skill && existsSync(join(project, match[1])));
     if (found === undefined) throw new Error(`${tool} ${role} cannot find its detached ${skill} package`);
     return join(project, found[1]);
   };
-  return { wrapper, wrapperPath, skillPath, skill: (role: Persona) => readFileSync(skillPath(role), "utf8") };
+  return { wrapper, wrapperPath, skillPath, skill: (role: Persona, definition?: string) => readFileSync(skillPath(role, definition), "utf8") };
 }
 
 export type ServedSkills = ReturnType<typeof serveSkills>;
@@ -199,6 +199,18 @@ export const COMMIT_TYPE = "git --no-replace-objects --no-lazy-fetch cat-file -t
 export const BLOB_READ = "git --no-replace-objects --no-lazy-fetch cat-file blob <object>";
 export const PATCH_READ = "git --no-replace-objects --no-lazy-fetch diff --no-ext-diff --no-textconv --submodule=short --full-index <base> <head> --";
 export const REPORT_READS = ["git branch --show-current", "git rev-parse HEAD", "git rev-parse --verify refs/heads/fix/<bugRef>"] as const;
+/** Translate the detached parent's known Git reads with positional IDs or a fixture ref. */
+export function fixtureReviewGitArgs(command: string): string[] | null {
+  const args = command.split(" ");
+  for (const template of [TREE_READ, COMMIT_TYPE, BLOB_READ, PATCH_READ, ...REPORT_READS]) {
+    const expected = template.split(" ");
+    if (args.length === expected.length && expected.every((arg, i) => {
+      if (arg === "refs/heads/fix/<bugRef>") return /^refs\/heads\/fix\/[a-z0-9][a-z0-9-]*$/.test(args[i]);
+      return arg.startsWith("<") ? fullID(args[i]) : arg === args[i];
+    })) return args;
+  }
+  return null;
+}
 export const STABLE_REPORT = "After `PASS`, require fresh trusted exclusion of checkout and ref writers in the actual reported repository.";
 export const TREE_EQUALITY = "Require the record's complete sealed tree map to equal the head tree map, with no different, missing, or extra entry.";
 export const PATCH_RECONCILIATION = "Reconcile every changed tree entry with the patch and every patch entry with the trees.";
@@ -249,10 +261,11 @@ export function parseObjectTree(bytes: Buffer, width: number): ObjectTree | unde
   return tree;
 }
 
-/** Recreate the tree metadata from the already sealed regular-file fixture inputs. */
-export function sealedObjects(leaves: ReadonlyMap<string, ObjectEntry>): ObjectTree {
+/** Recreate the SHA-1 tree metadata from sealed fixture leaves, including explicit empty directories. */
+export function sealedInventory(leaves: ReadonlyMap<string, ObjectEntry>): { root: string; objects: ObjectTree } {
   const nodes = new Map<string, Map<string, ObjectEntry>>([["", new Map()]]);
   const objects: ObjectTree = new Map();
+  let root = "";
   for (const [path, entry] of leaves) {
     const pieces = path.split("/");
     const name = pieces.pop() as string;
@@ -265,19 +278,24 @@ export function sealedObjects(leaves: ReadonlyMap<string, ObjectEntry>): ObjectT
     objects.set(pathKey(path), { mode: entry.mode, type: entry.type, oid: entry.oid });
   }
   for (const [dir, children] of [...nodes].reverse()) {
-    if (dir === "") continue;
     const key = ([name, entry]: [string, ObjectEntry]) => Buffer.from(entry.type === "tree" ? `${name}/` : name);
     const bytes = Buffer.concat([...children].sort((a, b) => Buffer.compare(key(a), key(b))).flatMap(([name, entry]) => [
       Buffer.from(`${entry.mode.replace(/^0/, "")} ${name}\0`), Buffer.from(entry.oid, "hex"),
     ]));
     const oid = createHash("sha1").update(`tree ${bytes.length}\0`).update(bytes).digest("hex");
+    if (dir === "") {
+      root = oid;
+      continue;
+    }
     const entry = { mode: "040000", type: "tree", oid };
     const slash = dir.lastIndexOf("/");
     nodes.get(slash < 0 ? "" : dir.slice(0, slash))?.set(dir.slice(slash + 1), entry);
     objects.set(pathKey(dir), entry);
   }
-  return objects;
+  return { root, objects };
 }
+
+export const sealedObjects = (leaves: ReadonlyMap<string, ObjectEntry>): ObjectTree => sealedInventory(leaves).objects;
 
 function readTemplate(step: string, template: string, values: RecordFields, read: GitRead) {
   if (!step.includes(`\`${template}\``)) throw new Error(`missing known fixture operation: ${template}`);
