@@ -196,6 +196,7 @@ function noteFields(stepText: string): string[] {
 const BUG_REF = "2026-11-27-page-offset";
 const TEST_PATH = "test/paging-offset.test.js";
 const COMMAND = `bun ${TEST_PATH}`;
+const WRAPPER_COMMAND = "bun checks/verify-paging.js";
 const NOTE_PATH = `docs/bugs/${BUG_REF}.md`;
 const BRANCH = `fix/${BUG_REF}`;
 const DATE = "2026-11-27T09:00:00Z";
@@ -361,7 +362,7 @@ type Rec = Record<string, string>;
 /** The host sees a complete staged input tree before launching an allowlisted fixture command. */
 function sealedRun(f: Fixture, record: Rec): SealedRun {
   const cmd = record.command;
-  if (cmd !== COMMAND && cmd !== "bun checks/verify-paging.js") throw new Error("unknown fixture command");
+  if (cmd !== COMMAND && cmd !== WRAPPER_COMMAND) throw new Error("unknown fixture command");
   const id = f.git("write-tree").trim();
   const tree = parseObjectTree(f.gitBytes("ls-tree", "-r", "-t", "-z", "--full-tree", id), id.length);
   if (tree === undefined) throw new Error("invalid sealed fixture tree");
@@ -391,13 +392,13 @@ function approve(f: Fixture, body: string = TWO_PAGES, command = COMMAND): Rec {
   return { ...record, failure: red.output, digest: red.digest };
 }
 
-type Change = { test?: string; implementation?: (text: string) => string; formatted?: (text: string) => string; initialGreen?: (green: SealedRun) => void; greenOutput?: string };
+type Change = { test?: string; note?: string; implementation?: (text: string) => string; formatted?: (text: string) => string; initialGreen?: (green: SealedRun) => void; greenOutput?: string };
 
 /** After the yes: the child applies the edit, runs the test green, writes the note, and commits the three paths on a new fix branch. It hands back the red run of its diagnosis. */
 function commitFix(f: Fixture, record: Rec, change: Change = {}): Rec {
   write(f, "src/paging.js", (change.implementation ?? fixOffset)(PAGING));
   if (change.test !== undefined) write(f, TEST_PATH, change.test);
-  write(f, NOTE_PATH, NOTE);
+  write(f, NOTE_PATH, change.note ?? NOTE);
   const paths = [NOTE_PATH, "src/paging.js", TEST_PATH];
   f.git("add", "--", ...paths);
   f.fixerInvocation++;
@@ -426,7 +427,7 @@ function commitFix(f: Fixture, record: Rec, change: Change = {}): Rec {
 
 /** The test at `testRev` run against the code at `codeRev`, in a new directory built from Git objects alone. */
 function isolatedRun(f: Fixture, testRev: string, codeRev: string, command: string): string {
-  if (command !== COMMAND && command !== "bun checks/verify-paging.js") throw new Error("unknown isolated fixture invocation");
+  if (command !== COMMAND && command !== WRAPPER_COMMAND) throw new Error("unknown isolated fixture invocation");
   const dir = tempDir();
   for (const path of lines(f.git("ls-tree", "-r", "--name-only", codeRev))) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -445,14 +446,16 @@ type DiffLine = { path: string; sign: "+" | "-"; line: number; text: string };
 /** The changed lines of a `git diff`, each with its file and its line: at head for an added line, at base for a removed one. */
 function changedLines(diff: string): DiffLine[] {
   const out: DiffLine[] = [];
-  let path = "";
+  let oldPath = "";
+  let newPath = "";
   let inHunk = false;
   let oldLine = 0;
   let newLine = 0;
   for (const raw of diff.split("\n")) {
     if (raw.startsWith("diff --git ")) {
       inHunk = false;
-      path = "";
+      oldPath = "";
+      newPath = "";
       continue;
     }
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
@@ -463,11 +466,12 @@ function changedLines(diff: string): DiffLine[] {
       continue;
     }
     if (!inHunk) {
-      if (raw.startsWith("--- a/") || raw.startsWith("+++ b/")) path = raw.slice(6);
+      if (raw.startsWith("--- a/")) oldPath = raw.slice(6);
+      if (raw.startsWith("+++ b/")) newPath = raw.slice(6);
       continue;
     }
-    if (raw.startsWith("+")) out.push({ path, sign: "+", line: newLine++, text: raw.slice(1) });
-    else if (raw.startsWith("-")) out.push({ path, sign: "-", line: oldLine++, text: raw.slice(1) });
+    if (raw.startsWith("+")) out.push({ path: newPath, sign: "+", line: newLine++, text: raw.slice(1) });
+    else if (raw.startsWith("-")) out.push({ path: oldPath, sign: "-", line: oldLine++, text: raw.slice(1) });
     else if (raw.startsWith(" ")) {
       oldLine++;
       newLine++;
@@ -480,12 +484,56 @@ type Committed = { bytes: string; sha256: string };
 type Package = ReviewPackage;
 type Review = Record<string, string>;
 
+const ENTRY_SOURCE = "Start with `diff.entries`, not the patch headers.";
+const ENTRY_REVIEW = `${ENTRY_SOURCE} Judge every independent changed entry, including changes with no lines. An unrelated empty file, an unrelated mode change, or either unrelated path of a rename is still a change. Give each such finding its exact path. Use the path alone for a whole-file or metadata change; don't invent a line or require a hunk.`;
+const NOTE_SYMPTOM = "Compare Symptom with `report`.";
+const NOTE_CAUSE_FIX = "Compare Root cause and Fix with the regression and the before-and-after implementation, not with each other.";
+const NOTE_PATH_CLAIM = "Compare the Test line's claimed path with `test`.";
+const NOTE_COMMAND = "Compare the Test line's claimed invocation with `red.command`. Equal outputs do not prove the same invocation.";
+const NOTE_RESULTS = "Check any claimed run results against `red.failure` and `green`.";
+const NOTE_EVIDENCE = `${NOTE_SYMPTOM} ${NOTE_CAUSE_FIX} ${NOTE_PATH_CLAIM} ${NOTE_COMMAND} ${NOTE_RESULTS}`;
+
 /** Read the claimed path and invocation, not the prose around the two values. */
-function noteTestClaim(line: string) {
-  const value = line.replace(/^- Test: /, "");
-  const invocation = value.match(/`(bun [^`]+)`/)?.[1] ?? value.match(/\b(bun +[\w./-]+\.js)(?=[.!?;,]|\s|$)/)?.[1];
+function noteTestClaim(value: string) {
+  const invocation = value.match(/`(bun [^`]+)`/)?.[1] ?? value.match(/\b(bun +.+?)(?=[.!?;](?:\s|$)|$)/)?.[1];
   const named = value.match(/`([\w./-]+\.js)`/)?.[1] ?? value.match(/\b([\w./-]+\.js)(?=[.!?;,]|\s|$)/)?.[1];
   return { invocation, named };
+}
+
+/** Interpret the paging fixture's claims, not its example sentences. */
+function describesSymptom(claim: string, report: string): boolean {
+  const shown = /\bpage (\d+) shows rows (\d+)–\d+ instead of rows (\d+)–\d+/i.exec(report);
+  if (shown === null) return false;
+  const [, page, actual, expected] = shown;
+  const pageName = page === "1" ? "(?:page (?:1|one)|first page)" : `page ${page}`;
+  const rows = new RegExp(`\\brows? ${actual}\\b.+\\b(?:instead of|not|rather than|should (?:start|begin) at) (?:rows? )?${expected}\\b`, "i");
+  return /\borders\b/i.test(claim) && new RegExp(`\\b${pageName}\\b`, "i").test(claim) && rows.test(claim);
+}
+
+function describesPagingEdit(claim: string, field: string, committed: Committed, read: DiffLine[], judge: Judge): boolean {
+  const code = (sign: "-" | "+") => read.find((line) => line.path === judge.fix.path && line.sign === sign && line.text.includes("return "))?.text ?? "";
+  const before = code("-");
+  const after = code("+");
+  if (!committed.bytes.includes(judge.covers)) return false;
+  if (field === "Root cause") {
+    return /return page \* size;/.test(before) && /\b(?:offset(?:\(\))?|offset calculation)\b.*\bone-based page\b.*\b(?:as|like) (?:a )?zero-based\b/i.test(claim);
+  }
+  return /return \(page - 1\) \* size;/.test(after) &&
+    /(?:subtract (?:one|1) from the page|convert the page to a zero-based index).+(?:before|then).+(?:multiplying|scaling).+page size/i.test(claim);
+}
+
+function falseRunClaim(claim: string, red: Partial<{ command: string; failure: string }> | undefined, green: string, judge: Judge): boolean {
+  const output = (phase: string) => phase.toLowerCase() === "red" ? red?.failure ?? "" : green;
+  for (const [, phase, negative, outcome] of claim.matchAll(/\b(red|green) (did not )?(pass(?:ed)?|fail(?:ed)?)\b/gi)) {
+    const result = output(phase);
+    const observed = phase.toLowerCase() === "red" ? (judge.red.test(result) ? "fail" : undefined) : result === judge.green ? "pass" : undefined;
+    if (observed !== undefined && (outcome.toLowerCase().startsWith(observed) === Boolean(negative))) return true;
+  }
+  for (const [, phase, expected, actual] of claim.matchAll(/\b(red|green) (?:[^.;]*? )?expected offset (\d+), got (\d+)/gi)) {
+    const observed = /expected offset (\d+), got (\d+)/i.exec(output(phase));
+    if (observed !== null && (observed[1] !== expected || observed[2] !== actual)) return true;
+  }
+  return false;
 }
 
 /** The bug-fix-reviewer, following the review Workflow in `text`. It sees the package and nothing else. */
@@ -515,11 +563,11 @@ function review(text: string, pkg: Package, judge: Judge): Review {
   // Take the package.
   const absent = packageFields(text).filter((field) => !present(field));
   const take = mustStep(text, "Reviewer", "Take the package.").text;
-  const red = typeof pkg.red === "object" && "command" in pkg.red ? pkg.red : undefined;
-  const diff = typeof pkg.diff === "object" && "entries" in pkg.diff ? pkg.diff : undefined;
+  const red = pkg.red !== null && typeof pkg.red === "object" ? pkg.red as Partial<{ command: string; failure: string }> : undefined;
+  const diff = pkg.diff !== null && typeof pkg.diff === "object" ? pkg.diff as CheckedDiff : undefined;
   if (take.includes("Require both `red.command` and `red.failure`") && !absent.includes("red")) {
-    if (!red?.command?.trim()) absent.push("red.command");
-    if (!red?.failure?.trim()) absent.push("red.failure");
+    if (typeof red?.command !== "string" || !red.command.trim()) absent.push("red.command");
+    if (typeof red?.failure !== "string" || !red.failure.trim()) absent.push("red.failure");
   }
   if (take.includes("Require `diff.entries` and `diff.patch` to agree") && !absent.includes("diff")) {
     if (!Array.isArray(diff?.entries)) absent.push("diff.entries");
@@ -537,8 +585,15 @@ function review(text: string, pkg: Package, judge: Judge): Review {
     findings.push(`${test} — the committed test's SHA-256 is not the digest the owner approved`);
   }
 
-  // Judge the regression.
-  if (findStep(text, "Reviewer", "Judge the regression.") !== undefined) {
+  const diffStep = findStep(text, "Reviewer", "Judge the diff.");
+  const changes = changedLines(diff?.patch ?? "");
+  const limit = diffStep === undefined ? changes.length : budget(diffStep.text, /up to (\d+) changed lines/);
+  const read = changes.slice(0, limit);
+  const unread = changes.slice(read.length);
+  const unreadOn = (path: string) => unread.some((change) => change.path === path);
+
+  // Judge the regression only when its changed lines are within budget.
+  if (findStep(text, "Reviewer", "Judge the regression.") !== undefined && !unreadOn(test) && !unreadOn(judge.fix.path)) {
     const at = committed.bytes.split("\n").indexOf(judge.covers);
     if (at === -1) findings.push(`${test} — the test does not check the reported behavior`);
     else if (!judge.red.test(red?.failure ?? "")) {
@@ -549,17 +604,18 @@ function review(text: string, pkg: Package, judge: Judge): Review {
   }
 
   // Judge the diff: up to the read limit. A line past it is unchecked, not a finding, and nothing that rests on it is judged.
-  const changes = changedLines(diff?.patch ?? "");
-  const diffStep = findStep(text, "Reviewer", "Judge the diff.");
-  const limit = diffStep === undefined ? changes.length : budget(diffStep.text, /up to (\d+) changed lines/);
-  const read = changes.slice(0, limit);
-  const unread = changes.slice(read.length);
   const unreadIsUnchecked = diffStep === undefined || diffStep.text.includes("unchecked, not a finding");
   const unchecked = unread.length === 0 || !unreadIsUnchecked ? [] : [`${unread.length} unread changed lines from ${unread[0].path}:${unread[0].line}`];
   if (diffStep !== undefined) {
-    for (const entry of diff?.entries ?? []) {
-      const path = displayPath(entry.pathHex);
-      if (path !== test && path !== note && path !== judge.fix.path && !changes.some((change) => change.path === path)) findings.push(`${path} — a change the fix does not need`);
+    if (diffStep.text.includes(ENTRY_SOURCE)) {
+      const textPaths = new Set(changes.map((change) => change.path));
+      for (const entry of diff?.entries ?? []) {
+        const path = displayPath(entry.pathHex);
+        const metadata = entry.old !== undefined && entry.new !== undefined &&
+          (entry.old.mode !== entry.new.mode || entry.old.type !== entry.new.type);
+        const owned = path === test || path === note || path === judge.fix.path;
+        if (metadata || (!owned && !textPaths.has(path))) findings.push(`${path} — a change the fix does not need`);
+      }
     }
     // A Workflow without that rule makes the limit itself a finding, at the first file.
     if (unread.length > 0 && !unreadIsUnchecked) findings.push(`${changes[0].path} — ${changes.length} changed lines are more than one small fix`);
@@ -574,15 +630,39 @@ function review(text: string, pkg: Package, judge: Judge): Review {
 
   // Judge the note, when every line of it was read.
   const noteStep = findStep(text, "Reviewer", "Judge the note.");
-  if (noteStep !== undefined && !unread.some((c) => c.path === note)) {
+  if (noteStep !== undefined && !unreadOn(note)) {
     const added = read.filter((c) => c.path === note && c.sign === "+");
-    for (const name of noteFields(noteStep.text)) {
-      if (!added.some((c) => c.text.startsWith(`- ${name}: `))) findings.push(`${note}:${added.at(-1)?.line ?? 1} — the note has no ${name} field`);
-    }
-    const testLine = added.find((c) => c.text.startsWith("- Test: "));
-    if (testLine !== undefined && noteStep.text.includes("Compare the Test line's claimed invocation with `red.command`")) {
-      const claim = noteTestClaim(testLine.text);
-      if (claim.named !== test || claim.invocation !== red?.command) findings.push(`${note}:${testLine.line} — Test does not name the approved regression path and invocation`);
+    const entry = diff?.entries.find((changed) => changed.pathHex === Buffer.from(note).toString("hex"));
+    if (entry?.new === undefined || entry.old !== undefined) asks.push(`${head}:${note}`);
+    else {
+      const fields = added.flatMap((line) => {
+        const match = /^- (Symptom|Root cause|Fix|Test):\s*(.*)$/.exec(line.text);
+        return match === null ? [] : [{ ...line, label: match[1], claim: match[2] }];
+      });
+      for (const name of noteFields(noteStep.text)) {
+        const field = fields.find((line) => line.label === name);
+        if (field === undefined || field.claim.trim() === "") {
+          const at = field === undefined ? note : `${note}:${field.line}`;
+          findings.push(`${at} — the note has no ${name} field`);
+          continue;
+        }
+        const at = `${note}:${field.line}`;
+        if (name === "Symptom" && noteStep.text.includes(NOTE_SYMPTOM) && !describesSymptom(field.claim, value("report"))) {
+          findings.push(`${at} — Symptom disagrees with the report`);
+        } else if ((name === "Root cause" || name === "Fix") && noteStep.text.includes(NOTE_CAUSE_FIX) &&
+          !unreadOn(test) && !unreadOn(judge.fix.path) && !describesPagingEdit(field.claim, name, committed, read, judge)) {
+          findings.push(`${at} — ${name} disagrees with the regression and implementation`);
+        } else if (name === "Test") {
+          const claim = noteTestClaim(field.claim);
+          if ((noteStep.text.includes(NOTE_PATH_CLAIM) && claim.named !== test) ||
+            (noteStep.text.includes(NOTE_COMMAND) && claim.invocation !== red?.command)) {
+            findings.push(`${at} — Test does not name the approved regression path and invocation`);
+          }
+        }
+        if (noteStep.text.includes(NOTE_RESULTS) && falseRunClaim(field.claim, red, value("green"), judge)) {
+          findings.push(`${at} — ${name} claims a result the runs do not show`);
+        }
+      }
     }
   }
 
@@ -1130,32 +1210,190 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(renderRequests).toHaveLength(1);
   });
 
-  test("D13 package rejects a successful render that omits an unrelated mode change", () => {
+  test("D13 empty fourth path is a whole-file finding even without a hunk", () => {
     const f = fixture();
-    write(f, "unrelated-mode.txt", "inert\n");
-    f.git("add", "--", "unrelated-mode.txt");
+    const record = approve(f);
+    const path = "unrelated-empty.txt";
+    write(f, path, "");
+    f.git("add", "--", path);
+    const handback = commitFix(f, record);
+    expect(f.git("rev-list", "--parents", "-n", "1", handback.head).trim()).toBe(`${handback.head} ${f.base}`);
+    expect(f.git("diff-tree", "--no-commit-id", "--name-status", "-r", handback.head).trim().split("\n")).toEqual([
+      `A\t${NOTE_PATH}`, "M\tsrc/paging.js", `A\t${TEST_PATH}`, `A\t${path}`,
+    ]);
+    expect(changedLines(f.git("diff", "--full-index", f.base, handback.head)).some((line) => line.path === path)).toBe(false);
+    const good = runReview(f, record, handback);
+    expect(good.review).toMatchObject({ verdict: "CHANGES NEEDED", findings: `${path} — a change the fix does not need` });
+    expect(good.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${path})`]);
+    expect(good.spy.delivered).toHaveLength(1);
+
+    const hunkOnly = mutateServing("Reviewer", "Judge the diff.", ENTRY_REVIEW, "Judge only changed lines in the patch.");
+    const weak = runReview(f, record, handback, { served: hunkOnly });
+    expect(weak.spy.delivered[0].payload).toEqual(good.spy.delivered[0].payload);
+    expect(weak.review?.verdict).toBe("PASS");
+    expect(weak.messages[0]).toStartWith("FIX-BUG: FIXED");
+  });
+
+  test.each(["mode", "rename"] as const)("D13 package and reviewer account for the whole-file %s change", (kind) => {
+    const f = fixture();
+    const path = kind === "mode" ? "unrelated-mode.txt" : "unrelated-rename-a.txt";
+    const next = "unrelated-rename-z.txt";
+    write(f, path, "inert\n");
+    f.git("add", "--", path);
     f.git("commit", "-q", "-m", "add a fixture file");
     f.base = f.git("rev-parse", "HEAD").trim();
     const record = approve(f);
-    f.git("update-index", "--chmod=+x", "--", "unrelated-mode.txt");
+    if (kind === "mode") f.git("update-index", "--chmod=+x", "--", path);
+    else f.git("mv", "--", path, next);
     const handback = commitFix(f, record);
+    expect(f.git("rev-list", "--parents", "-n", "1", handback.head).trim()).toBe(`${handback.head} ${f.base}`);
+    const changed = kind === "mode" ? [path] : [path, next];
+    expect(f.git("diff-tree", "--no-commit-id", "--no-renames", "--name-status", "-r", handback.head).trim().split("\n")).toEqual([
+      `A\t${NOTE_PATH}`, "M\tsrc/paging.js", `A\t${TEST_PATH}`, ...(kind === "mode" ? [`M\t${path}`] : [`D\t${path}`, `A\t${next}`]),
+    ]);
+    const [oldEntry, newEntry] = [
+      f.git("ls-tree", f.base, "--", path).trim(),
+      f.git("ls-tree", handback.head, "--", kind === "mode" ? path : next).trim(),
+    ].map((entry) => entry.split(/\s+/));
+    expect(oldEntry.slice(0, 2)).toEqual(["100644", "blob"]);
+    expect(newEntry).toEqual(kind === "mode" ? ["100755", "blob", oldEntry[2], path] : ["100644", "blob", oldEntry[2], next]);
+    const good = runReview(f, record, handback);
+    const full = good.spy.delivered[0]?.payload as Package;
+    const diff = full.diff as CheckedDiff;
+    expect(diff.entries.map((entry) => displayPath(entry.pathHex))).toEqual([NOTE_PATH, "src/paging.js", TEST_PATH, ...changed]);
+    expect(good.review).toMatchObject({
+      verdict: "CHANGES NEEDED", findings: changed.map((name) => `${name} — a change the fix does not need`).join("; "), missing: "none",
+    });
+    expect(good.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${path})`]);
+
+    // Keep the two real tree reads. The render-result boundary returns only the three expected sections.
     const sh = f.sh;
+    let partial = "";
     f.sh = (command) => {
       const result = sh(command);
-      if (!/\bdiff\b/.test(command)) return result;
-      const stdout = result.stdout.split("diff --git a/unrelated-mode.txt")[0];
-      return { ...result, stdout, bytes: Buffer.from(stdout) };
+      if (command !== PATCH_READ.replace("<base>", f.base).replace("<head>", handback.head)) return result;
+      expect(result.exit).toBe(0);
+      partial = result.stdout.split(`diff --git a/${path} `)[0];
+      expect(partial).not.toBe(result.stdout);
+      return { ...result, stdout: partial, bytes: Buffer.from(partial) };
     };
-    const s = runReview(f, record, handback);
-    expect(s.spy.delivered).toHaveLength(0);
-    expect(s.messages[0]).toContain(`${handback.head}:unrelated-mode.txt`);
+    const revisionPath = `${kind === "mode" ? handback.head : f.base}:${path}`;
+    const blocked = runReview(f, record, handback);
+    expect(blocked.pkg).toBeUndefined();
+    expect(blocked.spy.created).toHaveLength(0);
+    expect(blocked.spy.delivered).toHaveLength(0);
+    expect(blocked.messages).toEqual([`FIX-BUG: INCOMPLETE (incomplete patch for ${revisionPath})`]);
+
+    const served = serveSkills(tempDir());
+    const direct = review(served.skill("bug-fix-reviewer"), { ...full, diff: { ...diff, patch: partial } }, PAGE_OFFSET);
+    expect(direct).toMatchObject({ verdict: "INCOMPLETE", missing: revisionPath, findings: "none" });
+    expect(direct.missing).not.toMatch(/shell|checkout|write/);
+    if (kind === "rename") {
+      // Explain the old side as a deletion but still omit the destination: now the head path is missing.
+      const withoutDestination = f.git("diff", "--no-renames", "--full-index", f.base, handback.head, "--", NOTE_PATH, "src/paging.js", TEST_PATH, path);
+      expect(review(served.skill("bug-fix-reviewer"), { ...full, diff: { ...diff, patch: withoutDestination } }, PAGE_OFFSET)).toMatchObject({
+        verdict: "INCOMPLETE", missing: `${handback.head}:${next}`, findings: "none",
+      });
+      const omitBoth = f.sh;
+      f.sh = (command) => command === PATCH_READ.replace("<base>", f.base).replace("<head>", handback.head)
+        ? { command, exit: 0, stdout: withoutDestination, bytes: Buffer.from(withoutDestination) } : sh(command);
+      const rejected = runReview(f, record, handback, { served });
+      expect(rejected.messages).toEqual([`FIX-BUG: INCOMPLETE (incomplete patch for ${handback.head}:${next})`]);
+      expect(rejected.spy.delivered).toHaveLength(0);
+      f.sh = omitBoth;
+    }
+
     const weaker = mutateServing("Parent", "Send for review.", PATCH_RECONCILIATION, "Use the rendered patch without checking it against the tree changes.");
     const unchecked = runReview(f, record, handback, { served: weaker });
-    const payload = unchecked.spy.delivered[0]?.payload as Package;
-    expect((payload.diff as CheckedDiff).entries.map((entry) => displayPath(entry.pathHex))).toHaveLength(4);
-    expect(unchecked.review).toMatchObject({ verdict: "INCOMPLETE", missing: `${handback.head}:unrelated-mode.txt` });
-    f.sh = sh;
-    expect(runReview(f, record, handback).messages[0]).toBe("FIX-BUG: CHANGES NEEDED (unrelated-mode.txt)");
+    expect(unchecked.spy.delivered).toHaveLength(1);
+    expect(unchecked.spy.delivered[0].payload).toEqual({ ...full, diff: { ...diff, patch: partial } });
+    expect(unchecked.review).toEqual(direct);
+  });
+
+  test.each([
+    ["Symptom", 3, "All prices showed the wrong currency."],
+    ["Root cause", 4, "the wrong currency"],
+    ["Fix", 5, "Multiply the page by two."],
+    ["Test", 6, `test/other.test.js, run with ${COMMAND}.`],
+    ["Test", 6, `${TEST_PATH}, run with ${COMMAND} --skip.`],
+    ["Test", 6, `${TEST_PATH}, run with ${COMMAND}; green failed.`],
+    ["Test", 6, `${TEST_PATH}, run with ${COMMAND}; red expected offset 0, got 20.`],
+  ] as const)("D14 false %s is a finding on its field's own line (%d): %s", (field, line, lie) => {
+    const f = fixture();
+    const record = approve(f);
+    const note = NOTE.replace(new RegExp(`^- ${field}: .*`, "m"), `- ${field}: ${lie}`);
+    const handback = commitFix(f, record, { note });
+    expect(f.git("rev-list", "--parents", "-n", "1", handback.head).trim()).toBe(`${handback.head} ${f.base}`);
+    expect(f.git("show", `${handback.head}:${NOTE_PATH}`).split("\n")[line - 1]).toBe(`- ${field}: ${lie}`);
+    const location = `${NOTE_PATH}:${line}`;
+    const good = runReview(f, record, handback);
+    expect(good.review?.verdict).toBe("CHANGES NEEDED");
+    expect(good.review?.findings).toStartWith(`${location} — ${field}`);
+    expect(good.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${location})`]);
+    const labelsOnly = mutateServing("Reviewer", "Judge the note.", NOTE_EVIDENCE, "Check only that the four field labels are present.");
+    const weak = runReview(f, record, handback, { served: labelsOnly });
+    expect(weak.spy.delivered[0].payload).toEqual(good.spy.delivered[0].payload);
+    expect(weak.review?.verdict).toBe("PASS");
+    expect(weak.messages[0]).toStartWith("FIX-BUG: FIXED");
+  });
+
+  test("D14 empty note has no line to cite", () => {
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record, { note: "" });
+    expect(f.git("show", `${handback.head}:${NOTE_PATH}`)).toBe("");
+    const s = runReview(f, record, handback);
+    expect(s.review?.verdict).toBe("CHANGES NEEDED");
+    expect(s.review?.findings).toBe(["Symptom", "Root cause", "Fix", "Test"].map((field) => `${NOTE_PATH} — the note has no ${field} field`).join("; "));
+    expect(s.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${NOTE_PATH})`]);
+  });
+
+  test("D14 Test command distinguishes real runs with identical trees, note and output", () => {
+    const f = fixture();
+    write(f, "checks/verify-paging.js", 'import "../test/paging-offset.test.js";\n');
+    f.git("add", "--", "checks/verify-paging.js");
+    f.git("commit", "-q", "-m", "add a local wrapper to the base");
+    f.base = f.git("rev-parse", "HEAD").trim();
+    const direct = approve(f);
+    const wrapped = approve(f, TWO_PAGES, WRAPPER_COMMAND);
+    const note = [
+      `# ${BUG_REF}`, "",
+      "- Symptom: The orders list started at row 11, not row 1, on its first page.",
+      "- Root cause: The offset calculation used the one-based page as a zero-based index.",
+      "- Fix: Convert the page to a zero-based index before scaling it by the page size.",
+      `- Test: For \`${TEST_PATH}\`, the approved run was \`${COMMAND}\`. Red failed with expected offset 0, got 10; green passed.`,
+      "",
+    ].join("\n");
+    const runs: SealedRun[] = [];
+    const handback = commitFix(f, direct, { note, initialGreen: (green) => runs.push(green, sealedRun(f, wrapped)) });
+    const [directGreen, wrappedGreen] = runs;
+    expect(wrappedGreen).toEqual({ ...directGreen, command: WRAPPER_COMMAND, exit: 0 });
+    const before = gitState(f);
+    const served = serveSkills(tempDir());
+    const ok = runReview(f, direct, handback, { served });
+    expect(ok.review?.verdict).toBe("PASS");
+    expect(ok.messages[0]).toStartWith("FIX-BUG: FIXED");
+    const bad = runReview(f, wrapped, handback, { served, green: () => wrappedGreen });
+    const payload = ok.spy.delivered[0].payload as Package;
+    expect(bad.spy.delivered[0].payload).toEqual({ ...payload, red: { command: WRAPPER_COMMAND, failure: direct.failure } });
+    expect(payload.red).toEqual({ command: COMMAND, failure: direct.failure });
+    expect(bad.review).toMatchObject({ verdict: "CHANGES NEEDED", findings: `${NOTE_PATH}:6 — Test does not name the approved regression path and invocation` });
+    expect(bad.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${NOTE_PATH}:6)`]);
+
+    const parentReads = [...f.ran];
+    const reviewerText = served.skill("bug-fix-reviewer");
+    expect(review(reviewerText, structuredClone(payload), PAGE_OFFSET)).toEqual(ok.review as Review);
+    expect(review(reviewerText, { ...payload, red: direct.failure }, PAGE_OFFSET)).toMatchObject({
+      verdict: "INCOMPLETE", missing: "red.command; red.failure", findings: "none",
+    });
+    expect(f.ran).toEqual(parentReads);
+    expect(gitState(f)).toEqual(before);
+
+    const pathOnly = mutateServing("Reviewer", "Judge the note.", NOTE_COMMAND, "Use a matching test path and output instead of checking the invocation.");
+    const weak = runReview(f, wrapped, handback, { served: pathOnly, green: () => wrappedGreen });
+    expect(weak.spy.delivered[0].payload).toEqual(bad.spy.delivered[0].payload);
+    expect(weak.review?.verdict).toBe("PASS");
+    expect(weak.messages[0]).toStartWith("FIX-BUG: FIXED");
   });
 
   test.each(["branch", "branch and ref", "ref", "failed lookup", "handback"] as const)("D12 protected report rejects a mismatch in %s at H", (kind) => {
@@ -1334,7 +1572,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(review(copy, structuredClone(s.pkg as Package), PAGE_OFFSET).verdict).toBe("PASS");
   });
 
-  test("failure: an unrelated edit gets a location, also beside a changed test", () => {
+  test("D13 an unrelated text edit gets a line location, also beside a changed test", () => {
     const unrelated = (text: string): string => `${fixOffset(text)}export const PAGE_SIZE = 25;\n`;
     const f = fixture();
     const record = approve(f);
@@ -1452,7 +1690,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(messages.at(-1)?.split("\n")[0]).toBe(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
   });
 
-  test("failure: a one-line fix with a long approved regression: the lines past the read limit are INCOMPLETE, not a finding", () => {
+  test("D13 a long approved regression stays INCOMPLETE past the read limit", () => {
     const extra = Array.from({ length: 300 }, (_, i) => `check("page ${i + 3}", ${i + 3}, ${(i + 2) * 10});`).join("\n");
     const long = TWO_PAGES.replace('console.log("page offsets: ok");', `${extra}\nconsole.log("page offsets: ok");`);
     const f = fixture();

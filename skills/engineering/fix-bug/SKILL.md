@@ -60,7 +60,7 @@ Two roles share this skill. The parent, the main coding session, runs the Parent
     Only then request `git --no-replace-objects --no-lazy-fetch diff --no-ext-diff --no-textconv --submodule=short --full-index <base> <head> --`. Reconcile every changed tree entry with the patch and every patch entry with the trees. Check old and new modes and object IDs, including implied unchanged values. For text, compare the result of applying the hunks to the base blob with the head blob byte-for-byte, in memory, never in the checkout. A missing, extra, ambiguous, unreadable, or unsupported entry is `INCOMPLETE` naming the revision and path; name the revision for a failed tree read. Do not launch a reviewer on incomplete evidence or execute a configured renderer.
 
     Send the sanitized report, the record's `base`, `test`, and `digest`, the handback's `head` and `note`, and `committed`. Send the retained `command` and `failure` as separate named strings inside `red`, preserving spaces and line breaks in both. Send the trusted output in `green`. Send the independent changed-entry list and checked patch as distinct parts of `diff`, bound to the same base and head. Keep path bytes lossless and separate data from labels. Launch one fresh `bug-fix-reviewer` admitted for this package; it loads `bug-fix-review`. Add no opinion and no expected verdict. Never let the parent, the fixer, or `plan-result-reviewer` review in its place.
-11. **Report.** Accept a verdict only from the admitted fresh reviewer's turn for this package. If its source is unproven, report `INCOMPLETE`. On `CHANGES NEEDED` or `INCOMPLETE`, a failed launch, or an unknown verdict, relay the blocker and where it is. A green test is not a review.
+11. **Report.** Accept a verdict only from the admitted fresh reviewer's turn for this package. If its source is unproven, report `INCOMPLETE`. For `CHANGES NEEDED`, relay the first finding's exact location: the path and line for a text finding, or just the path for a whole-file finding. Do not add a line number. On `INCOMPLETE`, a failed launch, or an unknown verdict, name the missing evidence or blocker. A green test is not a review.
 
     After `PASS`, require fresh trusted exclusion of checkout and ref writers in the actual reported repository. It must cover the worktree HEAD, common Git directory, and every writable alias, continuously from before any report read through sending the owner message. A worker's expired write window, a clone, an advisory lock, retries, or equal samples are not proof. Without that exclusion, or if it expires, report `INCOMPLETE` naming the missing stability.
 
@@ -155,8 +155,10 @@ FIX-BUG: APPROVAL NEEDED (<bugRef>)
 FIX-BUG: STOPPED (<kind>; <bugRef>)
 FIX-BUG: INCOMPLETE (<the restriction or evidence that is missing>)
 FIX-BUG: FIXED (<branch> at <head>)
-FIX-BUG: CHANGES NEEDED (<file:line>)
+FIX-BUG: CHANGES NEEDED (<location>)
 ```
+
+For a text finding, `<location>` is `<file>:<line>`. For a whole-file finding, it is just `<path>`.
 
 The approval message has one line per record field, then the question:
 

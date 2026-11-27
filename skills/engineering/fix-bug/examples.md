@@ -19,7 +19,7 @@ The change sits uncommitted on the current branch. No test shows the bug before 
 
 ## With skill
 
-The parent screens the report and finds no strict trigger. It checks the fixer: the installed OpenCode file starts with the deny on action and resource `"*"` and denies `subagent`. It launches one `bug-fixer` with the report, the project root, the `bugRef` `2026-11-27-page-one-offset`, and "diagnose only". The child starts from a clean `main`, adds one test, and runs it against the untouched code:
+The parent screens the report and finds no strict trigger. It checks the installed OpenCode fixer and gets trusted host evidence that the fixer cannot launch an agent on this turn. It launches one `bug-fixer` with the report, project root, `bugRef` `2026-11-27-page-one-offset`, and "diagnose only". The child starts from a clean `main`, adds one test, and runs it on a protected view of the pinned base plus that test. The host records the actual run independently. The commit IDs in this example are shortened for display.
 
 ```text
 FIX-BUG-HANDBACK
@@ -39,7 +39,7 @@ scope: src/paging.js, test/paging-page-one.test.js, docs/bugs/2026-11-27-page-on
 edit: Subtract one from the page before multiplying by the page size.
 ```
 
-The parent reads `test/paging-page-one.test.js`, gets the same SHA-256, keeps the record, and asks once:
+The parent verifies the test's mode and SHA-256, the pinned base, and the observed mismatch against the host record. It keeps that evidence and asks once:
 
 ```markdown
 FIX-BUG: APPROVAL NEEDED (2026-11-27-page-one-offset)
@@ -52,7 +52,7 @@ edit: Subtract one from the page before multiplying by the page size.
 Reply yes to apply this edit, or no to stop.
 ```
 
-The owner replies "yes". The parent hashes the test again, checks that HEAD is still `4f2a9c1`, and passes the yes with the whole record, from `bugRef` to `edit`. The child checks it, applies the edit, runs the same command green, runs the project's checks, which pass and change no file, writes the note, records the manifest, finds no executable hook in the directory `git rev-parse --git-path hooks` prints, creates `fix/2026-11-27-page-one-offset`, compares the state again, commits the three owned paths, and checks that the commit holds their recorded blobs:
+The owner replies "yes". The parent rechecks the test and HEAD and gets fresh proof of the fixer's restrictions for the approval turn. It passes the yes and the whole record. The child applies the edit and prepares the note. The same command and the project's checks pass on the protected candidate that includes the note. The host records the complete tree as part of the final green run. The child then writes the prepared note and checks that the manifest matches that tree. The host excludes other Git writers through each switch, stage, and commit and its readback. The child checks the effective hooks and config inside that protection. Without protected command inputs or Git writes, it would stop `unsafe` before the affected operation. It creates `fix/2026-11-27-page-one-offset`, commits the three owned paths, and checks that the complete committed tree matches the tested candidate:
 
 ```text
 FIX-BUG-HANDBACK
@@ -82,7 +82,7 @@ The note in that commit:
 - Test: test/paging-page-one.test.js, run with bun test/paging-page-one.test.js.
 ```
 
-The parent reads both trees, checks the regular test blob's SHA-256, and matches the host's final green record to the head tree. It reconciles the patch with every changed entry. The fresh read-only reviewer gets the report, approved identity, committed test, note path, and final green output. Its package also includes two distinct parts of `diff` (the changed entries and the checked patch for `4f2a9c1` to `7d03b5e`) and two distinct values in `red`:
+The parent checks that the reviewer cannot write or launch another agent on this turn. It reads both trees, checks the regular test blob's SHA-256, and matches the host's final green record to the head tree. It reconciles the patch with every changed entry. The fresh reviewer gets the report, approved identity, committed test, note path, and final green output. Its package also includes two distinct parts of `diff` (the changed entries and the checked patch for `4f2a9c1` to `7d03b5e`) and two distinct values in `red`:
 
 ```text
 red:
@@ -90,7 +90,7 @@ red:
   failure: page one: expected offset 0, got 10
 ```
 
-The admitted reviewer returns `PASS` for base `4f2a9c1`, the record's base, and head `7d03b5e`. Fresh host protection excludes checkout and ref writers. Within that interval the parent observes `fix/2026-11-27-page-one-offset` checked out, verifies that HEAD and the expected branch ref both name `7d03b5e`, and sends:
+The admitted reviewer checks the four note claims against the report, regression, implementation and approved invocation. It returns `PASS` for base `4f2a9c1`, the record's base, and head `7d03b5e`. Fresh host protection excludes checkout and ref writers. Within that interval the parent observes `fix/2026-11-27-page-one-offset` checked out, verifies that HEAD and the expected branch ref both name `7d03b5e`, and sends:
 
 ```markdown
 FIX-BUG: FIXED (fix/2026-11-27-page-one-offset at 7d03b5e)
@@ -99,6 +99,8 @@ note: docs/bugs/2026-11-27-page-one-offset.md
 review: PASS from bug-fix-reviewer for 7d03b5e
 Local commit only; nothing was pushed.
 ```
+
+If the checked comparison also showed an unrelated empty fourth file, the parent would relay `FIX-BUG: CHANGES NEEDED (unrelated-empty.txt)`, with no invented line. A false Root cause would instead get `FIX-BUG: CHANGES NEEDED (docs/bugs/2026-11-27-page-one-offset.md:4)`.
 
 <!-- markdownlint-disable-next-line MD024 -->
 ## Prompt

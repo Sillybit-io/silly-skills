@@ -77,7 +77,7 @@ The verdict is right. It does not say whether the committed test is the one the 
 
 ## With skill
 
-The reviewer takes the package: both red values are present, and the patch accounts for every entry. `digest` and the SHA-256 in `committed` are both `eedfa1f2a0ca…`, so the committed test is the approved one. The test checks pages one and two. `red.failure` shows page one at offset 10, which is rows 11–20, and `green` shows the same test passing. Each of the 21 changed lines belongs to the fix, the test, or the note. The note's Test line names the packaged test path and `red.command`. Nothing is missing.
+The reviewer takes the package: both red values are present, and the patch accounts for every entry. `digest` and the SHA-256 in `committed` are both `eedfa1f2a0ca…`, so the committed test is the approved one. The test checks pages one and two. `red.failure` shows page one at offset 10, which is rows 11–20, and `green` shows the same test passing. The independent list has only the three expected paths, and each of the 21 changed lines belongs to the fix, the test, or the note. The note's Symptom matches the report. Root cause and Fix match the test and old and new formula. Test names the packaged test path and `red.command`. The reviewer runs nothing and asks for nothing.
 
 ```text
 BUG-FIX-REVIEW
@@ -163,3 +163,5 @@ reason: The test at head is not the test the owner approved, so its red and gree
 ```
 
 The parent reports `FIX-BUG: CHANGES NEEDED (test/paging-offset.test.js)` and does not call the bug fixed.
+
+If the two diff parts showed a fourth entry, an empty `unrelated-empty.txt`, the reviewer would name that path without a line. If the independent entry were present but the patch did not explain it, the reviewer would instead ask for the missing comparison evidence at `<head>:unrelated-empty.txt`. A note that blamed the wrong currency would be a finding at `docs/bugs/2026-11-27-page-offset.md:4`, where the false Root cause appears.

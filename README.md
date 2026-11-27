@@ -175,12 +175,14 @@ OpenCode needs the full effective rules, including any later definition for the 
 
 You approve once, in the main session. Until then, the only file the child may add is a regression test that fails for the reported reason. The message `FIX-BUG: APPROVAL NEEDED (<bugRef>)` shows that test, its command, the observed failure, the cause, the scope, and the proposed edit. Reply yes to apply the edit, or no to stop; the test stays either way. Only that yes counts. A permission prompt, an issue comment, a hedged reply, or a yes to an earlier diagnosis does not.
 
+The test runs on stable inputs: the pinned base for red, then the exact candidate for green and all affected checks. The host records what actually ran. Without stable inputs, or without exclusive Git write access for the switch, stage, and commit, the fixer stops `unsafe` before the affected operation. The parent compares the final green run's input tree with the commit. It checks both Git trees against the patch and passes the approved invocation and its observed failure separately. The reviewer judges each changed path and each claim in the note from that evidence, without running commands or editing.
+
 The run ends with one of these lines:
 
 | Line | What it means |
 | --- | --- |
-| `FIX-BUG: FIXED (<branch> at <head>)` | A fresh `bug-fix-reviewer` returned `PASS` for that exact commit. The new branch `fix/<bugRef>` adds one local commit to the base: the fix, the test, and the note `docs/bugs/<bugRef>.md`. Read it with `git show <head>`. |
-| `FIX-BUG: CHANGES NEEDED (<file:line>)` | The reviewer found a problem; the line names the first one's file and line. The commit stays on its local branch, and the bug is not reported fixed. |
+| `FIX-BUG: FIXED (<branch> at <head>)` | The admitted fresh reviewer passed the approved comparison. Under host protection through delivery, the parent verified that the expected branch was checked out and that HEAD and its ref named the reviewed commit. Read the local commit with `git show <head>`. |
+| `FIX-BUG: CHANGES NEEDED (<location>)` | The first finding gives a file and line, or just the path for a whole-file change such as an empty addition or a mode change. The commit stays local, and the bug is not reported fixed. |
 | `FIX-BUG: INCOMPLETE (<what is missing>)` | A restriction or a piece of evidence could not be shown; the line names it. The run launches nothing more, and the bug is not reported fixed. What the run made before the stop stays as it is: nothing yet, the red test, or the unreviewed local commit. |
 | `FIX-BUG: STOPPED (<kind>; <bugRef>)` | The run stopped. The lines below it give the reason and the next action. |
 
