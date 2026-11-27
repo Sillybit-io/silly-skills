@@ -46,12 +46,14 @@ const EXPECTED_DELEGATES: Record<Persona, Persona[]> = {
 
 // The Launch table: for each directory under agents/, its OpenCode mode and
 // the exact set of agents it may launch. The six planning rows are the
-// fixtures above; bug-fixer, tech-writer, and ui-engineer launch no agent.
+// fixtures above; bug-fixer, bug-fix-reviewer, tech-writer, and ui-engineer
+// launch no agent.
 type LaunchRow = { mode: string; launches: readonly string[] };
 
 const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>([
   ...PERSONAS.map((persona): [string, LaunchRow] => [persona, { mode: EXPECTED_MODE[persona], launches: EXPECTED_DELEGATES[persona] }]),
   ["bug-fixer", { mode: "subagent", launches: [] }],
+  ["bug-fix-reviewer", { mode: "subagent", launches: [] }],
   ["tech-writer", { mode: "subagent", launches: [] }],
   ["ui-engineer", { mode: "subagent", launches: [] }],
 ]);

@@ -3,10 +3,10 @@
 [![CI](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Sillybit-io/silly-skills/badge)](https://scorecard.dev/viewer/?uri=github.com/Sillybit-io/silly-skills)
 ![License: CC BY-ND 4.0](https://img.shields.io/badge/license-CC%20BY--ND%204.0-lightgrey)
-![Skills: 19](https://img.shields.io/badge/skills-19-blue)
-![Agents: 9](https://img.shields.io/badge/agents-9-blue)
+![Skills: 20](https://img.shields.io/badge/skills-20-blue)
+![Agents: 10](https://img.shields.io/badge/agents-10-blue)
 
-AI skills for work quality, review, speed, and standardization. Each skill is a `SKILL.md` file that runs unchanged in Claude Code, Cursor, and OpenCode, and a skill that recommends a model has a persona under `agents/` for each of the three tools: it reviews a diff like a senior developer, writes the review-guidance half of a pull request, triages the comments that come back, audits how a project uses AI, keeps documentation honest, sweeps a branch for secrets before you publish it, codifies the conventions a repository actually follows, turns a vague ticket into a decision-complete brief, writes an implementation plan and reviews it for blockers, builds that plan with a resumable receipt trail and checks the result against it, diagnoses a small bug and fixes it only after you approve the cause, builds UI code design-system first, and writes a new document or decision record a named reader can act on — the same way every time, for everyone on the team.
+AI skills for work quality, review, speed, and standardization. Each skill is a `SKILL.md` file that runs unchanged in Claude Code, Cursor, and OpenCode, and a skill that recommends a model has a persona under `agents/` for each of the three tools: it reviews a diff like a senior developer, writes the review-guidance half of a pull request, triages the comments that come back, audits how a project uses AI, keeps documentation honest, sweeps a branch for secrets before you publish it, codifies the conventions a repository actually follows, turns a vague ticket into a decision-complete brief, writes an implementation plan and reviews it for blockers, builds that plan with a resumable receipt trail and checks the result against it, diagnoses a small bug and fixes it only after you approve the cause, checks that fix in a fresh read-only review, builds UI code design-system first, and writes a new document or decision record a named reader can act on — the same way every time, for everyone on the team.
 
 ## License
 
@@ -16,7 +16,7 @@ Free to use, including commercially, with attribution. Source-available under CC
 
 Skills are installed with the [`skills`](https://www.npmjs.com/package/skills) CLI. No clone, no build step.
 
-Install everything — all nineteen skills:
+Install everything — all twenty skills:
 
 ```bash
 npx skills add Sillybit-io/silly-skills --all
@@ -63,6 +63,7 @@ npx skills remove ai-review
 | ai-health | [ai-audit](skills/ai-health/ai-audit/SKILL.md) | Read-only audit of every AI surface in a project — embedded prompts, skill files, agent configs, tool and MCP descriptions, model IDs — scored by severity into one report file. |
 | docs | [doc-cleanup](skills/docs/doc-cleanup/SKILL.md) | Checks every command, path, script name, and environment variable in the docs against the real repository, fixes what is provably stale, then rewrites the prose in simple English. |
 | docs | [tech-writing](skills/docs/tech-writing/SKILL.md) | Writes a new README, how-to, reference page, or decision record from repository facts, naming the reader and their next action before it writes a word of prose. |
+| engineering | [bug-fix-review](skills/engineering/bug-fix-review/SKILL.md) | Checks one local bug-fix commit in a fresh read-only session: the committed test must be the one you approved, by SHA-256, and the diff, the test, and the note must fix the reported bug. Returns PASS, CHANGES NEEDED, or INCOMPLETE for that exact commit. |
 | engineering | [fix-bug](skills/engineering/fix-bug/SKILL.md) | Diagnoses one small bug with a regression test that fails for the reported reason and a named cause, asks you once, then commits only the fix, the test, and a short bug note on a local fix branch for a fresh reviewer to check. Nothing is pushed. |
 | engineering | [ui-engineering](skills/engineering/ui-engineering/SKILL.md) | Builds UI code design-system first: reads existing components, extends tokens instead of hardcoding values, checks WCAG 2.2 accessibility, and renders or screenshots the result. |
 | planning | [plan-builder](skills/planning/plan-builder/SKILL.md) | Builds a reviewed plan from your main session, which coordinates while a fresh child builds each todo: a byte-exact baseline snapshot, one receipt per todo with its real Acceptance and QA, commits scoped to that todo's own paths, and at most two independent result reviews before it reports complete. |
@@ -101,7 +102,7 @@ Run `sh scripts/agent-install.sh --help` for every flag, including `--dest` for 
 | Tool | Persona installs to | Invoke it |
 | --- | --- | --- |
 | Claude Code | `.claude/agents/<persona>.md` (or `~/.claude/agents/` with `--global`) | the subagent name, e.g. `plan-reviewer` |
-| OpenCode | `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/`) | Tab for `plan-writer`, `plan-reviewer`, `plan-builder`, and `plan-loop`; `@plan-scout`, `@plan-result-reviewer`, `@bug-fixer`, `@tech-writer`, and `@ui-engineer` |
+| OpenCode | `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/`) | Tab for `plan-writer`, `plan-reviewer`, `plan-builder`, and `plan-loop`; `@plan-scout`, `@plan-result-reviewer`, `@bug-fixer`, `@bug-fix-reviewer`, `@tech-writer`, and `@ui-engineer` |
 | Cursor | `.cursor/agents/<persona>.md` (or `~/.cursor/agents/`) | the subagent name, e.g. `plan-reviewer` |
 
 Claude Code runs Claude models only, so a wrapper for a skill that suggests a non-Anthropic model pins the nearest Claude tier and says so in its own text.
@@ -115,6 +116,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | plan-builder | `anthropic/claude-opus-5-5` | max | `anthropic/claude-opus-5-5` at xhigh |
 | plan-result-review | `openai/gpt-6.2-astra` | max | `anthropic/claude-opus-5-5` at xhigh |
 | fix-bug | `anthropic/claude-sonnet-5-5` | high | none |
+| bug-fix-review | `openai/gpt-6.2-astra` | max | `anthropic/claude-opus-5-5` at xhigh |
 | ui-engineering | `anthropic/claude-opus-5-5` | max | `anthropic/claude-sonnet-5-5` at high |
 | tech-writing | `anthropic/claude-fable-5-2` | medium | `anthropic/claude-sonnet-5-5` at medium |
 
@@ -136,7 +138,7 @@ Add `--global` to either command for a user-wide install.
 | build a reviewed plan | plan-builder | the main session: say "build this plan" |
 | change a plan that is being built | plan-builder, in the building session: say what to change | the building session: say what to change |
 
-The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. `bug-fixer` is launched by the main session that loads the `fix-bug` skill. `tech-writer` and `ui-engineer` are called by `@` mention. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
+The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. `bug-fixer` and `bug-fix-reviewer` are launched by the main session that loads the `fix-bug` skill. `tech-writer` and `ui-engineer` are called by `@` mention. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
 
 "In the picker" means the OpenCode mode is `primary` or `all`. Claude Code and Cursor have no mode: every persona there is a subagent.
 
@@ -149,6 +151,7 @@ The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agen
 | plan-result-reviewer | subagent | no | plan-scout |
 | plan-scout | subagent | no | none |
 | bug-fixer | subagent | no | none |
+| bug-fix-reviewer | subagent | no | none |
 | tech-writer | subagent | no | none |
 | ui-engineer | subagent | no | none |
 
