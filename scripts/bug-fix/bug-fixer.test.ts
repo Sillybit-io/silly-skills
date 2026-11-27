@@ -255,7 +255,7 @@ type Fixture = {
   shellRuns: Run[];
   writes: string[];
   redRace?: Race;
-  greenRace?: Race;
+  greenRaces: Race[];
   redProofs: RedProof[];
   candidateRuns: CandidateRun[];
   finalGreen?: CandidateRun;
@@ -543,10 +543,10 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
   };
   const withSave = (args: string[], cwd: string, command: string, phase: "red" | "green"): Run => {
     const save = phase === "red" && command === bug.test?.command ? bug.redSave : phase === "green" && command === bug.greenSave?.command ? bug.greenSave : undefined;
-    const key = phase === "red" ? "redRace" : "greenRace";
-    if (save === undefined || f[key] !== undefined) return { ...spawn(args, cwd), command };
-    const files = { FIXTURE_EVENT: join(home, `${phase}.event`), FIXTURE_GATE: join(home, `${phase}.gate`) };
-    const log = join(home, `${phase}.save.log`);
+    if (save === undefined || (phase === "red" && f.redRace !== undefined)) return { ...spawn(args, cwd), command };
+    const label = phase === "red" ? phase : `${phase}-${f.greenRaces.length + 1}`;
+    const files = { FIXTURE_EVENT: join(home, `${label}.event`), FIXTURE_GATE: join(home, `${label}.gate`) };
+    const log = join(home, `${label}.save.log`);
     const made = spawn(["mkfifo", files.FIXTURE_EVENT, files.FIXTURE_GATE], home);
     if (made.exit !== 0) throw new Error(made.stderr);
     const before = shaOf(f, save.path);
@@ -556,7 +556,9 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
     });
     try {
       const run = { ...spawn(["timeout", "10", ...args], cwd, { ...env, ...files }), command };
-      f[key] = { before, after: shaOf(f, save.path), events: existsSync(log) ? lines(readFileSync(log, "utf8")) : [], run };
+      const race = { before, after: shaOf(f, save.path), events: existsSync(log) ? lines(readFileSync(log, "utf8")) : [], run };
+      if (phase === "red") f.redRace = race;
+      else f.greenRaces.push(race);
       return run;
     } finally {
       actor.kill();
@@ -597,6 +599,7 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
     ran,
     shellRuns: [],
     writes: [],
+    greenRaces: [],
     redProofs: [],
     candidateRuns: [],
     protectedRun: (base, command, invocation, selected) => {
@@ -2438,7 +2441,12 @@ describe("fix-bug Workflow: the bytes that went green", () => {
     expect(greens.map(({ run }) => [run.exit, observation(run)])).toEqual([[0, "page one: offset 0"], [0, "page one: offset 0"]]);
     expect(earlyNotes).toEqual([false, false, false, false, false]);
     expect(greens.map(({ tree }) => tree.get(note)?.bytes.toString())).toEqual([f.git("show", `HEAD:${note}`), f.git("show", `HEAD:${note}`)]);
-    expect(f.greenRace).toMatchObject({ before: sha256(fixed), after: sha256(fixed), events: [`saved ${sha256(broken)}`, "import observed 0", `restored ${sha256(fixed)}`] });
+    const formattedBytes = fixed.replace(/^  (?=\S)/gm, "    ");
+    expect(f.greenRaces.map(({ before, after, events, run }) => [before, after, events, run.exit, observation(run)]))
+      .toEqual([fixed, formattedBytes].map((bytes) => {
+        const digest = sha256(bytes);
+        return [digest, digest, [`saved ${sha256(broken)}`, "import observed 0", `restored ${digest}`], 0, "page one: offset 0"];
+      }));
     const committed = f.git("ls-tree", "-r", "-z", "HEAD");
     expect(greens.map(({ tree }) => comparedTree(committed, tree))).toEqual([false, true]);
     expect(treeKey(f.candidateRuns[0].tree)).toBe(treeKey(f.candidateRuns[1].tree));
@@ -2476,9 +2484,11 @@ describe("fix-bug Workflow: the bytes that went green", () => {
     const exercise = (served = serveSkills(tempDir())) => {
       const f = fixture(input);
       const s = runBug(f, undefined, { served, reply: YES });
-      return { f, s, observed: f.greenRace && {
-        before: f.greenRace.before, after: f.greenRace.after, events: f.greenRace.events,
-        result: [f.greenRace.run.exit, observation(f.greenRace.run)],
+      expect(f.greenRaces).toHaveLength(1);
+      const [race] = f.greenRaces;
+      return { f, s, observed: {
+        before: race.before, after: race.after, events: race.events,
+        result: [race.run.exit, observation(race.run)],
       } };
     };
     const expected = {
