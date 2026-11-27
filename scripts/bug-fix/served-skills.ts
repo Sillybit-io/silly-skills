@@ -415,7 +415,7 @@ export function inconsistentPatch(diff: CheckedDiff, blob?: (oid: string) => Buf
 }
 
 export function reviewPackage(
-  step: string, read: GitRead, record: RecordFields, handback: RecordFields, report: unknown, green: GreenEvidence | undefined,
+  step: string, read: GitRead, record: RecordFields, handback: RecordFields, report: string, green: GreenEvidence | undefined,
 ): { package: ReviewPackage } | { missing: string } {
   if (step.includes(RETAINED)) {
     const missing = ["bugRef", "base", "test", "digest", "command", "failure"].find((field) => !present(record[field]));
@@ -477,7 +477,7 @@ export function reviewPackage(
     if (missing !== undefined) return { missing: `incomplete patch for ${missing}` };
   }
   const red = step.includes(RED_SOURCE) ? { command: record.command, failure: record.failure } : { command: handback.command, failure: handback.red };
-  return { package: { report: report as string, base, head, test, digest: record.digest ?? handback.digest, committed, red, green: green.output, note, diff } };
+  return { package: { report, base, head, test, digest: record.digest ?? handback.digest, committed, red, green: green.output, note, diff } };
 }
 
 /** A host fixture owns the exclusion, tracks every report boundary, and can expire it. */
