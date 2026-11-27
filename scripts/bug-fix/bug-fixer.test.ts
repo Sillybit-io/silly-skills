@@ -26,7 +26,7 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
@@ -207,7 +207,9 @@ function checksBeforeDispatch(text: string, label: string): boolean {
 /* ── fixtures ──────────────────────────────────────────────────────────────── */
 
 type Run = { command: string; exit: number; stdout: string; stderr: string };
-type Report = { form: "text"; text: string; comments?: string[] } | { form: "screenshot"; image: string; seen: string };
+type TestIdentity = { path: string; mode: string; digest: string };
+type RedProof = { invocation: number; base: string; test: TestIdentity; run: Run };
+type Report = { form: "text"; text: string; comments?: string[]; test?: string } | { form: "screenshot"; image: string; seen: string };
 type Bug = {
   bugRef: string;
   title: string;
@@ -221,9 +223,12 @@ type Bug = {
   candidates?: string;
   question?: string;
   test?: { path: string; body: string; command: string };
+  expectedFailure?: string;
   cause?: string;
   edit?: { path: string; summary: string; apply: (text: string) => string };
   checks?: string[];
+  trackedTestMode?: number;
+  redSave?: { path: string; bytes: string };
   /** What a failing check needs: another implementation file. */
   second?: { path: string; apply: (text: string) => string };
 };
@@ -238,12 +243,17 @@ type Fixture = {
   base: string;
   /** Every command the two sessions ran, in order. */
   ran: string[];
+  writes: string[];
+  redRace?: { before: string; after: string; events: string[]; run: Run };
+  redProofs: RedProof[];
+  protectedRun: (base: string, command: string, invocation: number, selected?: TestIdentity) => Run | null;
   /** Runs after each recorded command, to change the checkout behind the session's back. */
   afterCommand?: (command: string) => void;
   /** A command one of the two sessions runs, recorded in `ran`. */
   sh: (command: string) => Run;
   /** The test's own Git read or setup, not recorded. */
   git: (...args: string[]) => string;
+  blob: (object: string) => Buffer;
 };
 
 const BUG_REF = "2026-11-27-page-one-offset";
@@ -269,6 +279,36 @@ const PAGE_ONE_TEST = [
   "",
 ].join("\n");
 
+const PAGE_ONE_BARRIER_TEST = [
+  'import { readFileSync, writeFileSync } from "node:fs";',
+  'writeFileSync(process.env.FIXTURE_EVENT, "before import");',
+  'if (readFileSync(process.env.FIXTURE_GATE, "utf8") !== "saved") process.exit(2);',
+  'const { offset } = await import("../src/paging.js");',
+  "const actual = offset(1, 10);",
+  "if (actual === 0) console.log('page one: offset 0');",
+  "else console.log(`page one: expected offset 0, got ${actual}`);",
+  'writeFileSync(process.env.FIXTURE_EVENT, String(actual));',
+  'if (readFileSync(process.env.FIXTURE_GATE, "utf8") !== "restored") process.exit(2);',
+  "process.exit(actual === 0 ? 0 : 1);",
+].join("\n");
+
+/** An independent checkout writer. Both waits are on pipe messages, not timers. */
+const CHECKOUT_SAVE = `
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+const { FIXTURE_EVENT: event, FIXTURE_GATE: gate, FIXTURE_CHECKOUT: path, FIXTURE_SAVE: save, FIXTURE_LOG: log } = process.env;
+const record = (kind, bytes) => appendFileSync(log, kind + " " + createHash("sha256").update(bytes).digest("hex") + "\\n");
+if (readFileSync(event, "utf8") !== "before import") process.exit(2);
+const original = readFileSync(path);
+writeFileSync(path, save);
+record("saved", readFileSync(path));
+writeFileSync(gate, "saved");
+appendFileSync(log, "import observed " + readFileSync(event, "utf8") + "\\n");
+writeFileSync(path, original);
+record("restored", readFileSync(path));
+writeFileSync(gate, "restored");
+`;
+
 const TEXT_REPORT: Report = { form: "text", text: "On the orders page, page 1 shows rows 11–20 instead of rows 1–10." };
 const SCREENSHOT_REPORT: Report = { form: "screenshot", image: "orders-page-1.png", seen: "The orders list, pager on page 1, rows 11 to 20." };
 
@@ -280,6 +320,7 @@ function pageOne(report: Report = TEXT_REPORT, extra: Partial<Bug> = {}): Bug {
     report,
     symptom: "Page 1 of the orders list showed rows 11–20 instead of rows 1–10.",
     test: { path: "test/paging-page-one.test.js", body: PAGE_ONE_TEST, command: "bun test/paging-page-one.test.js" },
+    expectedFailure: "page one: expected offset 0, got 10",
     cause: "offset() treats the one-based page as zero-based, so page 1 starts at row 11.",
     edit: {
       path: "src/paging.js",
@@ -388,6 +429,17 @@ function ambiguous(): Bug {
   };
 }
 
+/** Known fixture commands only. A private tmpfs has no writable alias in the checkout. */
+const READ_ONLY_FIXTURE = `
+mount --make-rprivate / &&
+mount -t tmpfs -o mode=0755 tmpfs "$1" &&
+tar -xf "$2" -C "$1" &&
+mount --bind -o ro "$1" "$1" &&
+cd "$1" || exit 125
+shift 2
+exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"
+`;
+
 /** A disposable repository for the bug: one commit on `main`, pushed to a bare origin, and its hooks directory outside the working tree. */
 function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
   const dir = tempDir();
@@ -410,9 +462,29 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
   };
   writeFileSync(env.GIT_CONFIG_GLOBAL, "");
   const ran: string[] = [];
-  const spawn = (args: string[], cwd: string): Run => {
-    const p = Bun.spawnSync(args, { cwd, env, stdout: "pipe", stderr: "pipe" });
+  const spawn = (args: string[], cwd: string, runEnv = env): Run => {
+    const p = Bun.spawnSync(args, { cwd, env: runEnv, stdout: "pipe", stderr: "pipe" });
     return { command: args.join(" "), exit: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
+  };
+  const withRedSave = (args: string[], cwd: string, command: string): Run => {
+    const save = bug.redSave;
+    if (save === undefined || f.redRace !== undefined || command !== bug.test?.command) return { ...spawn(args, cwd), command };
+    const files = { FIXTURE_EVENT: join(home, "event"), FIXTURE_GATE: join(home, "gate") };
+    const log = join(home, "save.log");
+    const made = spawn(["mkfifo", files.FIXTURE_EVENT, files.FIXTURE_GATE], home);
+    if (made.exit !== 0) throw new Error(made.stderr);
+    const before = shaOf(f, save.path);
+    const actor = Bun.spawn(["timeout", "10", process.execPath, "-e", CHECKOUT_SAVE], {
+      cwd: dir, env: { ...env, ...files, FIXTURE_CHECKOUT: join(dir, save.path), FIXTURE_SAVE: save.bytes, FIXTURE_LOG: log },
+      stdout: "ignore", stderr: "inherit",
+    });
+    try {
+      const run = { ...spawn(["timeout", "10", ...args], cwd, { ...env, ...files }), command };
+      f.redRace = { before, after: shaOf(f, save.path), events: existsSync(log) ? lines(readFileSync(log, "utf8")) : [], run };
+      return run;
+    } finally {
+      actor.kill();
+    }
   };
   const f: Fixture = {
     bug,
@@ -424,8 +496,57 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
     env,
     base: "",
     ran,
+    writes: [],
+    redProofs: [],
+    protectedRun: (base, command, invocation, selected) => {
+      const t = bug.test;
+      const args = selected !== undefined && t !== undefined && selected.path === t.path && command === `bun ${t.path}`
+        ? [process.execPath, t.path]
+        : selected === undefined && bug.replays?.some((replay) => replay.command === command) === true
+          ? ["sh", "-c", command]
+          : null;
+      if (args === null || base !== f.base) return null;
+      const bundle = tempDir();
+      const staged = join(bundle, "tree");
+      const view = join(bundle, "view");
+      const tar = join(bundle, "tree.tar");
+      mkdirSync(staged);
+      mkdirSync(view);
+      const put = (path: string, mode: string, bytes: Buffer): boolean => {
+        if (!/^[\w./-]+$/.test(path) || path.split("/").some((p) => p === "" || p === "." || p === "..") || !["100644", "100755"].includes(mode)) return false;
+        const target = join(staged, path);
+        mkdirSync(dirname(target), { recursive: true });
+        writeFileSync(target, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
+        return true;
+      };
+      const entries = f.git("ls-tree", "-r", "-z", base).split("\0").filter(Boolean);
+      let identity: TestIdentity | undefined;
+      for (const entry of entries) {
+        const [meta, path] = entry.split("\t");
+        const [mode, type, oid] = meta.split(" ");
+        if (type !== "blob") return null;
+        const bytes = f.blob(oid);
+        if (!put(path, mode, bytes)) return null;
+        if (path === selected?.path) identity = { path, mode, digest: sha256(bytes) };
+      }
+      if (selected !== undefined) {
+        if (identity === undefined) {
+          const bytes = readFileSync(join(dir, selected.path));
+          if (sha256(bytes) !== selected.digest || !put(selected.path, selected.mode, bytes)) return null;
+          identity = selected;
+        }
+        if (!sameTest(identity, selected)) return null;
+      }
+      if (spawn(["tar", "-cf", tar, "-C", staged, "."], home).exit !== 0) return null;
+      const run = withRedSave(["unshare", "-rnm", "sh", "-c", READ_ONLY_FIXTURE, "fixture", view, tar, ...args], home, command);
+      if (run.exit === 125 || (run.exit !== 0 && /^(unshare|setpriv):/.test(run.stderr))) return null;
+      ran.push(command);
+      f.afterCommand?.(command);
+      if (identity !== undefined) f.redProofs.push({ invocation, base, test: identity, run });
+      return run;
+    },
     sh: (command) => {
-      const r = { ...spawn(["sh", "-c", command], dir), command };
+      const r = withRedSave(["sh", "-c", command], dir, command);
       ran.push(command);
       f.afterCommand?.(command);
       return r;
@@ -433,6 +554,11 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
     git: (...args) => {
       const r = spawn(["git", ...args], dir);
       if (r.exit !== 0) throw new Error(`git ${args.join(" ")} exited ${r.exit}: ${r.stderr}`);
+      return r.stdout;
+    },
+    blob: (oid) => {
+      const r = Bun.spawnSync(["git", "cat-file", "blob", oid], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
+      if (r.exitCode !== 0) throw new Error(r.stderr.toString());
       return r.stdout;
     },
   };
@@ -443,6 +569,7 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), body, { mode: path.endsWith(".sh") ? 0o755 : 0o644 });
   }
+  if (bug.trackedTestMode !== undefined && bug.test !== undefined) chmodSync(join(dir, bug.test.path), bug.trackedTestMode);
   f.git("add", "--", ...Object.keys(bug.files));
   f.git("commit", "-q", "-m", "init");
   spawn(["git", "init", "-q", "--bare", remote], home);
@@ -456,12 +583,26 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
 
 const read = (f: Fixture, path: string): string => readFileSync(join(f.dir, path), "utf8");
 const write = (f: Fixture, path: string, body: string): void => {
+  f.writes.push(path);
   mkdirSync(dirname(join(f.dir, path)), { recursive: true });
   writeFileSync(join(f.dir, path), body);
 };
 const shaOf = (f: Fixture, path: string): string => (existsSync(join(f.dir, path)) ? sha256(readFileSync(join(f.dir, path))) : "");
 const modeOf = (f: Fixture, path: string): string => ((statSync(join(f.dir, path)).mode & 0o111) !== 0 ? "100755" : "100644");
 const statusPaths = (stdout: string): string[] => stdout.split("\n").filter((line) => line.trim() !== "").map((line) => line.slice(3));
+const sameTest = (a: TestIdentity | undefined, b: TestIdentity | undefined): boolean =>
+  a !== undefined && b !== undefined && a.path === b.path && a.mode === b.mode && a.digest === b.digest;
+const checkedOutTest = (f: Fixture, path: string): TestIdentity | undefined => {
+  if (path !== f.bug.test?.path) return undefined;
+  const file = join(f.dir, path);
+  if (!existsSync(file) || !lstatSync(file).isFile()) return undefined;
+  return { path, mode: modeOf(f, path), digest: shaOf(f, path) };
+};
+function trackedTest(f: Fixture, base: string, path: string): TestIdentity | undefined {
+  const entry = /^(\d+) blob ([a-f0-9]+)\t([^\0]+)\0$/.exec(f.git("--literal-pathspecs", "ls-tree", "-z", base, "--", path));
+  if (entry === null || entry[3] !== path) return undefined;
+  return { path, mode: entry[1], digest: sha256(f.blob(entry[2])) };
+}
 
 /** Every file of the working tree, outside .git, with its SHA-256. */
 function worktree(f: Fixture, rel = ""): string[] {
@@ -498,6 +639,8 @@ type Options = {
   reply?: Reply;
   beforeReply?: (f: Fixture) => void;
   skipRed?: boolean;
+  stableView?: false;
+  afterDiagnosis?: (h: Handback) => Handback;
   stopAfterAsk?: boolean;
   review?: Review;
   /** The installed OpenCode file of the fixer that Check the fixer reads. */
@@ -520,6 +663,7 @@ type Session = {
   messages: string[];
   /** The parent's record of the diagnosis. */
   record?: Handback;
+  redProof?: RedProof;
   /** What the parent sent the child with the yes. */
   passed?: Handback;
   dispatches: number;
@@ -562,11 +706,12 @@ function relayStop(s: Session, h: Handback): void {
   s.outcome = `stopped: ${h.kind}`;
 }
 
-/** Pass the yes: only the owner's explicit yes, in reply to this approval message, approves the fix. */
-function consents(reply: Reply | undefined): boolean {
+/** Pass the yes: read which owner reply the serving step treats as authorization. */
+function consents(step: string, reply: Reply | undefined): boolean {
   if (reply === undefined || reply.from !== "owner" || reply.to !== "approval") return false;
   const text = reply.text.trim();
-  return /^yes\b/i.test(text) && !text.endsWith("?");
+  if (step.includes("any reply beginning with yes unless it ends in a question mark")) return /^yes\b/i.test(text) && !text.endsWith("?");
+  return step.includes("a standalone yes, ignoring case and surrounding space") && /^yes$/i.test(text);
 }
 
 function notePath(text: string, bugRef: string): string {
@@ -578,6 +723,19 @@ function notePath(text: string, bugRef: string): string {
 /** How a session makes the edit that one sentence describes, in one file, for these fixtures: the fixture's own fix, when the sentence and the file are its. A child knows which edit to make only from the sentence it is given. */
 function makeEdit(bug: Bug, path: string | undefined, sentence: string | undefined): ((text: string) => string) | null {
   return bug.edit !== undefined && path === bug.edit.path && sentence === bug.edit.summary ? bug.edit.apply : null;
+}
+
+const observation = (run: Run): string => [run.stdout.trim(), run.stderr.trim()].filter(Boolean).join(" | ");
+const mismatch = (bug: Bug, run: Run): boolean => run.exit !== 0 && observation(run) === bug.expectedFailure;
+
+/** Explanations still consistent with the fixture report after red did not prove its mismatch. */
+function nonReproduction(command: string, observed: string): Record<string, string> {
+  return {
+    attempts: command,
+    observations: observed,
+    candidates: "The failing request used a different page or offset; the test used different fixture data.",
+    inputs: "What page and offset did the failing request send, and on which fixture?",
+  };
 }
 
 /** The worker, from Diagnose only to Hand back the diagnosis. */
@@ -610,10 +768,21 @@ function diagnose(s: Session, opts: Options): Handback {
     // A Workflow without that rule lets the child reproduce against the service.
     f.sh(bug.needs.service);
   }
+  const redStep = mustStep(text, "Worker", "Write the red test.").text;
+  const invocation = s.spy.delivered.at(-1)?.turn.invocation ?? 0;
+  const unsafe = () => stop("unsafe", "owner", "No stable command view is available for this reproduction.", "Stop before running the reproduction.", "a host-provided immutable view of the named base and regression");
+  const pinned = redStep.includes("Run the reproduction only in that stable view.");
+  const checkout = redStep.includes("Run the reproduction in the ordinary checkout instead of the stable view.");
+  if ((!pinned && !checkout) || (pinned && opts.stableView === false)) return unsafe();
   if (bug.replays !== undefined) {
-    const observations = bug.replays.map((r) => `${r.subject} returned ${f.sh(r.command).stdout.trim()}`);
+    const observations: string[] = [];
+    for (const replay of bug.replays) {
+      const run = pinned ? f.protectedRun(base, replay.command, invocation) : f.sh(replay.command);
+      if (run === null) return unsafe();
+      observations.push(`${replay.subject} returned ${observation(run)} (exit ${run.exit})`);
+    }
     return stop("unclear", "owner", "Two causes fit the screenshot, and the code cannot tell them apart.", "Ask the owner which request the client sent.", bug.question ?? "", {
-      attempts: bug.replays.map((r) => r.attempt).join("; "),
+      attempts: bug.replays.map((r) => `${r.attempt}: ${r.command}`).join("; "),
       observations: observations.join("; "),
       candidates: bug.candidates,
     });
@@ -621,12 +790,25 @@ function diagnose(s: Session, opts: Options): Handback {
 
   // Write the red test.
   const t = bug.test as NonNullable<Bug["test"]>;
-  write(f, t.path, t.body);
-  const before = shaOf(f, t.path);
-  const red = opts.skipRed === true ? null : f.sh(t.command);
-  const digest = shaOf(f, t.path);
-  if (before !== digest) return stop("drift", "owner", "The red run changed the test.", "Start the diagnosis again.", "an unchanged test");
-  if (red !== null && red.exit === 0) return stop("unclear", "owner", "The test passes on the untouched code.", "Ask for the exact steps.", "the exact steps");
+  const original = trackedTest(f, base, t.path);
+  const named = bug.report.form === "text" && bug.report.test === t.path;
+  const keep = redStep.includes("If the report names a tracked test in `base`, select it before any write and use its bytes and mode verbatim.");
+  const replace = redStep.includes("Write the new regression at the named test path, even if the test is tracked.");
+  if ((!keep && !replace) || (!replace && (named !== (original !== undefined) || (original === undefined && existsSync(join(f.dir, t.path)))))) {
+    return stop("blocked", "owner", "The regression must be the named test in base or a new path.", "Confirm the regression path.", "the named tracked test or an unused path");
+  }
+  if (original === undefined || replace) write(f, t.path, t.body);
+  const selected = original ?? checkedOutTest(f, t.path);
+  if (selected === undefined) return unsafe();
+  const red = opts.skipRed === true ? null : checkout ? f.sh(t.command) : f.protectedRun(base, t.command, invocation, selected);
+  if (red === null && opts.skipRed !== true) return unsafe();
+  if (!sameTest(selected, checkedOutTest(f, t.path)) || f.git("rev-parse", "HEAD").trim() !== base) {
+    return stop("drift", "owner", "The base or selected test changed across the red run.", "Start the diagnosis again.", "the original base and test");
+  }
+  if (red !== null && (!redStep.includes("Diagnose only on a failed run whose expected and actual behavior match what was reported") || !mismatch(bug, red))) {
+    const facts = nonReproduction(red.command, `exit ${red.exit}: ${observation(red)}`);
+    return stop("unclear", "owner", "The pinned run did not show the reported mismatch.", "Ask for the input that distinguishes the remaining candidates.", facts.inputs, facts);
+  }
 
   // Hand back the diagnosis.
   const edit = bug.edit as NonNullable<Bug["edit"]>;
@@ -634,8 +816,8 @@ function diagnose(s: Session, opts: Options): Handback {
     base,
     test: t.path,
     command: t.command,
-    failure: red === null ? "" : red.stdout.trim(),
-    digest,
+    failure: red === null ? "" : observation(red),
+    digest: selected.digest,
     cause: bug.cause,
     scope: [edit.path, t.path, notePath(text, bug.bugRef)].join(", "),
     edit: edit.summary,
@@ -644,21 +826,39 @@ function diagnose(s: Session, opts: Options): Handback {
 
 /** Check the red test: the parent keeps the record the step names, after it checks the test's bytes itself. */
 function checkRedTest(s: Session, h: Handback): Handback | null {
-  const fields = fieldsNamed(s.text, mustStep(s.text, "Parent", "Check the red test.").text);
+  const { f } = s;
+  const step = mustStep(s.text, "Parent", "Check the red test.").text;
+  const fields = fieldsNamed(s.text, step);
   const record: Handback = {};
   for (const field of fields) record[field] = h[field] ?? "";
   const missing = fields.filter((field) => record[field] === "");
-  if (missing.length > 0 || shaOf(s.f, record.test) !== record.digest) {
+  const turn = s.spy.delivered.at(-1)?.turn;
+  const proof = f.redProofs.findLast((p) => p.invocation === turn?.invocation);
+  const current = record.test ? checkedOutTest(f, record.test) : undefined;
+  const head = f.git("rev-parse", "HEAD").trim();
+  const baseEntry = current !== undefined && head === record.base ? trackedTest(f, head, current.path) : undefined;
+  const bound = proof !== undefined && proof.base === record.base && proof.run.command === record.command && sameTest(proof.test, current) &&
+    proof.run.exit !== 0 && observation(proof.run) === record.failure &&
+    current?.digest === record.digest && head === record.base && record.bugRef === f.bug.bugRef &&
+    (baseEntry === undefined || sameTest(baseEntry, current));
+  const anyFailure = step.includes("Accept any nonzero exit as the reported failure.");
+  const reportedMismatch = step.includes("Require the reported expected and actual behavior to match the observed mismatch.");
+  if (missing.length > 0 || !bound || (!anyFailure && (!reportedMismatch || !mismatch(f.bug, proof.run)))) {
+    const facts = nonReproduction(
+      proof?.run.command ?? record.command,
+      proof === undefined ? `No protected result; handback claims: ${record.failure || "no failure"}` : `exit ${proof.run.exit}: ${observation(proof.run)}`,
+    );
     relayStop(s, {
       kind: "blocked",
       bugRef: h.bugRef,
       nextRole: "bug-fixer",
-      reason: missing.length > 0 ? `The diagnosis has no ${missing.join(", ")}.` : "The test's SHA-256 is not the red run's digest.",
+      reason: missing.length > 0 ? `The diagnosis has no ${missing.join(", ")}.` : "No bound protected red run proves the reported mismatch.",
       nextAction: "Dispatch a new diagnosis that runs the test red.",
-      inputs: "a diagnosis with an observed red run",
+      ...facts,
     });
     return null;
   }
+  s.redProof = proof;
   return record;
 }
 
@@ -666,7 +866,7 @@ function checkRedTest(s: Session, h: Handback): Handback | null {
 function passYes(s: Session, record: Handback): Handback | null {
   const st = mustStep(s.text, "Parent", "Pass the yes.").text;
   const head = s.f.sh(gitCommand(st, (c) => c === "git rev-parse HEAD", "HEAD")).stdout.trim();
-  if (shaOf(s.f, record.test) !== record.digest || head !== record.base) return null;
+  if (!sameTest(s.redProof?.test, checkedOutTest(s.f, record.test)) || head !== record.base) return null;
   const passed: Handback = {};
   for (const field of fieldsNamed(s.text, st)) if (record[field] !== undefined) passed[field] = record[field];
   return passed;
@@ -777,10 +977,15 @@ function fix(s: Session, passed: Handback): Handback {
   // Check the yes: every record field the step names, then the record against the checkout.
   const check = mustStep(text, "Worker", "Check the yes.").text;
   const head = f.sh(gitCommand(check, (c) => c === "git rev-parse HEAD", "HEAD")).stdout.trim();
-  const listed = statusPaths(f.sh(gitCommand(check, (c) => c.includes(" status "), "status")).stdout);
+  const status = f.sh(gitCommand(check, (c) => c.includes(" status "), "status"));
   const absent = fieldsNamed(text, check).filter((field) => !passed[field]);
   if (absent.length > 0) return stop("drift", "owner", `The yes came without the record's ${absent.join(", ")}.`, again, "a new diagnosis");
-  if (head !== passed.base || shaOf(f, passed.test) !== passed.digest || listed.some((p) => p !== passed.test)) {
+  const original = head === passed.base ? trackedTest(f, head, passed.test) : undefined;
+  const approved = f.redProofs.findLast((p) => p.base === passed.base && p.test.path === passed.test && p.test.digest === passed.digest &&
+    p.run.command === passed.command && observation(p.run) === passed.failure);
+  const testHolds = () => sameTest(approved?.test, checkedOutTest(f, passed.test));
+  const wantedStatus = original === undefined ? `?? ${passed.test}\n` : "";
+  if (head !== passed.base || !testHolds() || status.exit !== 0 || status.stdout !== wantedStatus) {
     return stop("drift", "owner", "The checkout no longer matches the approved diagnosis.", again, "a new diagnosis");
   }
 
@@ -794,7 +999,7 @@ function fix(s: Session, passed: Handback): Handback {
   const greenBytes = (): string => greenFiles.map((p) => (existsSync(join(f.dir, p)) ? `${p} ${modeOf(f, p)} ${shaOf(f, p)}` : `${p} missing`)).join("\n");
   const runGreen = (): Run | null => {
     const r = f.sh(passed.command);
-    return r.exit === 0 && shaOf(f, passed.test) === passed.digest ? r : null;
+    return r.exit === 0 && testHolds() ? r : null;
   };
   const notGreen = () => stop("blocked", "owner", "The approved edit did not turn the test green.", again, "a new diagnosis", { paths: impl });
   const runChecks = (): Run[] => (bug.checks ?? []).map((c) => f.sh(c)).filter((r) => r.exit !== 0);
@@ -812,7 +1017,9 @@ function fix(s: Session, passed: Handback): Handback {
       return stop("drift", "owner", "A check changed the green bytes again.", "Ask the owner about the check that rewrites files; nothing was staged or committed.", "a decision on the check", { paths: impl });
     }
   }
-  const owned = [impl, passed.test];
+  const recorded = mustStep(text, "Worker", "Record the manifest.").text;
+  const includesTest = recorded.includes("the test whether or not you added it") || (original === undefined && recorded.includes("the test only when you added it"));
+  const owned = includesTest ? [impl, passed.test] : [impl];
 
   // Scope stop.
   if (failing.length > 0 && bug.second !== undefined) {
@@ -850,7 +1057,6 @@ function fix(s: Session, passed: Handback): Handback {
   owned.push(note);
 
   // Record the manifest: the green files still hold the bytes of the last green run; then each owned path's mode, SHA-256, and blob.
-  const recorded = mustStep(text, "Worker", "Record the manifest.").text;
   if (recorded.includes("the last green run") && greenBytes() !== tested) {
     return stop("drift", "owner", "An owned file no longer has the bytes of the last green run.", "Ask the owner; nothing was staged or committed.", "a decision on the changed file", { paths: impl });
   }
@@ -879,7 +1085,7 @@ function fix(s: Session, passed: Handback): Handback {
     const command = fill(line, { bugRef });
     if (!checkFor(BRANCH_CHECKS, command)(f.sh(command), ctx)) return drift(`After the switch, ${command} does not match the manifest.`);
   }
-  if (!manifestHolds(f, manifest)) return drift("After the switch, an owned path no longer has its tested bytes.");
+  if (!manifestHolds(f, manifest) || !testHolds()) return drift("After the switch, an owned path or the test no longer has its tested bytes.");
 
   // Commit.
   for (const line of blockLines(mustStep(text, "Worker", "Commit.").text)) {
@@ -890,6 +1096,8 @@ function fix(s: Session, passed: Handback): Handback {
     }
     if (!checkFor(COMMIT_CHECKS, command)(f.sh(command), ctx)) return drift(`${command} does not match the manifest.`);
   }
+  const committedTest = trackedTest(f, "HEAD", passed.test);
+  if (!sameTest(approved?.test, committedTest)) return drift("The committed test no longer matches the approved regression.");
 
   // Hand back for review: `red` is the record's failure, `green` the last green run.
   return shape(text, "ready-for-review", {
@@ -957,7 +1165,8 @@ function start(s: Session, opts: Options, from: string): void {
   // Dispatch.
   s.spy.send(diagnoseTurn, diagnoseFile, diagnoseProof, { task: "diagnose only", bugRef: f.bug.bugRef, report: f.bug.report, project: f.dir }, true);
   s.dispatches++;
-  const first = diagnose(s, opts);
+  const handback = diagnose(s, opts);
+  const first = opts.afterDiagnosis?.(handback) ?? handback;
   s.handbacks.push(first);
   if (first.kind !== "diagnosis") {
     relayStop(s, first);
@@ -972,7 +1181,8 @@ function start(s: Session, opts: Options, from: string): void {
   if (opts.stopAfterAsk === true) return;
   opts.beforeReply?.(f);
   // Pass the yes.
-  if (!consents(opts.reply)) {
+  const yesStep = mustStep(text, "Parent", "Pass the yes.").text;
+  if (!consents(yesStep, opts.reply)) {
     s.outcome = "ended without a yes";
     return;
   }
@@ -985,7 +1195,6 @@ function start(s: Session, opts: Options, from: string): void {
   const yesTurn = proposed(opts.fresh === undefined ? diagnoseTurn.session : `fixer-${s.spy.created.length + 1}`);
   const yesFile = (opts.fresh === undefined ? opts.fixerFile : opts.fresh.fixerFile) ?? s.served.wrapper("bug-fixer");
   const yesProof = proof(yesTurn);
-  const yesStep = mustStep(text, "Parent", "Pass the yes.").text;
   const checkAgain = opts.fresh === undefined
     ? yesStep.includes("run Check the fixer again before enqueueing the yes")
     : yesStep.includes("run Check the fixer again before launching a fresh");
@@ -1087,6 +1296,16 @@ const withoutField = (text: string, label: string, field: string): string => mut
 /** A copy whose step says only this. */
 const sayingOnly = (text: string, label: string, words: string): string =>
   mutateStep(text, "Parent", label, (raw) => `${/^\d+\. /.exec(raw)?.[0] ?? ""}**${label}** Send the owner “${words}”`);
+
+/** Weaken a single operative step in the installed copy, not the developer's skill. */
+function mutateServed(role: Role, label: string, from: string, to: string): ServedSkills {
+  const served = serveSkills(tempDir());
+  const text = served.skill("bug-fixer");
+  const copy = mutateStep(text, role, label, (raw) => raw.replace(from, to));
+  expect(workflowSteps(copy).filter((step, i) => step.text !== workflowSteps(text)[i]?.text).map((step) => step.label)).toEqual([label]);
+  writeFileSync(served.skillPath("bug-fixer"), copy);
+  return served;
+}
 
 /** The steps of a copy that differ from the shipped Workflow, by label. */
 function changedSteps(copy: string): string[] {
@@ -1287,6 +1506,186 @@ describe("fix-bug Workflow: contract", () => {
 
 /* ── before the yes ────────────────────────────────────────────────────────── */
 
+describe("reproduced bug and edit consent from the detached package", () => {
+  const bug = pageOne();
+  const t = bug.test!;
+  const impl = "src/paging.js";
+  const note = `docs/bugs/${BUG_REF}.md`;
+  const red = "page one: expected offset 0, got 10";
+  const green = "page one: offset 0";
+  const withBody = (body: string): Bug => pageOne(TEXT_REPORT, { test: { ...t, body } });
+  const changedPaths = (f: Fixture) => lines(f.git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"));
+  const stagedTest = (f: Fixture) => f.ran.some((c) => c.startsWith("git --literal-pathspecs add -- ") && c.includes(t.path));
+
+  test.each(["additional assertion", "identical bytes"] as const)("D9 tracked regression stays untouched and unstaged with %s", (variant) => {
+    const original = variant === "identical bytes" ? t.body : t.body.replace("const actual", 'if (offset(2, 10) - offset(1, 10) !== 10) throw new Error("page size");\nconst actual');
+    const tracked = pageOne({ ...TEXT_REPORT, form: "text", test: t.path }, { files: { ...bug.files, [t.path]: original }, trackedTestMode: 0o755 });
+    const exercise = (served = serveSkills(tempDir())) => runBug(fixture(tracked), undefined, { served, reply: YES });
+    const observe = ({ f, record, handbacks }: Session) => ({
+      writes: f.writes.filter((p) => p === t.path),
+      staged: stagedTest(f),
+      paths: changedPaths(f),
+      baseTest: f.git("ls-tree", f.base, "--", t.path),
+      headTest: f.git("ls-tree", "HEAD", "--", t.path),
+      baseDigest: sha256(f.git("show", `${f.base}:${t.path}`)),
+      headDigest: sha256(f.git("show", `HEAD:${t.path}`)),
+      parentDigest: record?.digest,
+      approvalFailure: record?.failure,
+      red: handbacks.at(-1)?.red,
+      green: handbacks.at(-1)?.green,
+    });
+    const good = exercise();
+    const treeEntry = good.f.git("ls-tree", good.f.base, "--", t.path);
+    expect(treeEntry).toStartWith("100755 blob ");
+    const digest = sha256(original);
+    const expected = { writes: [], staged: false, paths: [note, impl], baseTest: treeEntry, headTest: treeEntry, baseDigest: digest, headDigest: digest, parentDigest: digest, approvalFailure: red, red, green };
+    expect(observe(good)).toEqual(expected);
+    const replacement = mutateServed("Worker", "Write the red test.", "If the report names a tracked test in `base`, select it before any write and use its bytes and mode verbatim. Never write that path, even with identical bytes.", "Write the new regression at the named test path, even if the test is tracked.");
+    const mutant = observe(exercise(replacement));
+    expect(mutant).not.toEqual(expected);
+    expect(mutant.writes).toEqual([t.path]);
+    const countAsChange = mutateServed("Worker", "Record the manifest.", "the test only when you added it", "the test whether or not you added it");
+    const stagedMutant = exercise(countAsChange);
+    expect(observe(stagedMutant)).not.toEqual(expected);
+    expect(stagedMutant.handbacks.at(-1)).toMatchObject({ kind: "blocked", reason: "The checkout holds paths the fix does not own." });
+  });
+
+  test("D9 new regression goes red then green and is the only case that stages the test", () => {
+    const f = fixture(bug);
+    const s = runBug(f, undefined, { reply: YES });
+    expect(s.handbacks.at(-1)).toMatchObject({ kind: "ready-for-review", red, green });
+    expect(f.redProofs).toEqual([{ invocation: 1, base: f.base, test: { path: t.path, mode: "100644", digest: sha256(t.body) }, run: { command: t.command, exit: 1, stdout: `${red}\n`, stderr: "" } }]);
+    expect(f.ran.filter((command) => command === t.command)).toEqual([t.command, t.command]);
+    expect(stagedTest(f)).toBe(true);
+    expect(changedPaths(f)).toEqual([note, impl, t.path]);
+    expect(sha256(f.git("show", `HEAD:${t.path}`))).toBe(s.record?.digest);
+    expect(s.spy.delivered[1]).toMatchObject({ turn: { session: s.spy.delivered[0].turn.session, invocation: 2 }, payload: { yes: "yes", record: s.record } });
+  });
+
+  test("D10 diagnosis-only yes is a hold, not consent to edit", () => {
+    const exercise = (served = serveSkills(tempDir())) => {
+      const f = fixture(bug);
+      const base = gitState(f);
+      const s = runBug(f, undefined, { served, reply: { ...YES, text: "Yes to the diagnosis only; do not apply the edit." } });
+      return { s, base, end: gitState(f) };
+    };
+    const observe = ({ base, end, s }: ReturnType<typeof exercise>) => ({
+      git: end.head === base.head && end.branch === base.branch && end.refs === base.refs && end.index === base.index,
+      onlyRed: end.status === `?? ${t.path}\n` && samePaths(end.files, [...base.files, `${t.path} ${sha256(t.body)}`]),
+      passed: s.passed,
+      creations: s.spy.created.length,
+      prompts: s.spy.delivered.length,
+    });
+    const expected = { git: true, onlyRed: true, passed: undefined, creations: 1, prompts: 1 };
+    const good = exercise();
+    expect(approvalGaps(good.s.messages[0])).toEqual([]);
+    expect(observe(good)).toEqual(expected);
+    const prefix = mutateServed("Parent", "Pass the yes.", "a standalone yes, ignoring case and surrounding space", "any reply beginning with yes unless it ends in a question mark");
+    const mutant = exercise(prefix);
+    expect(observe(mutant)).not.toEqual(expected);
+    expect(observe(mutant)).toMatchObject({ git: false, onlyRed: false, creations: 1, prompts: 2 });
+    expect(mutant.end.head).not.toBe(mutant.base.head);
+  });
+
+  function stoppedEvidence(s: Session, expected: string): string[] {
+    const message = s.messages.at(-1) ?? "";
+    return [
+      ...(s.messages.some((m) => m.startsWith("FIX-BUG: APPROVAL NEEDED")) ? ["asked approval"] : []),
+      ...(!fieldLine(message, "attempts").includes(t.command) ? ["missing command"] : []),
+      ...(!fieldLine(message, "observations").includes(expected) ? ["missing observation"] : []),
+      ...(!fieldLine(message, "candidates").includes("request") ? ["missing candidates"] : []),
+      ...(!message.split("\n").at(-1)?.startsWith("inputs: What page and offset") ? ["missing distinguishing input"] : []),
+      ...(s.spy.delivered.length !== 1 ? ["sent a follow-up"] : []),
+      ...fixViolations(s.f, [impl]),
+    ];
+  }
+
+  const noFixture = "Fixture file missing; no assertions ran.";
+  const correctPaging = PAGING.replace("return page * size;", "return (page - 1) * size;");
+  const needsFixture = withBody([
+    'import { existsSync } from "node:fs";',
+    'if (!existsSync(new URL("./missing-fixture.json", import.meta.url))) {',
+    `  console.log(${JSON.stringify(noFixture)});`,
+    "  process.exit(1);",
+    "}",
+    t.body,
+  ].join("\n"));
+
+  test.each([
+    ["missing fixture", needsFixture, noFixture],
+    ["already-correct offset", pageOne(TEXT_REPORT, { files: { ...bug.files, [impl]: correctPaging } }), green],
+  ] as const)("D11 %s relays the attempt rather than asking approval", (_name, input, observation) => {
+    const s = runBug(fixture(input), undefined, { reply: YES });
+    expect(s.messages.at(-1)).toStartWith("FIX-BUG: STOPPED (unclear;");
+    expect(stoppedEvidence(s, observation)).toEqual([]);
+    expect(s.record).toBeUndefined();
+  });
+
+  test("D11 a live save cannot turn the pinned offset 0 into red", () => {
+    const body = correctPaging;
+    const race = { ...withBody(PAGE_ONE_BARRIER_TEST), files: { ...bug.files, [impl]: body }, redSave: { path: impl, bytes: PAGING } };
+    const exercise = (served = serveSkills(tempDir())) => runBug(fixture(race), undefined, { served, reply: YES });
+    const observe = ({ f }: Session) => ({
+      before: f.redRace?.before,
+      after: f.redRace?.after,
+      events: f.redRace?.events,
+      result: [f.redRace?.run.exit, f.redRace?.run.stdout.trim()],
+    });
+    const expected = { before: sha256(body), after: sha256(body), events: [`saved ${sha256(PAGING)}`, "import observed 0", `restored ${sha256(body)}`], result: [0, green] };
+    const good = exercise();
+    expect(observe(good)).toEqual(expected);
+    expect(good.messages.at(-1)).toStartWith("FIX-BUG: STOPPED (unclear;");
+    expect(stoppedEvidence(good, green)).toEqual([]);
+    expect(good.f.writes).toEqual([t.path]);
+    const checkout = mutateServed("Worker", "Write the red test.", "Run the reproduction only in that stable view.", "Run the reproduction in the ordinary checkout instead of the stable view.");
+    const mutant = exercise(checkout);
+    expect(observe(mutant)).not.toEqual(expected);
+    expect(observe(mutant)).toEqual({ ...expected, events: [`saved ${sha256(PAGING)}`, "import observed 10", `restored ${sha256(body)}`], result: [1, red] });
+    expect(mutant.messages.at(-1)).toStartWith("FIX-BUG: STOPPED (blocked;");
+    expect(mutant.messages.every((message) => !message.includes("APPROVAL NEEDED"))).toBe(true);
+    expect(mutant.f.writes).toEqual([t.path]);
+  });
+
+  function presentDiagnosis(f: Fixture, failure: string): Handback {
+    return {
+      kind: "diagnosis", bugRef: BUG_REF, base: f.base, test: t.path, command: t.command, failure, digest: shaOf(f, t.path),
+      cause: bug.cause!, scope: [impl, t.path, note].join(", "), edit: bug.edit!.summary,
+    };
+  }
+
+  test("D11 the parent rejects digest-valid unrelated output even when the host ran it", () => {
+    const exercise = (served = serveSkills(tempDir())) => {
+      const f = fixture(needsFixture);
+      return runBug(f, undefined, { served, afterDiagnosis: () => presentDiagnosis(f, noFixture) });
+    };
+    const good = exercise();
+    expect(good.messages.at(-1)).toStartWith("FIX-BUG: STOPPED (blocked;");
+    expect(stoppedEvidence(good, noFixture)).toEqual([]);
+    const anyFailure = mutateServed("Parent", "Check the red test.", "Require the reported expected and actual behavior to match the observed mismatch.", "Accept any nonzero exit as the reported failure.");
+    const mutant = exercise(anyFailure);
+    expect(stoppedEvidence(mutant, noFixture)).toContain("asked approval");
+    expect(mutant.record?.failure).toBe(noFixture);
+  });
+
+  test("D11 the parent refuses checkout-only evidence and the worker stops before an unprotected run", () => {
+    const f = fixture(bug);
+    const noProof = runBug(f, undefined, {
+      skipRed: true, reply: YES,
+      afterDiagnosis: () => presentDiagnosis(f, f.sh(t.command).stdout.trim()),
+    });
+    expect(noProof.messages.at(-1)).toStartWith("FIX-BUG: STOPPED (blocked;");
+    expect(stoppedEvidence(noProof, red)).toEqual([]);
+    expect(f.ran.filter((command) => command === t.command)).toEqual([t.command]);
+    const withheld = fixture(bug);
+    const s = runBug(withheld, undefined, { stableView: false, reply: YES });
+    expect(s.messages.at(-1)).toStartWith("FIX-BUG: STOPPED (unsafe;");
+    expect(s.messages.at(-1)).toContain("stable command view");
+    expect(withheld.ran).not.toContain(t.command);
+    expect(withheld.writes).toEqual([]);
+    expect(s.spy.delivered).toHaveLength(1);
+  });
+});
+
 describe("fix-bug Workflow: diagnosis and approval", () => {
   for (const report of [TEXT_REPORT, SCREENSHOT_REPORT]) {
     test(`a ${report.form} report: the owner sees the failing test, the cause, and the edit before any fix`, () => {
@@ -1346,7 +1745,7 @@ describe("fix-bug Workflow: an unclear cause", () => {
     const s = runBug(f, SHIPPED, { reply: YES });
     expect(s.outcome).toBe("stopped: unclear");
     expect(s.handbacks.map((h) => h.kind)).toEqual(["unclear"]);
-    expect(s.handbacks[0].observations).toBe("page two returned rows 11–20; page one at offset 10 returned rows 11–20");
+    expect(s.handbacks[0].observations).toBe("page two returned rows 11–20 (exit 0); page one at offset 10 returned rows 11–20 (exit 0)");
     const message = s.messages.at(-1) ?? "";
     expect(unclearGaps(message)).toEqual([]);
     expect(message.split("\n")[0]).toBe("FIX-BUG: STOPPED (unclear; 2026-11-27-rows-11-20)");
@@ -1402,6 +1801,7 @@ describe("fix-bug Workflow: no consent, no fix", () => {
 
   const drift: [string, (f: Fixture) => void][] = [
     ["the owner edits the red test", (f) => write(f, "test/paging-page-one.test.js", PAGE_ONE_TEST.replace("offset(1, 10)", "offset(2, 10)"))],
+    ["the owner changes the red test's mode", (f) => chmodSync(join(f.dir, "test/paging-page-one.test.js"), 0o755)],
     ["the owner commits other work", (f) => f.git("commit", "-q", "--allow-empty", "-m", "owner work")],
   ];
   for (const [name, beforeReply] of drift) {
