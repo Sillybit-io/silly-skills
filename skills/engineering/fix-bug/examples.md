@@ -52,7 +52,7 @@ edit: Subtract one from the page before multiplying by the page size.
 Reply yes to apply this edit, or no to stop.
 ```
 
-The owner replies "yes". The parent hashes the test again, checks that HEAD is still `4f2a9c1`, and passes the yes with the `bugRef`, `base`, `test`, and `digest`. The child checks them, applies the edit, runs the same command green, writes the note, records the manifest, finds no executable hook in the directory `git rev-parse --git-path hooks` prints, creates `fix/2026-11-27-page-one-offset`, compares the state again, and commits the three owned paths:
+The owner replies "yes". The parent hashes the test again, checks that HEAD is still `4f2a9c1`, and passes the yes with the whole record, from `bugRef` to `edit`. The child checks it, applies the edit, runs the same command green, runs the project's checks, which pass and change no file, writes the note, records the manifest, finds no executable hook in the directory `git rev-parse --git-path hooks` prints, creates `fix/2026-11-27-page-one-offset`, compares the state again, commits the three owned paths, and checks that the commit holds their recorded blobs:
 
 ```text
 FIX-BUG-HANDBACK
@@ -82,7 +82,7 @@ The note in that commit:
 - Test: test/paging-page-one.test.js, run with bun test/paging-page-one.test.js.
 ```
 
-The parent checks the reviewer the same way, launches a fresh `bug-fix-reviewer` with the report, the diff from `4f2a9c1` to `7d03b5e`, the red and green lines, the note, and the committed test's SHA-256 from `git show 7d03b5e:test/paging-page-one.test.js`. The reviewer returns `PASS` for `7d03b5e`, HEAD is still `7d03b5e`, and the parent reports:
+The parent checks the reviewer the same way, launches a fresh `bug-fix-reviewer` with the report, the diff from `4f2a9c1` to `7d03b5e`, the red and green lines, the note, and the committed test's SHA-256 from `git show 7d03b5e:test/paging-page-one.test.js`. The reviewer returns `PASS` for base `4f2a9c1`, the record's base, and head `7d03b5e`. HEAD is still `7d03b5e`, and the parent reports:
 
 ```markdown
 FIX-BUG: FIXED (fix/2026-11-27-page-one-offset at 7d03b5e)

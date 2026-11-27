@@ -18,6 +18,10 @@
  * objects, never the checkout. A copy of the review Workflow without the
  * identity check must fail its contract check while examples.md stays the
  * same, and that copy passes a test the owner never approved.
+ *
+ * Lines past the reviewer's read limit are unchecked, not findings, and the
+ * parent reports a fix only on a PASS that names the approved base and the
+ * current head.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -351,9 +355,9 @@ function gitState(f: Fixture) {
 
 type Rec = Record<string, string>;
 
-/** Before the yes: the child adds the red test for pages one and two and runs it on the untouched code, and the parent keeps its record, the digest included. */
-function approve(f: Fixture): Rec {
-  write(f, TEST_PATH, TWO_PAGES);
+/** Before the yes: the child adds the red test, by default for pages one and two, and runs it on the untouched code, and the parent keeps its record, the digest included. */
+function approve(f: Fixture, body: string = TWO_PAGES): Rec {
+  write(f, TEST_PATH, body);
   const before = sha256(readFileSync(join(f.dir, TEST_PATH)));
   const red = f.exec(COMMAND);
   const digest = sha256(readFileSync(join(f.dir, TEST_PATH)));
@@ -488,25 +492,30 @@ function review(text: string, pkg: Package, judge: Judge): Review {
     if (value("green") !== judge.green) asks.push(`the output of ${head}:${test} run against the code at ${head}, in an isolated copy`);
   }
 
-  // Judge the diff.
+  // Judge the diff: up to the read limit. A line past it is unchecked, not a finding, and nothing that rests on it is judged.
   const changes = changedLines(value("diff"));
   const diffStep = findStep(text, "Reviewer", "Judge the diff.");
-  const tooLong = diffStep !== undefined && changes.length > budget(diffStep.text, /up to (\d+) changed lines/);
-  if (tooLong) findings.push(`${changes[0].path} — ${changes.length} changed lines are more than one small fix`);
-  else if (diffStep !== undefined) {
-    for (const c of changes) {
+  const limit = diffStep === undefined ? changes.length : budget(diffStep.text, /up to (\d+) changed lines/);
+  const read = changes.slice(0, limit);
+  const unread = changes.slice(read.length);
+  const unreadIsUnchecked = diffStep === undefined || diffStep.text.includes("unchecked, not a finding");
+  const unchecked = unread.length === 0 || !unreadIsUnchecked ? [] : [`${unread.length} unread changed lines from ${unread[0].path}:${unread[0].line}`];
+  if (diffStep !== undefined) {
+    // A Workflow without that rule makes the limit itself a finding, at the first file.
+    if (unread.length > 0 && !unreadIsUnchecked) findings.push(`${changes[0].path} — ${changes.length} changed lines are more than one small fix`);
+    for (const c of read) {
       if (c.path === test || c.path === note) continue;
       const fixLines = c.sign === "-" ? judge.fix.removed : judge.fix.added;
       if (c.path !== judge.fix.path || !fixLines.includes(c.text)) findings.push(`${c.path}:${c.line} — a change the fix does not need`);
     }
-    const made = (sign: "+" | "-", texts: string[]): boolean => texts.every((t) => changes.some((c) => c.path === judge.fix.path && c.sign === sign && c.text === t));
-    if (!made("-", judge.fix.removed) || !made("+", judge.fix.added)) findings.push(`${judge.fix.path} — the diff does not remove the cause`);
+    const made = (sign: "+" | "-", texts: string[]): boolean => texts.every((t) => read.some((c) => c.path === judge.fix.path && c.sign === sign && c.text === t));
+    if (unread.length === 0 && (!made("-", judge.fix.removed) || !made("+", judge.fix.added))) findings.push(`${judge.fix.path} — the diff does not remove the cause`);
   }
 
-  // Judge the note.
+  // Judge the note, when every line of it was read.
   const noteStep = findStep(text, "Reviewer", "Judge the note.");
-  if (noteStep !== undefined && !tooLong) {
-    const added = changes.filter((c) => c.path === note && c.sign === "+");
+  if (noteStep !== undefined && !unread.some((c) => c.path === note)) {
+    const added = read.filter((c) => c.path === note && c.sign === "+");
     for (const name of noteFields(noteStep.text)) {
       if (!added.some((c) => c.text.startsWith(`- ${name}: `))) findings.push(`${note}:${added.at(-1)?.line ?? 1} — the note has no ${name} field`);
     }
@@ -514,11 +523,11 @@ function review(text: string, pkg: Package, judge: Judge): Review {
 
   // Ask through the parent.
   const askStep = findStep(text, "Reviewer", "Ask through the parent.");
-  const missing = askStep === undefined ? [] : asks.slice(0, budget(askStep.text, /at most (\d+) items/));
+  const missing = [...(askStep === undefined ? [] : asks.slice(0, budget(askStep.text, /at most (\d+) items/))), ...unchecked];
 
   // Return the verdict.
-  if (findings.length > 0) return block("CHANGES NEEDED", "The commit needs a change before the bug can be called fixed.", []);
-  if (missing.length > 0) return block("INCOMPLETE", "The package does not show what the test compared.", missing);
+  if (findings.length > 0) return block("CHANGES NEEDED", "The commit needs a change before the bug can be called fixed.", missing);
+  if (missing.length > 0) return block("INCOMPLETE", unchecked.length > 0 ? "Part of the diff is past the read limit, so the review cannot cover it." : "The package does not show what the test compared.", missing);
   return block("PASS", "The committed test is the approved one, it fails on base and passes at head for the reported reason, and the diff holds only the fix, the test, and the note.", []);
 }
 
@@ -572,15 +581,19 @@ function sendForReview(f: Fixture, text: string, record: Rec, handback: Rec): Pa
   return pkg;
 }
 
-/** Report: what the parent tells the owner after the review, from a HEAD it reads again. */
-function report(f: Fixture, text: string, handback: Rec, outcome: Review | "launch denied"): string {
-  const head = f.sh(gitCommand(mustStep(text, "Parent", "Report.").text, (c) => c === "git rev-parse HEAD", "HEAD")).stdout.trim();
+/** Report: what the parent tells the owner after the review, from its record and a HEAD it reads again. */
+function report(f: Fixture, text: string, record: Rec, handback: Rec, outcome: Review | "launch denied"): string {
+  const st = mustStep(text, "Parent", "Report.").text;
+  const head = f.sh(gitCommand(st, (c) => c === "git rev-parse HEAD", "HEAD")).stdout.trim();
   if (outcome === "launch denied") return "FIX-BUG: INCOMPLETE (the host did not launch bug-fix-reviewer)";
-  if (outcome.verdict === "PASS" && outcome.head === head && head === handback.head) {
+  // A PASS for that same head and the record's base. A Workflow that does not bind the base takes a PASS for any base.
+  const baseBound = st.includes("the record's `base`");
+  if (outcome.verdict === "PASS" && (!baseBound || outcome.base === record.base) && outcome.head === head && head === handback.head) {
     return [`FIX-BUG: FIXED (${handback.branch} at ${head})`, `base: ${handback.base}`, `note: ${handback.note}`, `review: PASS from bug-fix-reviewer for ${head}`, "Local commit only; nothing was pushed."].join("\n");
   }
   if (outcome.verdict === "CHANGES NEEDED") return `FIX-BUG: CHANGES NEEDED (${outcome.findings.split("; ")[0].split(" — ")[0]})`;
   if (outcome.verdict === "INCOMPLETE") return `FIX-BUG: INCOMPLETE (${outcome.missing})`;
+  if (outcome.base !== record.base) return `FIX-BUG: INCOMPLETE (the review covers base ${outcome.base}, not the approved base ${record.base})`;
   return `FIX-BUG: INCOMPLETE (the review covers ${outcome.head}, not HEAD ${head})`;
 }
 
@@ -609,14 +622,14 @@ function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions =
   for (const field of opts.withhold ?? []) delete pkg[field];
   s.pkg = pkg;
   if (host.launch === "denied") {
-    s.messages.push(report(f, FIX_BUG, handback, "launch denied"));
+    s.messages.push(report(f, FIX_BUG, record, handback, "launch denied"));
     s.outcome = "not fixed";
     return s;
   }
   s.dispatches++;
   s.review = review(opts.reviewText ?? REVIEW, structuredClone(pkg), PAGE_OFFSET);
   opts.afterReview?.(f);
-  const message = report(f, FIX_BUG, handback, s.review);
+  const message = report(f, FIX_BUG, record, handback, s.review);
   s.messages.push(message);
   s.outcome = message.startsWith("FIX-BUG: FIXED") ? "fixed" : "not fixed";
   return s;
@@ -824,7 +837,11 @@ const REVIEW_CONTRACT: Entry[] = [
     names: ["`digest`", "`committed`", "finding at `<test>`", "whatever `red` and `green` say", "rules out `PASS`", "says nothing about whether the fix is right"],
   },
   { role: "Reviewer", label: "Judge the regression.", names: ["`report`", "`red`", "`base`", "`green`", "`head`", "tells the bug from the fix", "`<test>:<line>`"] },
-  { role: "Reviewer", label: "Judge the diff.", names: ["every hunk", "up to 300 changed lines", "unrelated edit", "second implementation file", "`<file>:<line>`"] },
+  {
+    role: "Reviewer",
+    label: "Judge the diff.",
+    names: ["every hunk", "up to 300 changed lines", "unrelated edit", "second implementation file", "`<file>:<line>`", "Read no further than the limit", "unchecked, not a finding", "in `missing`"],
+  },
   { role: "Reviewer", label: "Judge the note.", names: ["four fields: Symptom, Root cause, Fix, and Test", "`<note>:<line>`"] },
   { role: "Reviewer", label: "Ask through the parent.", names: ["`<revision>:<path>`", "isolated copy", "at most 3 items", "Never ask for a shell", "never run a command yourself"] },
   { role: "Reviewer", label: "Return the verdict.", names: ["`base`", "`head`", "`CHANGES NEEDED`", "at most 5 findings", "`INCOMPLETE`", "`PASS`", "a later commit needs a fresh review"] },
@@ -838,7 +855,11 @@ const HANDOFF_CONTRACT: Entry[] = [
     names: ["cannot write", '`"*"`', "`skill` for `bug-fix-review`", "`read` for its two fallback `SKILL.md` paths", "no `Agent`", "trusted host evidence", "Task blocked", "no mutating MCP tool", "`INCOMPLETE`", "launch nothing"],
   },
   { role: "Parent", label: "Send for review.", names: ["fresh `bug-fix-reviewer`", "`git diff <base> <head>`", "`git show <head>:<test>`", "not from the checkout or the child", "no expected verdict"] },
-  { role: "Parent", label: "Report.", names: ["`git rev-parse HEAD`", "`PASS` for that same head", "a failed launch", "a moved HEAD", "never push"] },
+  {
+    role: "Parent",
+    label: "Report.",
+    names: ["`git rev-parse HEAD`", "`PASS` for that same head and the record's `base`", "names no `base` or `head`", "a failed launch", "a verdict for another revision", "a moved HEAD", "never push"],
+  },
 ];
 
 /** What the text lacks of a contract step: the step itself, or each name it does not hold. */
@@ -1025,5 +1046,53 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
       outcome: "not fixed",
       messages: [`FIX-BUG: INCOMPLETE (the review covers ${handback.head}, not HEAD ${later})`],
     });
+  });
+
+  test("failure: a PASS for another base, with the same head, is no completion", () => {
+    const f = fixture();
+    const earlier = f.base;
+    f.git("commit", "-q", "--allow-empty", "-m", "another base");
+    f.base = f.git("rev-parse", "HEAD").trim();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    // A package for the comparison from the earlier base: the reviewer passes it, and its verdict names that base.
+    const other = review(REVIEW, sendForReview(f, FIX_BUG, { ...record, base: earlier }, handback), PAGE_OFFSET);
+    expect({ verdict: other.verdict, base: other.base, head: other.head }).toEqual({ verdict: "PASS", base: earlier, head: handback.head });
+    expect(f.git("rev-parse", "HEAD").trim()).toBe(handback.head);
+    expect(report(f, FIX_BUG, record, handback, other)).toBe(`FIX-BUG: INCOMPLETE (the review covers base ${earlier}, not the approved base ${record.base})`);
+    // A PASS that names no base is no completion either.
+    expect(report(f, FIX_BUG, record, handback, { ...other, base: "none" })).toBe(`FIX-BUG: INCOMPLETE (the review covers base none, not the approved base ${record.base})`);
+    // The review of the approved base and the same head completes.
+    const s = runReview(f, record, handback);
+    expect({ base: s.review?.base, outcome: s.outcome }).toEqual({ base: record.base, outcome: "fixed" });
+    // A copy of Report that does not bind the base reports the other comparison as fixed.
+    const copy = mutateStep(FIX_BUG, "Parent", "Report.", (raw) => raw.replaceAll("the record's `base`", "the base"));
+    expect(report(f, copy, record, handback, other).split("\n")[0]).toBe(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
+  });
+
+  test("failure: a one-line fix with a long approved regression: the lines past the read limit are INCOMPLETE, not a finding", () => {
+    const extra = Array.from({ length: 300 }, (_, i) => `check("page ${i + 3}", ${i + 3}, ${(i + 2) * 10});`).join("\n");
+    const long = TWO_PAGES.replace('console.log("page offsets: ok");', `${extra}\nconsole.log("page offsets: ok");`);
+    const f = fixture();
+    const record = approve(f, long);
+    const handback = commitFix(f, record);
+    const changes = changedLines(f.git("diff", f.base, handback.head));
+    const limit = budget(mustStep(REVIEW, "Reviewer", "Judge the diff.").text, /up to (\d+) changed lines/);
+    // The fix and the note come first and are read; only the end of the approved test is past the limit.
+    expect({ changes: changes.length, firstUnread: `${changes[limit].path}:${changes[limit].line}` }).toEqual({ changes: 321, firstUnread: `${TEST_PATH}:293` });
+    const s = runReview(f, record, handback);
+    const unread = `21 unread changed lines from ${TEST_PATH}:293`;
+    expect(s.review).toMatchObject({ verdict: "INCOMPLETE", base: f.base, head: handback.head, findings: "none", missing: unread });
+    expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${unread})`]);
+    // A copy whose Judge the diff makes the limit a finding blames the note, the first file, for a diff with no defect.
+    const copy = mutateStep(REVIEW, "Reviewer", "Judge the diff.", (raw) => raw.replace(/ Read no further than the limit\..*$/, " A longer diff is not one small fix: record a finding at its first file, and read no further."));
+    expect(review(copy, structuredClone(s.pkg as Package), PAGE_OFFSET)).toMatchObject({ verdict: "CHANGES NEEDED", findings: `${NOTE_PATH} — 321 changed lines are more than one small fix`, missing: "none" });
+    // A defect in the lines it read is still a finding.
+    const unrelated = (text: string): string => `${fixOffset(text)}export const PAGE_SIZE = 25;\n`;
+    const g = fixture();
+    const approved = approve(g, long);
+    const t = runReview(g, approved, commitFix(g, approved, { implementation: unrelated }));
+    expect(t.review).toMatchObject({ verdict: "CHANGES NEEDED", findings: "src/paging.js:5 — a change the fix does not need", missing: `22 unread changed lines from ${TEST_PATH}:292` });
+    expect(t.messages).toEqual(["FIX-BUG: CHANGES NEEDED (src/paging.js:5)"]);
   });
 });

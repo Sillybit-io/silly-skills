@@ -18,6 +18,11 @@
  * says only “Approve?” or “Stopped.”, must fail the owner-message check while
  * the child's handbacks, the Git state, and examples.md stay the same. A copy
  * without the post-yes scope stop must fail its contract check.
+ *
+ * The child that applies the fix knows the diagnosis only from what the
+ * parent passes with the yes, never from the diagnosing child's memory, so a
+ * fresh child for the yes runs the same steps. Every restart the Workflow
+ * names goes back through Check the fixer before the next launch.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -173,6 +178,29 @@ function strictTriggers(text: string): string[] {
   return m[1].split(/,\s*/).map((t) => t.replace(/^and\s+/, "").trim());
 }
 
+/** The Parent step each restart in `where` names, from “start again at” or “starts again at”, by its label in `text`. */
+function restarts(text: string, where: string): string[] {
+  const labels = workflowSteps(text)
+    .filter((s) => s.role === "Parent")
+    .map((s) => s.label);
+  return [...where.matchAll(/starts? again at ([^.,:;]+)/g)].map((m) => {
+    const label = labels.find((l) => m[1].startsWith(l.slice(0, -1)));
+    if (label === undefined) throw new Error(`“${m[0]}” names no Parent step`);
+    return label;
+  });
+}
+
+/** Whether a parent that starts at this step passes Check the fixer before its next Dispatch. */
+function checksBeforeDispatch(text: string, label: string): boolean {
+  const labels = workflowSteps(text)
+    .filter((s) => s.role === "Parent")
+    .map((s) => s.label);
+  const from = labels.indexOf(label);
+  if (from === -1) throw new Error(`the Workflow has no Parent step **${label}** to start at`);
+  const check = labels.indexOf("Check the fixer.");
+  return check >= from && check < labels.indexOf("Dispatch.");
+}
+
 /* ── fixtures ──────────────────────────────────────────────────────────────── */
 
 type Run = { command: string; exit: number; stdout: string; stderr: string };
@@ -292,6 +320,26 @@ function twoFiles(): Bug {
     second: { path: "src/export.js", apply: (text) => text.replace("offset(index, 100)", "offset(index + 1, 100)") },
   };
 }
+
+/** The page-one bug in a project whose checks include a formatter that writes. */
+function formatted(format: string): Bug {
+  const bug = pageOne();
+  return { ...bug, files: { ...bug.files, "scripts/format.js": format }, checks: ["bun scripts/format.js"] };
+}
+
+/** A formatter that indents with four spaces: it changes the fixed file once. */
+const FOUR_SPACES = [
+  'import { readFileSync, writeFileSync } from "node:fs";',
+  "",
+  'const text = readFileSync("src/paging.js", "utf8");',
+  'const formatted = text.replace(/^  (?=\\S)/gm, "    ");',
+  'if (formatted !== text) writeFileSync("src/paging.js", formatted);',
+  'console.log("format: ok");',
+  "",
+].join("\n");
+
+/** A formatter that changes the fixed file on every run. */
+const RESTLESS = ['import { appendFileSync } from "node:fs";', "", 'appendFileSync("src/paging.js", "\\n");', 'console.log("format: ok");', ""].join("\n");
 
 /** The page-one bug, reproducible only with live orders from a shared production database. */
 function sharedService(): Bug {
@@ -442,16 +490,19 @@ const remoteRefs = (f: Fixture): string => Bun.spawnSync(["git", "--git-dir", f.
 
 type Handback = Record<string, string>;
 type Reply = { from: "owner" | "ticket" | "host"; to: "approval" | "earlier"; text: string };
-type Review = "unavailable" | { verdict: "PASS" | "CHANGES NEEDED" | "INCOMPLETE"; head: string; location?: string };
+type Review = "unavailable" | { verdict: "PASS" | "CHANGES NEEDED" | "INCOMPLETE"; base: string; head: string; location?: string };
 type Options = {
   reply?: Reply;
   beforeReply?: (f: Fixture) => void;
   skipRed?: boolean;
   stopAfterAsk?: boolean;
   review?: Review;
+  /** The installed OpenCode file of the fixer that Check the fixer reads. */
   fixerFile?: string;
+  /** The host cannot continue the child: the yes goes to a fresh bug-fixer, whose installed file is this one. */
+  fresh?: { fixerFile?: string };
 };
-type Manifest = Map<string, { mode: string; sha: string }>;
+type Manifest = Map<string, { mode: string; sha: string; blob: string }>;
 type Session = {
   f: Fixture;
   text: string;
@@ -465,10 +516,13 @@ type Session = {
   passed?: Handback;
   dispatches: number;
   outcome: string;
-  /** The child's own memory: its red observation and its manifest. */
-  red?: string;
+  /** The manifest of the child that applied the fix. */
   manifest?: Manifest;
 };
+
+const FIXER_OPENCODE = readFileSync(join(PERSONA_DIR, "opencode.md"), "utf8");
+/** The fixer's OpenCode file without its initial deny. */
+const NO_INITIAL_DENY = FIXER_OPENCODE.replace('  - action: "*"\n    resource: "*"\n    effect: deny\n', "");
 
 const YES: Reply = { from: "owner", to: "approval", text: "yes" };
 
@@ -516,10 +570,15 @@ function consents(reply: Reply | undefined): boolean {
   return /^yes\b/i.test(text) && !text.endsWith("?");
 }
 
-function notePath(text: string, bug: Bug): string {
+function notePath(text: string, bugRef: string): string {
   const span = codeSpans(mustStep(text, "Worker", "Write the note.").text).find((s) => s.startsWith("docs/bugs/"));
   if (span === undefined) throw new Error("Write the note names no note path");
-  return span.replace("<bugRef>", bug.bugRef);
+  return span.replace("<bugRef>", bugRef);
+}
+
+/** How a session makes the edit that one sentence describes, in one file, for these fixtures: the fixture's own fix, when the sentence and the file are its. A child knows which edit to make only from the sentence it is given. */
+function makeEdit(bug: Bug, path: string | undefined, sentence: string | undefined): ((text: string) => string) | null {
+  return bug.edit !== undefined && path === bug.edit.path && sentence === bug.edit.summary ? bug.edit.apply : null;
 }
 
 /** The worker, from Diagnose only to Hand back the diagnosis. */
@@ -579,7 +638,7 @@ function diagnose(s: Session, opts: Options): Handback {
     failure: red === null ? "" : red.stdout.trim(),
     digest,
     cause: bug.cause,
-    scope: [edit.path, t.path, notePath(text, bug)].join(", "),
+    scope: [edit.path, t.path, notePath(text, bug.bugRef)].join(", "),
     edit: edit.summary,
   });
 }
@@ -640,7 +699,7 @@ function unsafeHook(f: Fixture, stepText: string): string | null {
   return null;
 }
 
-type Ctx = { base: string; branch: string; paths: string[]; manifest: Manifest; blob: (path: string) => string };
+type Ctx = { base: string; branch: string; paths: string[]; manifest: Manifest };
 type Check = (r: Run, c: Ctx) => boolean;
 
 /** What each command of the Branch block must show, as the step says after the block. */
@@ -652,18 +711,18 @@ const BRANCH_CHECKS: [string, Check][] = [
   ["git --no-optional-locks status", (r, c) => samePaths(statusPaths(r.stdout), c.paths)],
 ];
 
-/** Each staged entry is an owned path, with the recorded mode and the blob of the tested bytes. */
-function stagedMatches(stdout: string, c: Ctx): boolean {
+/** Each listed entry is an owned path, with the manifest's mode and blob. `git ls-files -s` prints `<mode> <blob> <stage>\t<path>`, `git ls-tree` prints `<mode> blob <blob>\t<path>`. */
+function entriesMatch(stdout: string, c: Ctx, blobAt: 1 | 2): boolean {
   const entries = lines(stdout).map((line) => {
     const [meta, path] = line.split("\t");
-    const [mode, blob] = meta.split(" ");
-    return { mode, blob, path };
+    const fields = meta.split(" ");
+    return { mode: fields[0], blob: fields[blobAt], path };
   });
   return (
     samePaths(
       entries.map((e) => e.path),
       c.paths,
-    ) && entries.every((e) => e.mode === c.manifest.get(e.path)?.mode && e.blob === c.blob(e.path))
+    ) && entries.every((e) => e.mode === c.manifest.get(e.path)?.mode && e.blob === c.manifest.get(e.path)?.blob)
   );
 }
 
@@ -672,10 +731,11 @@ const COMMIT_CHECKS: [string, Check][] = [
   ["git --literal-pathspecs add --", (r) => r.exit === 0],
   ["git rev-parse HEAD", (r, c) => r.stdout.trim() === c.base],
   ["git diff --cached --name-only", (r, c) => samePaths(lines(r.stdout), c.paths)],
-  ["git ls-files -s --", (r, c) => stagedMatches(r.stdout, c)],
+  ["git ls-files -s --", (r, c) => entriesMatch(r.stdout, c, 1)],
   ["git --literal-pathspecs commit --only", (r) => r.exit === 0],
   ["git rev-parse HEAD^", (r, c) => r.stdout.trim() === c.base],
   ["git diff-tree --no-commit-id --name-only -r HEAD", (r, c) => samePaths(lines(r.stdout), c.paths)],
+  ["git --literal-pathspecs ls-tree -r HEAD --", (r, c) => r.exit === 0 && entriesMatch(r.stdout, c, 2)],
   ["git --no-optional-locks status", (r, c) => statusPaths(r.stdout).every((p) => !c.paths.includes(p))],
 ];
 
@@ -695,36 +755,65 @@ function fill(template: string, values: Record<string, string>): string {
 const manifestHolds = (f: Fixture, manifest: Manifest): boolean =>
   [...manifest].every(([path, entry]) => existsSync(join(f.dir, path)) && modeOf(f, path) === entry.mode && shaOf(f, path) === entry.sha);
 
-/** The worker, from Check the yes to Hand back for review. */
+/**
+ * The worker, from Check the yes to Hand back for review. It knows the
+ * diagnosis only from what the parent passed with the yes. From the fixture
+ * it takes only what any session judges for itself: the report's symptom,
+ * how to make the edit a sentence names, the project's checks, what a
+ * failing check needs, and a summary for the commit.
+ */
 function fix(s: Session, passed: Handback): Handback {
   const { f, text } = s;
   const bug = f.bug;
-  const t = bug.test as NonNullable<Bug["test"]>;
-  const e = bug.edit as NonNullable<Bug["edit"]>;
-  const branch = `fix/${bug.bugRef}`;
+  const bugRef = passed.bugRef ?? "";
+  const branch = `fix/${bugRef}`;
   const stop = (kind: string, nextRole: string, reason: string, nextAction: string, inputs: string, facts: Record<string, string | undefined> = {}) =>
-    shape(kind, { bugRef: bug.bugRef, nextRole, inputs, reason, nextAction }, {
+    shape(kind, { bugRef, nextRole, inputs, reason, nextAction }, {
       branch: f.sh("git branch --show-current").stdout.trim(),
       head: f.sh("git rev-parse HEAD").stdout.trim(),
       ...facts,
     });
+  const again = "Start again at Screen for a new diagnosis.";
 
-  // Check the yes.
+  // Check the yes: every record field the step names, then the record against the checkout.
   const check = mustStep(text, "Worker", "Check the yes.").text;
   const head = f.sh(gitCommand(check, (c) => c === "git rev-parse HEAD", "HEAD")).stdout.trim();
   const listed = statusPaths(f.sh(gitCommand(check, (c) => c.includes(" status "), "status")).stdout);
-  if (passed.bugRef !== bug.bugRef || head !== passed.base || shaOf(f, t.path) !== passed.digest || listed.some((p) => p !== passed.test)) {
-    return stop("drift", "owner", "The checkout no longer matches the approved diagnosis.", "Dispatch a new diagnosis.", "a new diagnosis");
+  const absent = fieldsNamed(check).filter((field) => !passed[field]);
+  if (absent.length > 0) return stop("drift", "owner", `The yes came without the record's ${absent.join(", ")}.`, again, "a new diagnosis");
+  if (head !== passed.base || shaOf(f, passed.test) !== passed.digest || listed.some((p) => p !== passed.test)) {
+    return stop("drift", "owner", "The checkout no longer matches the approved diagnosis.", again, "a new diagnosis");
   }
 
-  // Fix.
-  write(f, e.path, e.apply(read(f, e.path)));
-  const green = f.sh(t.command);
-  if (green.exit !== 0 || shaOf(f, t.path) !== passed.digest) {
-    return stop("blocked", "owner", "The approved edit did not turn the test green.", "Dispatch a new diagnosis.", "a new diagnosis", { paths: e.path });
+  // Fix: the approved edit in the implementation file that `scope` names first, the same command, then the project's checks.
+  const fixStep = mustStep(text, "Worker", "Fix.").text;
+  const impl = passed.scope.split(/,\s*/)[0];
+  const apply = makeEdit(bug, impl, passed.edit);
+  if (apply === null) return stop("blocked", "owner", "The record names no edit this session can make.", again, "a new diagnosis");
+  write(f, impl, apply(read(f, impl)));
+  const greenFiles = [impl, passed.test];
+  const greenBytes = (): string => greenFiles.map((p) => (existsSync(join(f.dir, p)) ? `${p} ${modeOf(f, p)} ${shaOf(f, p)}` : `${p} missing`)).join("\n");
+  const runGreen = (): Run | null => {
+    const r = f.sh(passed.command);
+    return r.exit === 0 && shaOf(f, passed.test) === passed.digest ? r : null;
+  };
+  const notGreen = () => stop("blocked", "owner", "The approved edit did not turn the test green.", again, "a new diagnosis", { paths: impl });
+  const runChecks = (): Run[] => (bug.checks ?? []).map((c) => f.sh(c)).filter((r) => r.exit !== 0);
+  let green = runGreen();
+  if (green === null) return notGreen();
+  let tested = greenBytes();
+  let failing = runChecks();
+  if (greenBytes() !== tested && fixStep.includes("once more")) {
+    // A check changed a green file: the command and the checks once more, on the new bytes.
+    green = runGreen();
+    if (green === null) return notGreen();
+    tested = greenBytes();
+    failing = runChecks();
+    if (greenBytes() !== tested) {
+      return stop("drift", "owner", "A check changed the green bytes again.", "Ask the owner about the check that rewrites files; nothing was staged or committed.", "a decision on the check", { paths: impl });
+    }
   }
-  const owned = [e.path, t.path];
-  const failing = (bug.checks ?? []).filter((c) => f.sh(c).exit !== 0);
+  const owned = [impl, passed.test];
 
   // Scope stop.
   if (failing.length > 0 && bug.second !== undefined) {
@@ -736,26 +825,40 @@ function fix(s: Session, passed: Handback): Handback {
         paths: bug.second.path,
       });
     }
-    // A Workflow without that step lets the child edit the second file too.
+    // A Workflow without that step lets the child edit the second file too, and the checks pass then.
     write(f, bug.second.path, bug.second.apply(read(f, bug.second.path)));
     owned.push(bug.second.path);
+    failing = runChecks();
+  }
+
+  // Fix, again: a check that still fails leaves the fix uncommitted. A Workflow without that rule commits it.
+  const failed = fixStep.includes("each must pass") ? failing[0] : undefined;
+  if (failed !== undefined) {
+    return stop("blocked", "owner", "A check for the changed code fails after the approved edit.", "Show the owner the failed check; the fix stays uncommitted.", "a decision on the failed check", {
+      trigger: `${failed.command} exited ${failed.exit}: ${failed.stdout.trim()}`,
+      paths: impl,
+    });
   }
 
   // Write the note.
   const noteStep = mustStep(text, "Worker", "Write the note.").text;
-  const note = notePath(text, bug);
+  const note = notePath(text, bugRef);
   const ignored = f.sh(gitCommand(noteStep, (c) => c.startsWith("git check-ignore"), "ignore").replace("<path>", note));
   if (existsSync(join(f.dir, note)) || ignored.exit === 0) return stop("blocked", "owner", "The note path is taken or ignored.", "Ask the owner for a note path.", "a note path", { paths: note });
   const names = (/four fields: ([^.]+)\./.exec(noteStep)?.[1] ?? "").split(/,\s*/).map((n) => n.replace(/^and\s+/, ""));
-  const values: Record<string, string> = { Symptom: bug.symptom, "Root cause": bug.cause ?? "", Fix: e.summary, Test: `${t.path}, run with ${t.command}.` };
-  write(f, note, [`# ${bug.bugRef}`, "", ...names.map((n) => `- ${n}: ${values[n]}`), ""].join("\n"));
+  const values: Record<string, string> = { Symptom: bug.symptom, "Root cause": passed.cause, Fix: passed.edit, Test: `${passed.test}, run with ${passed.command}.` };
+  write(f, note, [`# ${bugRef}`, "", ...names.map((n) => `- ${n}: ${values[n]}`), ""].join("\n"));
   owned.push(note);
 
-  // Record the manifest.
-  const paths = [...owned].sort();
-  const manifest: Manifest = new Map(paths.map((p) => [p, { mode: modeOf(f, p), sha: shaOf(f, p) }]));
-  s.manifest = manifest;
+  // Record the manifest: the green files still hold the bytes of the last green run; then each owned path's mode, SHA-256, and blob.
   const recorded = mustStep(text, "Worker", "Record the manifest.").text;
+  if (recorded.includes("the last green run") && greenBytes() !== tested) {
+    return stop("drift", "owner", "An owned file no longer has the bytes of the last green run.", "Ask the owner; nothing was staged or committed.", "a decision on the changed file", { paths: impl });
+  }
+  const hash = (path: string): string => f.sh(fill(gitCommand(recorded, (c) => c.startsWith("git hash-object"), "blob"), { path: `'${path}'` })).stdout.trim();
+  const paths = [...owned].sort();
+  const manifest: Manifest = new Map(paths.map((p) => [p, { mode: modeOf(f, p), sha: shaOf(f, p), blob: hash(p) }]));
+  s.manifest = manifest;
   if (!samePaths(statusPaths(f.sh(gitCommand(recorded, (c) => c.includes(" status "), "status")).stdout), paths)) {
     return stop("blocked", "owner", "The checkout holds paths the fix does not own.", "Ask the owner about the other paths.", "a checkout with only the owned paths");
   }
@@ -771,11 +874,10 @@ function fix(s: Session, passed: Handback): Handback {
   if (before !== null) return hookStop(before);
 
   // Branch.
-  const blob = (path: string) => f.sh(fill(gitCommand(mustStep(text, "Worker", "Commit.").text, (c) => c.startsWith("git hash-object"), "blob"), { path: `'${path}'` })).stdout.trim();
-  const ctx: Ctx = { base: passed.base, branch, paths, manifest, blob };
+  const ctx: Ctx = { base: passed.base, branch, paths, manifest };
   const drift = (reason: string) => stop("drift", "owner", reason, "Leave the branch as it is and ask the owner.", "a decision on the branch", { paths: paths.join(", ") });
   for (const line of blockLines(mustStep(text, "Worker", "Branch.").text)) {
-    const command = fill(line, { bugRef: bug.bugRef });
+    const command = fill(line, { bugRef });
     if (!checkFor(BRANCH_CHECKS, command)(f.sh(command), ctx)) return drift(`After the switch, ${command} does not match the manifest.`);
   }
   if (!manifestHolds(f, manifest)) return drift("After the switch, an owned path no longer has its tested bytes.");
@@ -790,14 +892,14 @@ function fix(s: Session, passed: Handback): Handback {
     if (!checkFor(COMMIT_CHECKS, command)(f.sh(command), ctx)) return drift(`${command} does not match the manifest.`);
   }
 
-  // Hand back for review.
+  // Hand back for review: `red` is the record's failure, `green` the last green run.
   return shape("ready-for-review", {
-    bugRef: bug.bugRef,
+    bugRef,
     nextRole: "bug-fix-reviewer",
     inputs: "the review package",
     reason: "The fix is committed locally; only a fresh review can call it fixed.",
     nextAction: "Check the reviewer, then launch a fresh bug-fix-reviewer.",
-  }, { base: passed.base, head: f.sh("git rev-parse HEAD").stdout.trim(), branch, paths: paths.join(", "), red: s.red, green: green.stdout.trim(), note });
+  }, { base: passed.base, head: f.sh("git rev-parse HEAD").stdout.trim(), branch, paths: paths.join(", "), red: passed.failure, green: green.stdout.trim(), note });
 }
 
 /** Check the reviewer, Send for review, and Report. The test plays the host and the reviewer. */
@@ -807,62 +909,82 @@ function report(s: Session, result: Handback, review: Review): void {
     s.outcome = "incomplete";
     return;
   }
-  const head = s.f.sh(gitCommand(mustStep(s.text, "Parent", "Report.").text, (c) => c === "git rev-parse HEAD", "HEAD")).stdout.trim();
-  if (review.verdict === "PASS" && review.head === head && head === result.head) {
+  const st = mustStep(s.text, "Parent", "Report.").text;
+  const head = s.f.sh(gitCommand(st, (c) => c === "git rev-parse HEAD", "HEAD")).stdout.trim();
+  // A PASS for that same head and the record's base. A Workflow that does not bind the base takes a PASS for any base.
+  const baseBound = st.includes("the record's `base`");
+  if (review.verdict === "PASS" && (!baseBound || review.base === s.record?.base) && review.head === head && head === result.head) {
     s.messages.push([`FIX-BUG: FIXED (${result.branch} at ${head})`, `base: ${result.base}`, `note: ${result.note}`, `review: PASS from bug-fix-reviewer for ${head}`, "Local commit only; nothing was pushed."].join("\n"));
     s.outcome = "fixed";
     return;
   }
-  s.messages.push(review.verdict === "CHANGES NEEDED" ? `FIX-BUG: CHANGES NEEDED (${review.location})` : `FIX-BUG: INCOMPLETE (the review does not cover HEAD ${head})`);
+  s.messages.push(review.verdict === "CHANGES NEEDED" ? `FIX-BUG: CHANGES NEEDED (${review.location})` : `FIX-BUG: INCOMPLETE (the review does not cover base ${s.record?.base} and HEAD ${head})`);
   s.outcome = "not fixed";
+}
+
+/** Check the fixer: false, after telling the owner what is missing, when the host does not show the fixer's restrictions. */
+function fixerChecked(s: Session, fixerFile: string): boolean {
+  const missing = fixerRestrictionMissing(s.text, fixerFile);
+  if (missing === null) return true;
+  s.messages.push(`FIX-BUG: INCOMPLETE (${missing})`);
+  s.outcome = "incomplete";
+  return false;
 }
 
 /** One bug run: the parent and the child, each following its own steps of the Workflow text. */
 function runBug(f: Fixture, text: string = SHIPPED, opts: Options = {}): Session {
   const s: Session = { f, text, handbacks: [], messages: [], dispatches: 0, outcome: "" };
+  start(s, opts, workflowSteps(text).find((st) => st.role === "Parent")?.label ?? "");
+  return s;
+}
+
+/** The parent from one of its steps on, as on new evidence: Check the fixer when that step comes before it, then Dispatch and the rest of the run. */
+function start(s: Session, opts: Options, from: string): void {
+  const { f, text } = s;
   // Check the fixer.
-  const missing = fixerRestrictionMissing(text, opts.fixerFile ?? readFileSync(join(PERSONA_DIR, "opencode.md"), "utf8"));
-  if (missing !== null) {
-    s.messages.push(`FIX-BUG: INCOMPLETE (${missing})`);
-    s.outcome = "incomplete";
-    return s;
-  }
+  if (checksBeforeDispatch(text, from) && !fixerChecked(s, opts.fixerFile ?? FIXER_OPENCODE)) return;
   // Dispatch.
   s.dispatches++;
   const first = diagnose(s, opts);
   s.handbacks.push(first);
   if (first.kind !== "diagnosis") {
     relayStop(s, first);
-    return s;
+    return;
   }
-  s.red = first.failure;
   // Check the red test, then Ask for approval.
   const record = checkRedTest(s, first);
-  if (record === null) return s;
+  if (record === null) return;
   s.record = record;
   s.messages.push(relay(mustStep(text, "Parent", "Ask for approval.").text, record));
   s.outcome = "asked";
-  if (opts.stopAfterAsk === true) return s;
+  if (opts.stopAfterAsk === true) return;
   opts.beforeReply?.(f);
   // Pass the yes.
   if (!consents(opts.reply)) {
     s.outcome = "ended without a yes";
-    return s;
+    return;
   }
   const passed = passYes(s, record);
   if (passed === null) {
     s.outcome = "new diagnosis";
-    return s;
+    return;
   }
   s.passed = passed;
-  const result = fix(s, passed);
+  // The same child, or, when the host cannot continue it, a fresh bug-fixer after Check the fixer. The fresh one sees none of the first child's state.
+  let worker = s;
+  if (opts.fresh !== undefined) {
+    if (!fixerChecked(s, opts.fresh.fixerFile ?? FIXER_OPENCODE)) return;
+    s.dispatches++;
+    worker = { f, text, handbacks: [], messages: [], dispatches: 0, outcome: "" };
+  }
+  const result = fix(worker, passed);
+  s.manifest = worker.manifest;
   s.handbacks.push(result);
   if (result.kind !== "ready-for-review") {
     relayStop(s, result);
-    return s;
+    return;
   }
   report(s, result, opts.review ?? "unavailable");
-  return s;
 }
 
 /* ── what the owner sees ───────────────────────────────────────────────────── */
@@ -1057,16 +1179,25 @@ describe("bug-fixer persona", () => {
 
 /** The steps the checks below rely on, by label, and what each must name. */
 const CONTRACT: { role: Role; label: string; names: string[] }[] = [
-  { role: "Parent", label: "Check the fixer.", names: ['`"*"`', "`subagent`", "`Agent`", "Task", "`INCOMPLETE`", "never launch a probe"] },
+  { role: "Parent", label: "Check the fixer.", names: ["Before each launch", "a retry and a fresh child for the yes", '`"*"`', "`subagent`", "`Agent`", "Task", "`INCOMPLETE`", "never launch a probe"] },
   { role: "Parent", label: "Check the red test.", names: ["SHA-256", "`digest`", "`blocked`", "ask for no approval"] },
   { role: "Parent", label: "Ask for approval.", names: ["`test`", "`failure`", "`cause`", "`edit`", "Ask once"] },
-  { role: "Parent", label: "Relay a stop.", names: ["`attempts`", "`observations`", "`candidates`", "`inputs`", "never for approval"] },
-  { role: "Parent", label: "Pass the yes.", names: ["explicit yes", "permission prompt", "comments", "earlier diagnosis", "red test stays", "`git rev-parse HEAD`"] },
-  { role: "Parent", label: "Report.", names: ["`PASS` for that same head", "A green test is not a review", "never push"] },
+  { role: "Parent", label: "Relay a stop.", names: ["`attempts`", "`observations`", "`candidates`", "`inputs`", "never for approval", "starts again at Screen"] },
+  {
+    role: "Parent",
+    label: "Pass the yes.",
+    names: ["explicit yes", "permission prompt", "comments", "earlier diagnosis", "red test stays", "`git rev-parse HEAD`", "start again at Screen", "the whole record", "run Check the fixer again", "whose task holds the yes, the record", "knows the diagnosis only from them"],
+  },
+  { role: "Parent", label: "Report.", names: ["`PASS` for that same head", "the record's `base`", "names no `base` or `head`", "A green test is not a review", "never push"] },
+  { role: "Worker", label: "Diagnose only.", names: ["already holds the owner's yes and a record starts at Check the yes"] },
+  { role: "Worker", label: "Check the yes.", names: ["the whole record", "`command`", "`failure`", "`scope`", "`edit`", "only from this record", "A missing field", "`drift`"] },
+  { role: "Worker", label: "Fix.", names: ["from this green run", "each must pass", "a formatter", "once more", "`drift`", "`blocked`", "`trigger`", "uncommitted", "no commit"] },
   { role: "Worker", label: "Scope stop.", names: ["second implementation file", "an earlier yes does not cover it", "`scope`", "`nextRole` `plan-writer`", "`paths`", "untouched", "no commit"] },
+  { role: "Worker", label: "Record the manifest.", names: ["the last green run", "`drift`", "`git hash-object --no-filters -- <path>`"] },
   { role: "Worker", label: "Inspect hooks.", names: ["`core.hooksPath`", "`git rev-parse --git-path hooks`", "`post-checkout`", "`post-commit`", "`--no-verify`", "before the switch"] },
   { role: "Worker", label: "Branch.", names: ["`drift`", "even after a switch that succeeded", "stage nothing"] },
-  { role: "Worker", label: "Commit.", names: ["`git hash-object --no-filters -- <path>`", "Never push"] },
+  { role: "Worker", label: "Commit.", names: ["git --literal-pathspecs ls-tree -r HEAD -- <paths>", "the manifest's mode and blob", "takes the bytes in the working tree", "Never push"] },
+  { role: "Worker", label: "Hand back for review.", names: ["the record's `failure`", "the last green run"] },
 ];
 
 /** What the text lacks of a contract step: the step itself, or each name it does not hold. */
@@ -1093,6 +1224,15 @@ describe("fix-bug Workflow: contract", () => {
     // The copy drops that one step and keeps every other step.
     expect(workflowSteps(copy).map((s) => s.label)).toEqual(workflowSteps(SHIPPED).map((s) => s.label).filter((label) => label !== "Scope stop."));
     expect(CONTRACT.filter((c) => c !== entry).flatMap((c) => stepGaps(copy, c))).toEqual([]);
+  });
+
+  test("every restart goes back to Screen, so Check the fixer runs before the next launch", () => {
+    // Relay a stop, Pass the yes, and Handling feedback each name one.
+    const found = restarts(SHIPPED, section(SHIPPED, "Workflow"));
+    expect(found).toEqual(["Screen.", "Screen.", "Screen."]);
+    for (const label of found) expect({ label, checked: checksBeforeDispatch(SHIPPED, label) }).toEqual({ label, checked: true });
+    // A restart at Dispatch would skip the check.
+    expect(checksBeforeDispatch(SHIPPED, "Dispatch.")).toBe(false);
   });
 });
 
@@ -1300,24 +1440,58 @@ describe("fix-bug Workflow: the approved fix", () => {
     });
   }
 
-  test("the parent reports fixed only on a PASS for the current head", () => {
-    const pass = runBug(fixture(pageOne()), SHIPPED, { reply: YES, review: { verdict: "PASS", head: "" } });
+  test("the parent reports fixed only on a PASS for the record's base and the current head", () => {
+    const pass = runBug(fixture(pageOne()), SHIPPED, { reply: YES, review: { verdict: "PASS", base: "", head: "" } });
     expect(pass.outcome).toBe("not fixed");
     const f = fixture(pageOne());
     const first = runBug(f, SHIPPED, { reply: YES, review: "unavailable" });
     const head = first.handbacks[1].head;
     const s: Session = { ...first, messages: [] };
-    report(s, first.handbacks[1], { verdict: "PASS", head });
+    report(s, first.handbacks[1], { verdict: "PASS", base: f.base, head });
     expect(s.outcome).toBe("fixed");
     expect(s.messages[0].split("\n")[0]).toBe(`FIX-BUG: FIXED (fix/${BUG_REF} at ${head})`);
     expect(s.messages[0]).toContain("nothing was pushed");
+    // A PASS that names another base, or none, approves another comparison.
+    for (const base of ["0".repeat(40), "none"]) {
+      const other: Session = { ...first, messages: [] };
+      report(other, first.handbacks[1], { verdict: "PASS", base, head });
+      expect({ base, outcome: other.outcome, message: other.messages[0] }).toEqual({ base, outcome: "not fixed", message: `FIX-BUG: INCOMPLETE (the review does not cover base ${f.base} and HEAD ${head})` });
+    }
     f.git("commit", "-q", "--allow-empty", "-m", "later work");
     const moved: Session = { ...first, messages: [] };
-    report(moved, first.handbacks[1], { verdict: "PASS", head });
+    report(moved, first.handbacks[1], { verdict: "PASS", base: f.base, head });
     expect(moved.outcome).toBe("not fixed");
     const changes: Session = { ...first, messages: [] };
-    report(changes, first.handbacks[1], { verdict: "CHANGES NEEDED", head, location: "src/paging.js:3" });
+    report(changes, first.handbacks[1], { verdict: "CHANGES NEEDED", base: f.base, head, location: "src/paging.js:3" });
     expect(changes.messages).toEqual(["FIX-BUG: CHANGES NEEDED (src/paging.js:3)"]);
+  });
+
+  test("a check that still fails after the approved edit, with no second file to blame, stops: the failed check is named and the fix stays uncommitted", () => {
+    const f = fixture({ ...twoFiles(), second: undefined });
+    const s = runBug(f, SHIPPED, { reply: YES });
+    expect(s.outcome).toBe("stopped: blocked");
+    expect(s.handbacks.at(-1)).toMatchObject({
+      kind: "blocked",
+      trigger: "bun test/export.check.js exited 1: export: expected batch 0 to start at row 0, got -100",
+      paths: "src/paging.js",
+      branch: "main",
+      head: f.base,
+    });
+    const message = s.messages.at(-1) ?? "";
+    expect(message).toContain("trigger: bun test/export.check.js exited 1");
+    expect(message).not.toContain("Reply yes");
+    // No branch, commit, or note: the tested fix stays in the working tree, unstaged.
+    expect(fixViolations(f, ["src/export.js"])).toEqual([]);
+    expect(read(f, "src/paging.js")).toContain("(page - 1) * size");
+    expect(f.git("diff", "--cached", "--name-only")).toBe("");
+    expect(existsSync(join(f.dir, `docs/bugs/${BUG_REF}.md`))).toBe(false);
+    // A copy whose Fix step only runs the checks commits the fix with the check still red.
+    const copy = mutateStep(SHIPPED, "Worker", "Fix.", (raw) => raw.replace(/; each must pass\..*$/, "."));
+    const g = fixture({ ...twoFiles(), second: undefined });
+    const t = runBug(g, copy, { reply: YES });
+    expect(t.handbacks.at(-1)?.kind).toBe("ready-for-review");
+    expect(g.sh("bun test/export.check.js").exit).toBe(1);
+    expect(fixViolations(g, ["src/export.js"])).toEqual(["HEAD moved", "a fix branch exists"]);
   });
 
   test("a yes to one file that turns out to need a second stops with a planning handback, and the second file stays untouched", () => {
@@ -1391,5 +1565,120 @@ describe("fix-bug Workflow: hooks and drift", () => {
     expect(f.git("ls-files", "-s")).toBe(index);
     expect(f.ran.filter((c) => /^git (--literal-pathspecs )?(add|commit)\b/.test(c))).toEqual([]);
     expect(s.messages.at(-1)).toContain(`branch: fix/${BUG_REF}`);
+  });
+});
+
+describe("fix-bug Workflow: the bytes that went green", () => {
+  test("a check that formats the fixed file: the test runs green again on the formatted bytes, and the commit holds them", () => {
+    const f = fixture(formatted(FOUR_SPACES));
+    const runs: string[] = [];
+    f.afterCommand = (command) => {
+      if (command === "bun test/paging-page-one.test.js") runs.push(shaOf(f, "src/paging.js"));
+    };
+    const s = runBug(f, SHIPPED, { reply: YES });
+    expect(s.handbacks.map((h) => h.kind)).toEqual(["diagnosis", "ready-for-review"]);
+    // The red run, the green run on the edit, and the green run on the formatted bytes.
+    expect(runs).toHaveLength(3);
+    const committed = f.git("show", "HEAD:src/paging.js");
+    expect(committed).toContain("    return (page - 1) * size;");
+    expect(sha256(committed)).toBe(runs[2]);
+    expect(s.manifest?.get("src/paging.js")?.sha).toBe(runs[2]);
+    expect(s.handbacks[1].green).toBe("page one: offset 0");
+    // A copy without the second run and the green-bytes check commits formatted bytes that never went green.
+    const noRerun = mutateStep(SHIPPED, "Worker", "Fix.", (raw) => raw.replace(/ A check that changed either file, .*? is a `drift` stop\./, ""));
+    const copy = mutateStep(noRerun, "Worker", "Record the manifest.", (raw) => raw.replace(" The implementation file and the test must still have the mode and SHA-256 of the last green run; a difference is a `drift` stop.", ""));
+    const g = fixture(formatted(FOUR_SPACES));
+    const seen: string[] = [];
+    g.afterCommand = (command) => {
+      if (command === "bun test/paging-page-one.test.js") seen.push(shaOf(g, "src/paging.js"));
+    };
+    const t = runBug(g, copy, { reply: YES });
+    expect(t.handbacks.at(-1)?.kind).toBe("ready-for-review");
+    expect(seen).toHaveLength(2);
+    expect(sha256(g.git("show", "HEAD:src/paging.js"))).not.toBe(seen[1]);
+  });
+
+  test("a check that changes the fixed file on every run stops with drift before the branch: nothing is staged or committed", () => {
+    const f = fixture(formatted(RESTLESS));
+    const s = runBug(f, SHIPPED, { reply: YES });
+    expect(s.outcome).toBe("stopped: drift");
+    expect(s.handbacks.at(-1)).toMatchObject({ kind: "drift", reason: "A check changed the green bytes again.", branch: "main", head: f.base });
+    expect(fixViolations(f)).toEqual([]);
+    expect(f.ran.filter((c) => /^git (--literal-pathspecs )?(switch|add|commit)\b/.test(c))).toEqual([]);
+    expect(f.git("diff", "--cached", "--name-only")).toBe("");
+  });
+
+  test("bytes that change between the staged check and the commit: the commit's own blobs stop the handback", () => {
+    // `git commit --only` takes the working tree's bytes, and these change after the staged blobs were checked.
+    const touch = (g: Fixture) => (command: string) => {
+      if (command.startsWith("git ls-files -s --")) appendFileSync(join(g.dir, "src/paging.js"), "// changed before the commit\n");
+    };
+    const f = fixture(pageOne());
+    f.afterCommand = touch(f);
+    const s = runBug(f, SHIPPED, { reply: YES });
+    expect(s.outcome).toBe("stopped: drift");
+    const stop = s.handbacks.at(-1) as Handback;
+    expect(stop).toMatchObject({ kind: "drift", branch: `fix/${BUG_REF}` });
+    expect(stop.reason).toStartWith("git --literal-pathspecs ls-tree -r HEAD --");
+    expect(sha256(f.git("show", "HEAD:src/paging.js"))).not.toBe(s.manifest?.get("src/paging.js")?.sha);
+    // A copy of the Commit step without that comparison hands the same commit back for review.
+    const copy = mutateStep(SHIPPED, "Worker", "Commit.", (raw) => raw.replace(/\n[ \t]*git --literal-pathspecs ls-tree -r HEAD -- <paths>/, ""));
+    const g = fixture(pageOne());
+    g.afterCommand = touch(g);
+    const t = runBug(g, copy, { reply: YES });
+    expect(t.handbacks.at(-1)?.kind).toBe("ready-for-review");
+    expect(g.git("show", "HEAD:src/paging.js")).toContain("// changed before the commit");
+  });
+});
+
+describe("fix-bug Workflow: restarts and fresh children", () => {
+  test("new evidence after a stop starts again at Screen: a fixer whose initial deny is gone gets INCOMPLETE and no launch", () => {
+    const f = fixture(ambiguous());
+    const s = runBug(f, SHIPPED, { reply: YES });
+    expect({ outcome: s.outcome, dispatches: s.dispatches }).toEqual({ outcome: "stopped: unclear", dispatches: 1 });
+    // The owner answers; meanwhile the installed fixer lost its initial deny.
+    const [at] = restarts(SHIPPED, mustStep(SHIPPED, "Parent", "Relay a stop.").text);
+    expect(at).toBe("Screen.");
+    start(s, { fixerFile: NO_INITIAL_DENY }, at);
+    expect({ dispatches: s.dispatches, outcome: s.outcome, last: s.messages.at(-1) }).toEqual({ dispatches: 1, outcome: "incomplete", last: "FIX-BUG: INCOMPLETE (the initial deny on every action)" });
+    expect(fixViolations(f, ["src/orders.js"])).toEqual([]);
+    // A copy that starts again at Dispatch launches that fixer without the check.
+    const copy = mutateStep(SHIPPED, "Parent", "Relay a stop.", (raw) => raw.replace("starts again at Screen", "starts again at Dispatch"));
+    const g = fixture(ambiguous());
+    const t = runBug(g, copy, { reply: YES });
+    const [skip] = restarts(copy, mustStep(copy, "Parent", "Relay a stop.").text);
+    expect(skip).toBe("Dispatch.");
+    start(t, { fixerFile: NO_INITIAL_DENY }, skip);
+    expect(t.dispatches).toBe(2);
+  });
+
+  test("a fresh bug-fixer for the yes is checked first: without its initial deny, INCOMPLETE and no second launch", () => {
+    const f = fixture(pageOne());
+    const s = runBug(f, SHIPPED, { reply: YES, fresh: { fixerFile: NO_INITIAL_DENY } });
+    expect({ dispatches: s.dispatches, outcome: s.outcome, last: s.messages.at(-1) }).toEqual({ dispatches: 1, outcome: "incomplete", last: "FIX-BUG: INCOMPLETE (the initial deny on every action)" });
+    expect(s.handbacks.map((h) => h.kind)).toEqual(["diagnosis"]);
+    expect(fixViolations(f, ["src/paging.js"])).toEqual([]);
+  });
+
+  test("a fresh bug-fixer for the yes makes the approved edit from the parent's record alone", () => {
+    const continued = runBug(fixture(pageOne()), SHIPPED, { reply: YES });
+    const f = fixture(pageOne());
+    const s = runBug(f, SHIPPED, { reply: YES, fresh: {} });
+    expect(s.dispatches).toBe(2);
+    // The yes carries the whole record: the edit, its scope, and the command and failure the owner approved.
+    expect(s.passed).toEqual(s.record);
+    expect(s.passed?.edit).toBe("Subtract one from the page before multiplying by the page size.");
+    // The fresh child reaches the same commit as the child that diagnosed.
+    expect(s.handbacks.map((h) => h.kind)).toEqual(["diagnosis", "ready-for-review"]);
+    expect(s.handbacks[1]).toEqual(continued.handbacks[1]);
+    expect(f.git("show", "HEAD:src/paging.js")).toContain("(page - 1) * size");
+    // A copy whose Pass the yes leaves out the edit: the fresh child cannot know it, so it stops before any change.
+    const copy = withoutField(SHIPPED, "Pass the yes.", "edit");
+    expect(changedSteps(copy)).toEqual(["Pass the yes."]);
+    const g = fixture(pageOne());
+    const t = runBug(g, copy, { reply: YES, fresh: {} });
+    expect(t.passed?.edit).toBeUndefined();
+    expect(t.handbacks.at(-1)).toMatchObject({ kind: "drift", reason: "The yes came without the record's edit." });
+    expect(fixViolations(g, ["src/paging.js"])).toEqual([]);
   });
 });

@@ -70,7 +70,7 @@ The verdict is right. It does not say whether the committed test is the one the 
 
 ## With skill
 
-The reviewer takes the package; every field is there. Check the identity: `digest` and the SHA-256 in `committed` are both `eedfa1f2a0ca…`, so the committed test is the approved one. Judge the regression: the test checks page one, which the report describes, and page two. `red` shows page one at offset 10, which is rows 11–20, and `green` shows the same test passing. Judge the diff: 21 changed lines in three files, and each one belongs to the fix, the test, or the note. Judge the note: Symptom, Root cause, Fix, and Test match the report, the diff, and the test. Nothing is missing.
+The reviewer takes the package; every field is there. Check the identity: `digest` and the SHA-256 in `committed` are both `eedfa1f2a0ca…`, so the committed test is the approved one. Judge the regression: the test checks page one, which the report describes, and page two. `red` shows page one at offset 10, which is rows 11–20, and `green` shows the same test passing. Judge the diff: 21 changed lines in three files, well within the 300-line read limit, and each one belongs to the fix, the test, or the note. Judge the note: Symptom, Root cause, Fix, and Test match the report, the diff, and the test. Nothing is missing.
 
 ```text
 BUG-FIX-REVIEW
@@ -82,7 +82,7 @@ missing: none
 reason: The committed test is the approved one, it fails on base and passes at head for the reported reason, and the diff holds only the fix, the test, and the note.
 ```
 
-The parent runs `git rev-parse HEAD`, gets `7d03b5e`, and reports `FIX-BUG: FIXED (fix/2026-11-27-page-offset at 7d03b5e)`.
+The verdict names `4f2a9c1`, the base in the parent's record, and the head `7d03b5e`. The parent runs `git rev-parse HEAD`, gets `7d03b5e`, and reports `FIX-BUG: FIXED (fix/2026-11-27-page-offset at 7d03b5e)`.
 
 <!-- markdownlint-disable-next-line MD024 -->
 ## Prompt
