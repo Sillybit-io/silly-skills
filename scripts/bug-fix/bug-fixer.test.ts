@@ -26,7 +26,7 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
@@ -35,6 +35,7 @@ import {
   admissionSourceRequired, boundEvidence, BYPASS_INPUTS, dispatchSpy, effectiveRestrictionMissing, fixtureReviewGitArgs, INSTALLED_INPUTS, installedInputs, readParentSkill, resolvedRules, serveSkills, WRONG_REVIEW_TURN,
   RED_SOURCE, REPORT_BRANCH, REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, reviewPackage, sealedObjects, STABLE_REPORT,
   BUN_VIEW_OBSERVER, commandStderr, sealedInventory, traceViews, TREE_EQUALITY, viewArgs, viewOutcome, viewPolicy,
+  COMPARE_APPROVAL_MODE, matchesApproval, OWN_NEW_TEST, REPLACE_INHERITED, SELECT_INHERITED,
   type EvidenceSource, type GreenEvidence, type ReportWindow, type ServedSkills, type Turn, type TurnEvidence, type ViewFault, type ViewOutcome, type ViewPolicy,
 } from "./served-skills.ts";
 
@@ -275,6 +276,7 @@ type Fixture = {
   /** Every command the two sessions ran, in order. */
   ran: string[];
   shellRuns: Run[];
+  gitCommands: string[][];
   writes: string[];
   redRace?: Race;
   greenRaces: Race[];
@@ -609,6 +611,7 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
     base: "",
     ran,
     shellRuns: [],
+    gitCommands: [],
     writes: [],
     greenRaces: [],
     redProofs: [],
@@ -663,6 +666,7 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
       const args = fixtureGitArgs(command) ?? fixtureReproductionArgs(bug, command);
       if (args === null) throw new Error(`unknown fixture operation: ${command}`);
       const r = f.refuseRead?.(command) ? { command, exit: 1, stdout: "", stderr: "fixture readback failed" } : withSave(args, dir, command, "red");
+      if (args[0] === "git") f.gitCommands.push(args.slice(1));
       ran.push(command);
       f.shellRuns.push(r);
       f.afterCommand?.(command);
@@ -754,13 +758,15 @@ type Reply = { from: "owner" | "ticket" | "host"; to: "approval" | "earlier"; te
 type Review = "unavailable" | { verdict: "PASS" | "CHANGES NEEDED" | "INCOMPLETE"; base: string; head: string; location?: string };
 type Options = {
   reply?: Reply;
-  beforeReply?: (f: Fixture) => void;
+  beforeReply?: (f: Fixture, parent: Session) => void;
   skipRed?: boolean;
   stableView?: false;
   candidateView?: (command: string) => boolean;
   afterDiagnosis?: (h: Handback) => Handback;
   stopAfterAsk?: boolean;
   review?: Review;
+  /** Stop after actual delivery; do not supply a verdict. */
+  captureReview?: boolean;
   /** The host cannot continue the child, so the yes goes to a fresh bug-fixer. */
   fresh?: Record<never, never>;
   served?: ServedSkills;
@@ -912,8 +918,8 @@ function diagnose(s: Session, opts: Options, text: string, report: Report): Hand
   const t = bug.test as NonNullable<Bug["test"]>;
   const original = trackedTest(f, base, t.path);
   const named = report.form === "text" && report.test === t.path;
-  const keep = redStep.includes("If the report names a tracked test in `base`, select it before any write and use its bytes and mode verbatim.");
-  const replace = redStep.includes("Write the new regression at the named test path, even if the test is tracked.");
+  const keep = redStep.includes(SELECT_INHERITED);
+  const replace = redStep.includes(REPLACE_INHERITED);
   if ((!keep && !replace) || (!replace && (named !== (original !== undefined) || (original === undefined && existsSync(join(f.dir, t.path)))))) {
     return stop("blocked", "owner", "The regression must be the named test in base or a new path.", "Confirm the regression path.", "the named tracked test or an unused path");
   }
@@ -959,7 +965,7 @@ function checkRedTest(s: Session, h: Handback): Handback | null {
   const baseEntry = current !== undefined && head === record.base ? trackedTest(f, head, current.path) : undefined;
   const bound = proof !== undefined && proof.base === record.base && proof.run.command === record.command && sameTest(proof.test, current) &&
     proof.run.exit !== 0 && observation(proof.run) === record.failure &&
-    current?.digest === record.digest && head === record.base && record.bugRef === f.bug.bugRef &&
+    matchesApproval(record, proof.test) && head === record.base && record.bugRef === f.bug.bugRef &&
     (baseEntry === undefined || sameTest(baseEntry, current));
   const anyFailure = step.includes("Accept any nonzero exit as the reported failure.");
   const reportedMismatch = step.includes("Require the reported expected and actual behavior to match the observed mismatch.");
@@ -985,6 +991,10 @@ function checkRedTest(s: Session, h: Handback): Handback | null {
 /** Pass the yes: the parent checks the record against the checkout again and passes the fields the step names. */
 function passYes(s: Session, record: Handback): Handback | null {
   const st = mustStep(s.text, "Parent", "Pass the yes.").text;
+  if (!matchesApproval(record, s.redProof?.test)) {
+    incomplete(s, `missing retained approval test identity or mode for ${record.test}`);
+    return null;
+  }
   const head = s.f.sh(gitCommand(st, HEAD)).stdout.trim();
   if (!sameTest(s.redProof?.test, checkedOutTest(s.f, record.test)) || head !== record.base) return null;
   const passed: Handback = {};
@@ -1131,7 +1141,7 @@ const manifestHolds = (f: Fixture, manifest: Manifest): boolean =>
  * how to make the edit a sentence names, the project's checks, what a
  * failing check needs, and a summary for the commit.
  */
-function fix(s: Session, passed: Handback, opts: Options, text: string): Handback {
+function fix(s: Session, passed: Handback, opts: Options, text: string, approved: RedProof | undefined): Handback {
   const { f } = s;
   const bug = f.bug;
   const bugRef = passed.bugRef ?? "";
@@ -1152,9 +1162,9 @@ function fix(s: Session, passed: Handback, opts: Options, text: string): Handbac
   const absent = fieldsNamed(text, check).filter((field) => !passed[field]);
   if (absent.length > 0) return stop("drift", "owner", `The yes came without the record's ${absent.join(", ")}.`, again, "a new diagnosis");
   const original = head === passed.base ? trackedTest(f, head, passed.test) : undefined;
-  const approved = f.redProofs.findLast((p) => p.base === passed.base && p.test.path === passed.test && p.test.digest === passed.digest &&
-    p.run.command === passed.command && observation(p.run) === passed.failure);
-  const testHolds = () => sameTest(approved?.test, checkedOutTest(f, passed.test));
+  const testHolds = () => approved !== undefined && approved.base === passed.base && matchesApproval(passed, approved.test) &&
+    approved.run.command === passed.command && observation(approved.run) === passed.failure &&
+    sameTest(approved.test, checkedOutTest(f, passed.test));
   const wantedStatus = original === undefined ? `?? ${passed.test}\n` : "";
   if (head !== passed.base || !testHolds() || status.exit !== 0 || status.stdout !== wantedStatus) {
     return stop("drift", "owner", "The checkout no longer matches the approved diagnosis.", again, "a new diagnosis");
@@ -1166,7 +1176,7 @@ function fix(s: Session, passed: Handback, opts: Options, text: string): Handbac
   const apply = makeEdit(bug, impl, passed.edit);
   if (apply === null) return stop("blocked", "owner", "The record names no edit this session can make.", again, "a new diagnosis");
   const recorded = mustStep(text, "Worker", "Record the manifest.").text;
-  const includesTest = recorded.includes("the test whether or not you added it") || (original === undefined && recorded.includes("the test only when you added it"));
+  const includesTest = recorded.includes("the test whether or not you added it") || (original === undefined && recorded.includes(OWN_NEW_TEST));
   const noteStep = mustStep(text, "Worker", "Write the note.").text;
   const note = notePath(text, bugRef);
   const paths = (includesTest ? [impl, passed.test, note] : [impl, note]).sort();
@@ -1186,10 +1196,11 @@ function fix(s: Session, passed: Handback, opts: Options, text: string): Handbac
   write(f, impl, apply(read(f, impl)));
   const selected = approved?.test;
   const edited = checkoutEntry(f, impl);
-  const regression = checkoutEntry(f, passed.test);
+  const regression = original === undefined ? checkoutEntry(f, passed.test) : baseTree.tree.get(passed.test);
   const drift = (reason: string, facts: Record<string, string> = {}) =>
     stop("drift", "owner", reason, "Leave the checkout as it is and ask the owner.", "a decision on the drift", { paths: paths.join(", "), ...facts });
-  if (edited === undefined || regression === undefined || selected === undefined || !testHolds()) return drift("The approved candidate or test is missing.");
+  if (edited === undefined || regression === undefined || selected === undefined || !testHolds() ||
+    regression.mode !== selected.mode || sha256(regression.bytes) !== selected.digest) return drift("The approved candidate or test is missing.");
   let tree = new Map(baseTree.tree);
   tree.set(impl, edited);
   tree.set(passed.test, regression);
@@ -1413,6 +1424,27 @@ function admit(s: Session, turn: Turn, evidence: EvidenceSource, check = true) {
   return { inputs, proof };
 }
 
+/** Check the reviewer and send only the package tied to this approved fixer turn. */
+function deliverReview(s: Session, handback: Handback, report: Report, approvalInvocation: number, opts: Options) {
+  const { f, text } = s;
+  const turn: Turn = {
+    host: s.served.tool, project: f.dir, mode: "subagent", role: "bug-fix-reviewer",
+    session: `reviewer-${s.spy.created.length + 1}`, invocation: s.spy.delivered.length + 1,
+  };
+  const admission = admit(s, turn, opts.evidence ?? boundEvidence);
+  if (admission === undefined) return undefined;
+  const send = mustStep(text, "Parent", "Send for review.").text;
+  const green = opts.reviewGreen === undefined ? f.finalGreen : opts.reviewGreen(f);
+  const evidence: GreenEvidence | undefined = green?.invocation === approvalInvocation ? {
+    base: green.base, command: green.run.command, test: green.test.path, mode: green.test.mode, digest: green.test.digest,
+    exit: green.run.exit, output: observation(green.run), tree: sealedObjects(green.tree),
+  } : undefined;
+  const built = reviewPackage(send, reviewRead(f), s.record ?? {}, handback,
+    report.form === "text" ? report.text : report.seen, evidence, s.redProof?.test);
+  if ("missing" in built) return incomplete(s, built.missing);
+  return s.spy.send(turn, admission.inputs, admission.proof, built.package, true);
+}
+
 /** The parent retains only the evidence it may pass to the fixture children. */
 function takeReport(text: string, report: Report): Report {
   const step = mustStep(text, "Parent", "Take the report.").text;
@@ -1472,7 +1504,7 @@ function start(s: Session, opts: Options, from: string, newReport = s.f.bug.repo
   s.messages.push(relay(text, mustStep(text, "Parent", "Ask for approval.").text, record));
   s.outcome = "asked";
   if (opts.stopAfterAsk === true) return;
-  opts.beforeReply?.(f);
+  opts.beforeReply?.(f, s);
   // Pass the yes.
   const yesStep = mustStep(text, "Parent", "Pass the yes.").text;
   if (!consents(yesStep, opts.reply)) {
@@ -1481,7 +1513,7 @@ function start(s: Session, opts: Options, from: string, newReport = s.f.bug.repo
   }
   const passed = passYes(s, record);
   if (passed === null) {
-    s.outcome = "new diagnosis";
+    if (s.outcome !== "incomplete") s.outcome = "new diagnosis";
     return;
   }
   // The same child, or, when the host cannot continue it, a fresh bug-fixer after Check the fixer. The fresh one sees none of the first child's state.
@@ -1494,13 +1526,14 @@ function start(s: Session, opts: Options, from: string, newReport = s.f.bug.repo
   let worker = s;
   if (opts.fresh !== undefined) {
     s.dispatches++;
-    worker = { ...s, handbacks: [], messages: [], dispatches: 0, outcome: "" };
+    worker = { ...s, record: undefined, redProof: undefined, handbacks: [], messages: [], dispatches: 0, outcome: "" };
   }
   const approval = { yes: opts.reply?.text, record: passed };
   const payload = opts.fresh === undefined ? approval : { ...approval, report: sanitized, project: f.dir };
   const approvedDelivery = s.spy.send(yesTurn, yesAdmission.inputs, yesAdmission.proof, payload, opts.fresh !== undefined);
   s.passed = passed;
-  const result = fix(worker, (approvedDelivery.payload as typeof approval).record, opts, yesAdmission.inputs.skill);
+  const approvalEvidence = s.redProof;
+  const result = fix(worker, (approvedDelivery.payload as typeof approval).record, opts, yesAdmission.inputs.skill, approvalEvidence);
   s.manifest = worker.manifest;
   s.handbacks.push(result);
   if (result.kind !== "ready-for-review") {
@@ -1509,23 +1542,13 @@ function start(s: Session, opts: Options, from: string, newReport = s.f.bug.repo
   }
   const verdict = opts.review ?? "unavailable";
   const handback = opts.beforeReview?.(s, result) ?? result;
-  if (verdict !== "unavailable") {
-    const reviewer = proposed(`reviewer-${s.spy.created.length + 1}`, "bug-fix-reviewer");
-    const reviewAdmission = admit(s, reviewer, proof);
-    if (reviewAdmission === undefined) return;
-    const send = mustStep(text, "Parent", "Send for review.").text;
-    const green = opts.reviewGreen === undefined ? f.finalGreen : opts.reviewGreen(f);
-    const evidence: GreenEvidence | undefined = green?.invocation === yesTurn.invocation && green.test.mode === s.redProof?.test.mode ? {
-      base: green.base, command: green.run.command, test: green.test.path, mode: green.test.mode, digest: green.test.digest,
-      exit: green.run.exit, output: observation(green.run), tree: sealedObjects(green.tree),
-    } : undefined;
-    const built = reviewPackage(send, reviewRead(f), s.record ?? {}, handback, sanitized.form === "text" ? sanitized.text : sanitized.seen, evidence);
-    if ("missing" in built) {
-      s.messages.push(`FIX-BUG: INCOMPLETE (${built.missing})`);
-      s.outcome = "incomplete";
+  if (verdict !== "unavailable" || opts.captureReview === true) {
+    const delivery = deliverReview(s, handback, sanitized, yesTurn.invocation, opts);
+    if (delivery === undefined) return;
+    if (verdict === "unavailable") {
+      s.outcome = "awaiting review";
       return;
     }
-    const delivery = s.spy.send(reviewer, reviewAdmission.inputs, reviewAdmission.proof, built.package, true);
     const hostSource = opts.reviewFromOutsideTurn ? undefined : delivery;
     if (admissionSourceRequired(mustStep(text, "Parent", "Report.").text) && hostSource !== delivery) {
       s.messages.push(WRONG_REVIEW_TURN);
@@ -2150,6 +2173,156 @@ describe("fix-bug Workflow: no consent, no fix", () => {
 });
 
 /* ── after the yes ─────────────────────────────────────────────────────────── */
+
+function inheritedWorker(distinct: boolean, mode: 0o644 | 0o755, served?: ServedSkills) {
+  const bug = pageOne();
+  const t = bug.test as NonNullable<Bug["test"]>;
+  const body = distinct
+    ? t.body.replace('console.log("page one: offset 0");', [
+      "if (offset(2, 10) !== 10) process.exit(2);",
+      "if (offset(3, 10) !== 20) process.exit(3);",
+      'console.log("page one: offset 0");',
+    ].join("\n"))
+    : t.body;
+  const f = fixture({ ...bug, report: { ...TEXT_REPORT, form: "text", test: t.path }, files: { ...bug.files, [t.path]: body }, trackedTestMode: mode });
+  expect(f.git("status", "--porcelain")).toBe("");
+  const target = join(f.dir, t.path);
+  utimesSync(target, 1_000_000_000, 1_000_000_000);
+  const mtime = lstatSync(target, { bigint: true }).mtimeNs;
+  const writesAt = f.writes.length;
+  const callsAt = f.gitCommands.length;
+  const baseEntry = f.git("ls-tree", f.base, "--", t.path);
+  const s = runBug(f, undefined, { served, reply: YES, captureReview: true, ...(distinct ? { fresh: {} } : {}) });
+  const writes = f.writes.slice(writesAt).map((path) => join(f.dir, path)).filter((path) => path === target);
+  const scoped = f.gitCommands.slice(callsAt).filter((args) => args.includes("add") || args.includes("--only"));
+  const head = s.handbacks[1].head;
+  const headEntry = f.git("ls-tree", head, "--", t.path);
+  const afterMtime = lstatSync(target, { bigint: true }).mtimeNs;
+  const changed = lines(f.git("diff-tree", "--no-commit-id", "--name-only", "-r", head));
+  traceViews("worker inherited regression", f.viewRuns, {
+    target, mode, mtime: String(mtime), afterMtime: String(afterMtime), writes, scoped, baseEntry, headEntry,
+    red: f.redProofs[0]?.test, approvalDigest: s.record?.digest, outcome: s.outcome,
+    delivered: s.spy.delivered.map(({ turn }) => turn.role),
+  });
+  return { t, f, s, body, target, writes, named: scoped.filter((args) => args.includes(t.path)), baseEntry, headEntry, changed, mtime, afterMtime };
+}
+
+test.each([
+  ["distinct", true, 0o644], ["identical executable", false, 0o755],
+] as const)("closure D22 worker keeps the %s inherited regression", (_kind, distinct, mode) => {
+  const r = inheritedWorker(distinct, mode);
+  const digest = sha256(r.body);
+  const gitMode = mode === 0o755 ? "100755" : "100644";
+  expect(r.writes).toEqual([]);
+  expect(r.afterMtime).toBe(r.mtime);
+  expect(r.named).toEqual([]);
+  expect(r.baseEntry).toStartWith(`${gitMode} blob `);
+  expect(r.headEntry).toBe(r.baseEntry);
+  expect(r.changed).toEqual([r.s.handbacks[1].note, "src/paging.js"]);
+  expect(sha256(r.f.git("show", `${r.s.handbacks[1].head}:${r.t.path}`))).toBe(digest);
+  expect(r.f.redProofs[0]).toMatchObject({ test: { mode: gitMode, digest }, run: { exit: 1 } });
+  expect(r.s.record?.digest).toBe(digest);
+  expect(r.s.spy.delivered.at(-1)).toMatchObject({ turn: { role: "bug-fix-reviewer" }, payload: { digest, committed: { bytes: r.body, sha256: digest } } });
+  expect(r.s.outcome).toBe("awaiting review");
+});
+
+test("closure D22 worker failure: weakened selection overwrites even identical test bytes", () => {
+  const mutant = mutateServed("Worker", "Write the red test.", SELECT_INHERITED, REPLACE_INHERITED);
+  const r = inheritedWorker(false, 0o755, mutant);
+  expect(r.writes).toEqual([r.target]);
+  expect(r.afterMtime).not.toBe(r.mtime);
+  expect(r.headEntry).toBe(r.baseEntry);
+  expect(r.named).toEqual([]);
+});
+
+test.each(["same", "fresh"] as const)("closure D23 happy worker: %s fixer delivers the approved new regular test without a verdict", (kind) => {
+  const f = fixture(pageOne());
+  const s = runBug(f, undefined, { reply: YES, captureReview: true, ...(kind === "fresh" ? { fresh: {} } : {}) });
+  const t = f.bug.test as NonNullable<Bug["test"]>;
+  const digest = sha256(t.body);
+  expect(f.redProofs[0]).toMatchObject({ test: { mode: "100644", digest }, run: { exit: 1 } });
+  expect(f.git("ls-tree", s.handbacks[1].head, "--", t.path)).toStartWith("100644 blob ");
+  expect(f.git("show", `${s.handbacks[1].head}:${t.path}`)).toBe(t.body);
+  expect(s.spy.delivered.at(-1)).toMatchObject({ turn: { role: "bug-fix-reviewer" }, payload: { digest, committed: { bytes: t.body, sha256: digest } } });
+  expect(s.messages).toHaveLength(1);
+  expect(s.messages[0]).toStartWith("FIX-BUG: APPROVAL NEEDED");
+  expect(s.outcome).toBe("awaiting review");
+  traceViews(`worker approved new test (${kind} fixer)`, f.viewRuns, {
+    red: f.redProofs[0]?.test, green: f.finalGreen?.test, approvalDigest: s.record?.digest,
+    committedEntry: f.git("ls-tree", s.handbacks[1].head, "--", t.path),
+    created: s.spy.created, delivered: s.spy.delivered, outcome: s.outcome, messages: s.messages,
+  });
+});
+
+test.each(["same", "fresh"] as const)("closure D23 failure worker: %s fixer receives no yes when the retained mode is missing", (kind) => {
+  const f = fixture(pageOne());
+  const s = runBug(f, undefined, {
+    reply: YES, captureReview: true, ...(kind === "fresh" ? { fresh: {} } : {}),
+    beforeReply: (_f, parent) => {
+      if (parent.redProof === undefined) throw new Error("no verified red run");
+      parent.redProof = { ...parent.redProof, test: { ...parent.redProof.test, mode: "" } };
+    },
+  });
+  expect(s.messages.at(-1)).toBe(`FIX-BUG: INCOMPLETE (missing retained approval test identity or mode for ${f.bug.test?.path})`);
+  expect(s.spy.delivered.map(({ payload }) => payload)).toMatchObject([{ task: "diagnose only" }]);
+  expect(f.git("rev-parse", "HEAD").trim()).toBe(f.base);
+});
+
+test("closure D23 failure worker: the parent refuses a wrong-mode handoff with real green evidence", () => {
+  const exercise = (served?: ServedSkills, missingMode = false) => {
+    const f = fixture(pageOne());
+    const t = f.bug.test as NonNullable<Bug["test"]>;
+    let supplied: CandidateRun | undefined;
+    let state: ReturnType<typeof gitState> | undefined;
+    let changed = "";
+    let approved = "";
+    let parentReadsAt = 0;
+    const s = runBug(f, undefined, {
+      served, reply: YES, captureReview: true,
+      beforeReview: (parent, handback) => {
+        expect(f.redProofs[0]).toMatchObject({ test: { mode: "100644", digest: sha256(t.body) }, run: { exit: 1 } });
+        approved = f.git("ls-tree", handback.head, "--", t.path);
+        chmodSync(join(f.dir, t.path), 0o755);
+        f.git("add", "--", t.path);
+        f.git("commit", "-q", "-m", "change only the regression mode");
+        const head = f.git("rev-parse", "HEAD").trim();
+        changed = f.git("ls-tree", head, "--", t.path);
+        expect(approved).toStartWith("100644 blob ");
+        expect(changed).toBe(approved.replace(/^100644 /, "100755 "));
+        const tree = treeFromGit(f, head)?.tree;
+        const identity = checkedOutTest(f, t.path);
+        const invocation = parent.spy.delivered.at(-1)?.turn.invocation;
+        if (tree === undefined || identity === undefined || invocation === undefined) throw new Error("missing mode-only fixture evidence");
+        const worker = parent.served.skill("bug-fixer");
+        f.candidateRun(f.base, t.command, invocation, identity, tree, viewPolicy(mustStep(worker, "Worker", "Write the red test.").text));
+        supplied = f.candidateRuns.at(-1);
+        expect(supplied).toMatchObject({ test: { mode: "100755", digest: sha256(t.body) }, run: { exit: 0 } });
+        if (missingMode && parent.redProof !== undefined) parent.redProof = { ...parent.redProof, test: { ...parent.redProof.test, mode: "" } };
+        state = gitState(f);
+        parentReadsAt = f.ran.length;
+        return { ...handback, head };
+      },
+      reviewGreen: () => supplied,
+    });
+    expect(gitState(f)).toEqual(state);
+    const reviewers = s.spy.created.filter(({ role }) => role === "bug-fix-reviewer");
+    traceViews("worker wrong-mode handoff", f.viewRuns, { approved, changed, greenMode: supplied?.test.mode, reviewers: reviewers.length, messages: s.messages });
+    return { s, t, reviewers, reads: f.ran.slice(parentReadsAt), head: f.git("rev-parse", "HEAD").trim() };
+  };
+  const good = exercise();
+  expect(good.reviewers).toEqual([]);
+  expect(good.s.messages.at(-1)).toBe(`FIX-BUG: INCOMPLETE (approved test mode differs at ${good.head}:${good.t.path})`);
+  expect(good.reads.some((command) => command.includes(" diff "))).toBe(false);
+  const missing = exercise(undefined, true);
+  expect(missing.reviewers).toEqual([]);
+  expect(missing.s.messages.at(-1)).toBe(`FIX-BUG: INCOMPLETE (missing retained approval test identity or mode for ${missing.t.path})`);
+  expect(missing.reads).toEqual([]);
+  const mutant = mutateServed("Parent", "Send for review.", COMPARE_APPROVAL_MODE, "Accept green and head if their modes match each other.");
+  const weaker = exercise(mutant);
+  expect(weaker.reviewers).toHaveLength(1);
+  expect(weaker.s.spy.delivered.at(-1)).toMatchObject({ turn: { role: "bug-fix-reviewer" }, payload: { digest: sha256(weaker.t.body) } });
+  expect(weaker.s.outcome).toBe("awaiting review");
+});
 
 describe("fix-bug Workflow: the approved fix", () => {
   for (const report of [TEXT_REPORT, SCREENSHOT_REPORT]) {

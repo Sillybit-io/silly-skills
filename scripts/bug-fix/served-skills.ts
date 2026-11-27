@@ -443,6 +443,11 @@ export const STABLE_REPORT = "After `PASS`, require fresh trusted exclusion of c
 export const TREE_EQUALITY = "Require the record's complete sealed tree map to equal the head tree map, with no different, missing, or extra entry.";
 export const PATCH_RECONCILIATION = "Reconcile every changed tree entry with the patch and every patch entry with the trees.";
 export const RETAINED = "Before any Git read, require the retained approval's `bugRef`, `base`, `test`, `digest`, `command`, and verified `failure`";
+export const SELECT_INHERITED = "If the report names a tracked test in `base`, select it before any write and use its bytes and mode verbatim.";
+export const REPLACE_INHERITED = "Write the new regression at the named test path, even if the test is tracked.";
+export const OWN_NEW_TEST = "the test only when you added it";
+export const REQUIRE_APPROVAL_MODE = "Require the privately retained red identity, including its supported mode, at the approved path and digest.";
+export const COMPARE_APPROVAL_MODE = "Compare both the trusted final green mode and the independent head entry's mode to the privately retained red mode.";
 export const RED_SOURCE = "Send the retained `command` and `failure` as separate named strings inside `red`";
 export const REPORT_SOURCE = "with the observed branch and the verified base and head";
 export const REPORT_BRANCH = "Require the observed checkout branch and the handback branch to equal the expected branch.";
@@ -457,6 +462,10 @@ export type CheckedDiff = { base: string; head: string; entries: ChangedEntry[];
 export type ReviewPackage = Partial<Record<string, string | CheckedDiff | { bytes: string; sha256: string } | { command: string; failure: string }>>;
 type GitRead = (command: string) => { exit: number; bytes: Buffer };
 export type GreenEvidence = { base: string; test: string; mode: string; digest: string; command: string; exit: number; output: string; tree: ObjectTree };
+export type RegressionIdentity = { path: string; mode: string; digest: string };
+export const supportedTestMode = (mode: string | undefined): boolean => mode === "100644" || mode === "100755";
+export const matchesApproval = (record: RecordFields, identity?: RegressionIdentity): boolean =>
+  identity !== undefined && identity.path === record.test && identity.digest === record.digest && supportedTestMode(identity.mode);
 
 const fullID = (value: string | undefined) => value !== undefined && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -661,13 +670,18 @@ export function inconsistentPatch(diff: CheckedDiff, blob?: (oid: string) => Buf
 }
 
 export function reviewPackage(
-  step: string, read: GitRead, record: RecordFields, handback: RecordFields, report: string, green: GreenEvidence | undefined,
+  step: string, read: GitRead, record: RecordFields, handback: RecordFields, report: string,
+  green: GreenEvidence | undefined, approved: RegressionIdentity | undefined,
 ): { package: ReviewPackage } | { missing: string } {
   if (step.includes(RETAINED)) {
     const missing = ["bugRef", "base", "test", "digest", "command", "failure"].find((field) => !present(record[field]));
     if (missing !== undefined) return { missing: `missing retained approval ${missing}` };
     if (!/^[\w-]+$/.test(record.bugRef)) return { missing: "invalid retained approval bugRef" };
     if (!/^[0-9a-f]{64}$/.test(record.digest)) return { missing: "invalid retained approval digest" };
+  }
+  const approvalRecord = step.includes(RETAINED) ? record : { ...handback, ...record };
+  if (step.includes(REQUIRE_APPROVAL_MODE) && !matchesApproval(approvalRecord, approved)) {
+    return { missing: `missing retained approval test identity or mode for ${record.test}` };
   }
   const base = record.base ?? handback.base;
   const { head, note } = handback;
@@ -709,6 +723,10 @@ export function reviewPackage(
   const bytes = regular(entry) ? getBlob(entry.oid) : undefined;
   if (bytes === undefined) return { missing: `unreadable regular test blob ${head}:${test}` };
   const committed = { bytes: bytes.toString(), sha256: hash(bytes) };
+  if (step.includes(COMPARE_APPROVAL_MODE) && approved !== undefined &&
+    (entry?.mode !== approved.mode || (green !== undefined && green.mode !== approved.mode))) {
+    return { missing: `approved test mode differs at ${head}:${test}` };
+  }
   if (green === undefined || green.base !== base || green.command !== record.command || green.test !== test ||
     green.mode !== entry?.mode || green.digest !== committed.sha256 || green.exit !== 0 || !present(green.output) ||
     (step.includes(TREE_EQUALITY) && !sameTree(green.tree, newer))) return { missing: `missing final green for ${head}:${test}` };
