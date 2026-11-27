@@ -8,11 +8,11 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validate } from "./validate.ts";
+import { validate } from "../catalogue/validate.ts";
 
 setDefaultTimeout(60_000);
 
-const repo = join(import.meta.dir, "..");
+const repo = join(import.meta.dir, "..", "..");
 const INSTALLER = join(repo, "scripts/agent-install.sh");
 const PERSONAS = ["plan-writer", "plan-reviewer", "plan-scout", "plan-builder", "plan-loop", "plan-result-reviewer"] as const;
 const TOOLS = ["claude-code", "opencode", "cursor"] as const;
@@ -132,6 +132,6 @@ describe("planning-install: catalogue regression check is meaningful", () => {
       }
     }
     expect(result.skillCount).toBe(onDisk);
-    expect(result.skillCount).toBe(18);
+    expect(result.skillCount).toBe(19);
   });
 });
