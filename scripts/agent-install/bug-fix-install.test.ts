@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { parseFrontmatter } from "../catalogue/validate.ts";
+import { claudeRoleMissing, OPENCODE_ROLE_RULES, openCodeRoleMissing } from "../bug-fix/served-skills.ts";
 
 setDefaultTimeout(60_000);
 
@@ -145,10 +146,9 @@ const PROBES: readonly [string, string, string, string][] = [
 ];
 
 /** The only rules each OpenCode file may give allow or ask, as `action resource effect`. Every other rule denies. */
-const OPENCODE_GRANTS: Record<Persona, readonly string[]> = {
-  "bug-fixer": ["read * allow", "read *.env.example allow", "grep * allow", "glob * allow", "edit * allow", "shell * ask", "skill fix-bug allow"],
-  "bug-fix-reviewer": ["skill bug-fix-review allow", "read .agents/skills/bug-fix-review/SKILL.md allow", "read .opencode/skills/bug-fix-review/SKILL.md allow"],
-};
+const opencodeGrants = (persona: Persona): string[] => OPENCODE_ROLE_RULES[persona]
+  .filter((r) => r.effect !== "deny")
+  .map((r) => `${r.action} ${r.resource} ${r.effect}`);
 
 /** The effect of each probe, for this persona's column, over the base policy and EARLIER. */
 function probeEffects(rules: readonly Rule[], persona: Persona): { action: string; resource: string; want: string; got: string }[] {
@@ -156,15 +156,18 @@ function probeEffects(rules: readonly Rule[], persona: Persona): { action: strin
   return PROBES.map((probe) => ({ action: probe[0], resource: probe[1], want: probe[column], got: effect(rules, probe[0], probe[1], EARLIER) }));
 }
 
-function opencodeBreaks(fm: Frontmatter, persona: Persona): string[] {
+function opencodeBreaks(fm: Frontmatter, persona: Persona, wrapper: string): string[] {
   const out: string[] = [];
+  const completePolicyMissing = openCodeRoleMissing(wrapper, persona);
+  if (completePolicyMissing !== null) out.push(completePolicyMissing);
   if (fm.top.mode !== "subagent") out.push(`mode ${fm.top.mode}, not subagent`);
   const first = fm.permissions[0];
   if (first?.action !== "*" || first.resource !== "*" || first.effect !== "deny") out.push("the initial deny on every action");
   if (!fm.permissions.some((r) => r.action === "subagent" && r.resource === "*" && r.effect === "deny")) out.push("the explicit subagent deny");
+  const grants = opencodeGrants(persona);
   for (const r of fm.permissions) {
     const rule = `${r.action} ${r.resource} ${r.effect}`;
-    if (r.effect !== "deny" && !OPENCODE_GRANTS[persona].includes(rule)) out.push(`an extra grant: ${rule}`);
+    if (r.effect !== "deny" && !grants.includes(rule)) out.push(`an extra grant: ${rule}`);
   }
   for (const p of probeEffects(fm.permissions, persona)) if (p.got !== p.want) out.push(`${p.action} ${p.resource} is ${p.got}, not ${p.want}`);
   return out;
@@ -173,8 +176,10 @@ function opencodeBreaks(fm: Frontmatter, persona: Persona): string[] {
 /** The Claude Code tools that only read. */
 const CLAUDE_READ_TOOLS = new Set(["Read", "Grep", "Glob"]);
 
-function claudeBreaks(fm: Frontmatter, persona: Persona): string[] {
+function claudeBreaks(fm: Frontmatter, persona: Persona, wrapper: string): string[] {
   const out: string[] = [];
+  const installedRestrictionMissing = claudeRoleMissing(wrapper, persona);
+  if (installedRestrictionMissing !== null) out.push(installedRestrictionMissing);
   if (fm.top.name !== persona) out.push(`name ${fm.top.name}, not ${persona}`);
   const tools = (fm.top.tools ?? "")
     .split(",")
@@ -254,8 +259,8 @@ function packageBreaks(project: string, host: Host, persona: Persona): string[] 
   if (!body.includes("You cannot ask the owner a question here") || !/[Tt]he parent relays/.test(body)) out.push("questions routed to the parent");
   if (!/launch(es)? no agent/.test(body)) out.push("the no-launch instruction");
 
-  if (host === "opencode") out.push(...opencodeBreaks(fm, persona));
-  if (host === "claude-code") out.push(...claudeBreaks(fm, persona));
+  if (host === "opencode") out.push(...opencodeBreaks(fm, persona, text));
+  if (host === "claude-code") out.push(...claudeBreaks(fm, persona, text));
   if (host === "cursor") out.push(...cursorBreaks(fm, body, persona));
   if (hint.model !== undefined && hint.effort !== undefined) out.push(...modelBreaks(host, fm.top, body, hint.model, hint.effort));
   return [...new Set(out)];
@@ -501,7 +506,7 @@ describe("bug-fix install: the detached packages", () => {
     expect(fm.problems).toEqual([]);
     expect(fm.permissions[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
     const grants = fm.permissions.filter((r) => r.effect !== "deny").map((r) => `${r.action} ${r.resource} ${r.effect}`);
-    expect(grants).toEqual([...OPENCODE_GRANTS["bug-fix-reviewer"]]);
+    expect(grants).toEqual(opencodeGrants("bug-fix-reviewer"));
     // Without the reviewer's own rules, the base policy and the earlier grant allow each of these; with them, each is denied.
     const denied: [string, string][] = [
       ["edit", "src/paging.js"],
@@ -677,9 +682,11 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     // The first copy keeps every step, and the OpenCode and Claude Code checks in both check steps.
     const kept = parentSteps(copies[0][1]);
     expect([...kept.keys()]).toEqual([...parentSteps(workflow).keys()]);
-    for (const label of labels) {
+    for (const persona of PERSONAS) {
+      const label = CHECK_STEP[persona];
       const step = kept.get(label) ?? "";
-      expect({ label, opencode: step.includes("In OpenCode"), claude: step.includes("In Claude Code"), cursor: step.includes("trusted host evidence") }).toEqual({
+      const cursor = cursorRequirements(copies[0][1], persona).length > 0;
+      expect({ label, opencode: step.includes("In OpenCode"), claude: step.includes("In Claude Code"), cursor }).toEqual({
         label,
         opencode: true,
         claude: true,

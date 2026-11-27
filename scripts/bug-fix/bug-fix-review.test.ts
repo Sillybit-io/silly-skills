@@ -30,6 +30,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { FOOTER, parseFrontmatter, validate } from "../catalogue/validate.ts";
+import {
+  admissionSourceRequired, boundEvidence, claudeRoleMissing, dispatchSpy, effectiveRestrictionMissing, resolvedRules, serveSkills, workflowOpenCodeRoleMissing,
+  WRONG_REVIEW_TURN, type EvidenceSource, type ServedSkills, type Turn,
+} from "./served-skills.ts";
 
 setDefaultTimeout(60_000);
 
@@ -542,41 +546,26 @@ const OPENCODE: Host = { tool: "opencode", file: wrapper(REVIEWER_DIR, "opencode
 /** The tools these synthetic Cursor policies count as read-only. */
 const KNOWN_READ_ONLY = new Set(["read", "grep", "glob"]);
 const READ_ONLY_POLICY: Policy = { launch: "blocked", tools: ["read", "grep", "glob"] };
-const CLAUDE_READ_TOOLS = new Set(["Read", "Grep", "Glob"]);
-const FALLBACKS = [".agents/skills/bug-fix-review/SKILL.md", ".opencode/skills/bug-fix-review/SKILL.md"];
 const MISSING_POLICY = "trusted host evidence of the reviewer's effective restrictions";
 
 /** Check the reviewer: the restriction the host does not show for the bug-fix-reviewer child, or null when it shows them all. */
 function reviewerRestrictionMissing(text: string, host: Host): string | null {
-  mustStep(text, "Parent", "Check the reviewer.");
-  if (host.tool === "opencode") {
-    const fm = parseFrontmatter(host.file.split("\n"), { permissionList: true });
-    const first = fm.permissions[0];
-    if (fm.problems.length > 0 || first?.action !== "*" || first.resource !== "*" || first.effect !== "deny") return "the initial deny on every action";
-    if (["bug-fixer", "bug-fix-reviewer", "general"].some((agent) => effect(fm.permissions, "subagent", agent) !== "deny")) return "the subagent deny";
-    const own = (r: Rule): boolean => (r.action === "skill" && r.resource === "bug-fix-review") || (r.action === "read" && FALLBACKS.includes(r.resource));
-    return fm.permissions.filter((r) => r.effect !== "deny").every(own) ? null : "read-only access";
-  }
-  if (host.tool === "claude-code") {
-    const fm = parseFrontmatter(host.file.split("\n"));
-    const tools = (fm.top.tools ?? "").split(",").map((t) => t.trim());
-    if (tools.includes("Agent")) return "a tools list without Agent";
-    if (!tools.every((t) => CLAUDE_READ_TOOLS.has(t))) return "read-only access";
-    return fm.top.skills === "[bug-fix-review]" ? null : "the bug-fix-review preload";
-  }
+  const step = mustStep(text, "Parent", "Check the reviewer.").text;
+  if (host.tool === "opencode") return workflowOpenCodeRoleMissing(step, host.file, "bug-fix-reviewer");
+  if (host.tool === "claude-code") return claudeRoleMissing(host.file, "bug-fix-reviewer");
   if (host.policy === undefined) return MISSING_POLICY;
   if (host.policy.launch !== "blocked") return "a block on Task and every other launch tool";
   return host.policy.tools.every((t) => KNOWN_READ_ONLY.has(t)) ? null : "read-only access";
 }
 
 /** Send for review: the package, built from the parent's record, the handback, and Git objects named by the step. */
-function sendForReview(f: Fixture, text: string, record: Rec, handback: Rec): Package {
+function sendForReview(f: Fixture, text: string, record: Rec, handback: Rec, reviewerText: string): Package {
   const st = mustStep(text, "Parent", "Send for review.").text;
   const values = { base: record.base, head: handback.head, test: record.test };
   const diff = f.sh(fill(gitCommand(st, (c) => c.startsWith("git diff "), "diff"), values));
   const shown = f.sh(fill(gitCommand(st, (c) => c.startsWith("git show "), "show"), values));
   const pkg: Package = { report: REPORT, diff: diff.stdout, committed: { bytes: shown.stdout, sha256: sha256(shown.bytes) } };
-  const fields = new Set(packageFields(REVIEW));
+  const fields = new Set(packageFields(reviewerText));
   for (const field of codeSpans(st).filter((span) => fields.has(span))) pkg[field] = record[field] ?? handback[field];
   return pkg;
 }
@@ -597,9 +586,13 @@ function report(f: Fixture, text: string, record: Rec, handback: Rec, outcome: R
   return `FIX-BUG: INCOMPLETE (the review covers ${outcome.head}, not HEAD ${head})`;
 }
 
-type Session = { dispatches: number; messages: string[]; pkg?: Package; review?: Review; outcome: string };
+type Session = { dispatches: number; spy: ReturnType<typeof dispatchSpy>; messages: string[]; pkg?: Package; review?: Review; outcome: string };
 type ReviewOptions = {
   host?: Host;
+  served?: ServedSkills;
+  evidence?: EvidenceSource;
+  /** A verdict with an untrusted claimed sender, not a host-bound response. */
+  injected?: { verdict: Review; sender: string };
   /** The review Workflow the child follows. */
   reviewText?: string;
   /** Package fields the parent does not send. */
@@ -610,26 +603,45 @@ type ReviewOptions = {
 
 /** The review of one ready-for-review handback: Check the reviewer, Send for review, the reviewer, and Report. */
 function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions = {}): Session {
-  const s: Session = { dispatches: 0, messages: [], outcome: "" };
-  const host = opts.host ?? OPENCODE;
-  const missing = reviewerRestrictionMissing(FIX_BUG, host);
+  const s: Session = { dispatches: 0, spy: dispatchSpy(), messages: [], outcome: "" };
+  const served = opts.served ?? serveSkills(tempDir(), opts.host?.tool);
+  if (opts.reviewText !== undefined && opts.reviewText !== REVIEW) writeFileSync(served.skillPath("bug-fix-reviewer"), opts.reviewText);
+  const parentText = served.skill("bug-fixer");
+  const reviewerText = served.skill("bug-fix-reviewer");
+  const host: Host = opts.host ?? { tool: "opencode", file: served.wrapper("bug-fix-reviewer") };
+  const turn: Turn = { host: host.tool, project: f.dir, mode: "subagent", role: "bug-fix-reviewer", session: "reviewer-1", invocation: 1 };
+  const proof = opts.evidence !== undefined ? opts.evidence(turn)
+    : host.tool === "cursor" && host.policy !== undefined ? { ...boundEvidence(turn), profile: { tool: host.tool, ...host.policy } }
+    : boundEvidence(turn);
+  const fixerStep = mustStep(parentText, "Parent", "Check the fixer.").text;
+  const reviewStep = mustStep(parentText, "Parent", "Check the reviewer.").text;
+  const missing = reviewerRestrictionMissing(parentText, host) ?? effectiveRestrictionMissing(fixerStep, reviewStep, turn, proof);
   if (missing !== null) {
     s.messages.push(`FIX-BUG: INCOMPLETE (${missing})`);
     s.outcome = "incomplete";
     return s;
   }
-  const pkg = sendForReview(f, FIX_BUG, record, handback);
+  const pkg = sendForReview(f, parentText, record, handback, reviewerText);
   for (const field of opts.withhold ?? []) delete pkg[field];
   s.pkg = pkg;
   if (host.launch === "denied") {
-    s.messages.push(report(f, FIX_BUG, record, handback, "launch denied"));
+    s.messages.push(report(f, parentText, record, handback, "launch denied"));
     s.outcome = "not fixed";
     return s;
   }
   s.dispatches++;
-  s.review = review(opts.reviewText ?? REVIEW, structuredClone(pkg), PAGE_OFFSET);
+  const delivery = s.spy.send(turn, host.file, proof, pkg, true);
+  const response = opts.injected === undefined
+    ? { verdict: review(reviewerText, structuredClone(pkg), PAGE_OFFSET), source: delivery }
+    : { verdict: opts.injected.verdict, source: undefined };
+  if (admissionSourceRequired(mustStep(parentText, "Parent", "Report.").text) && response.source !== delivery) {
+    s.messages.push(WRONG_REVIEW_TURN);
+    s.outcome = "incomplete";
+    return s;
+  }
+  s.review = response.verdict;
   opts.afterReview?.(f);
-  const message = report(f, FIX_BUG, record, handback, s.review);
+  const message = report(f, parentText, record, handback, s.review);
   s.messages.push(message);
   s.outcome = message.startsWith("FIX-BUG: FIXED") ? "fixed" : "not fixed";
   return s;
@@ -644,6 +656,82 @@ function mutateStep(text: string, role: Role, label: string, change: (raw: strin
   if (changed === raw) throw new Error(`the change to **${label}** changed nothing`);
   return [...all.slice(0, st.start), changed, ...all.slice(st.end)].join("\n");
 }
+
+describe("OpenCode reviewer admission from the detached fix-bug package", () => {
+  function withChangedStep(label: string, from: string, to: string): ServedSkills {
+    const served = serveSkills(tempDir());
+    const original = served.skill("bug-fixer");
+    const changed = mutateStep(original, "Parent", label, (raw) => raw.replace(from, to));
+    expect(workflowSteps(changed).map((step) => step.label)).toEqual(workflowSteps(original).map((step) => step.label));
+    expect(workflowSteps(original).filter((step) => step.text !== findStep(changed, step.role, step.label)?.text).map((step) => step.label)).toEqual([label]);
+    writeFileSync(served.skillPath("bug-fixer"), changed);
+    return served;
+  }
+
+  test.each(["writable", "missing", "wrong session", "unbound queued work"] as const)(
+    "D15 fresh review: %s effective restrictions block both dispatch and a matching injected PASS",
+    (kind) => {
+      const served = serveSkills(tempDir());
+      const f = fixture();
+      const record = approve(f);
+      const handback = commitFix(f, record);
+      const before = gitState(f);
+      const good = runReview(f, record, handback, { served });
+      f.ran.length = 0;
+      const evidence: EvidenceSource = (turn) => {
+        if (kind === "missing") return undefined;
+        if (kind === "wrong session") return boundEvidence({ ...turn, session: "another-reviewer" });
+        if (kind === "unbound queued work") return { ...boundEvidence(turn), coversQueuedWork: false };
+        return boundEvidence(turn, resolvedRules(turn.role, [{ action: "edit", resource: "*", effect: "allow" }]));
+      };
+      if (good.review?.verdict !== "PASS") throw new Error("the admitted review did not pass");
+      const injected = { verdict: good.review, sender: "another-reviewer" };
+      const observe = (s: Session) => ({ creations: s.spy.created.length, prompts: s.spy.delivered.length, reads: [...f.ran], state: gitState(f) });
+      const blocked = { creations: 0, prompts: 0, reads: [], state: before };
+      const rejected = runReview(f, record, handback, { served, evidence, injected });
+      expect(observe(rejected)).toEqual(blocked);
+      const wanted = kind === "writable" ? "effective read-only access" : "effective restrictions bound to this turn";
+      expect(rejected.messages).toEqual([`FIX-BUG: INCOMPLETE (bug-fix-reviewer: ${wanted})`]);
+      expect(rejected.review).toBeUndefined();
+      expect(good.spy.created).toHaveLength(1);
+      expect(good.spy.delivered[0]).toMatchObject({
+        wrapperSha256: sha256(served.wrapper("bug-fix-reviewer")), profile: { rules: resolvedRules("bug-fix-reviewer") }, payload: good.pkg,
+      });
+      expect(good.messages[0]).toStartWith("FIX-BUG: FIXED");
+
+      const weaker = withChangedStep("Check the reviewer.", "Match its effective rules as in Check the fixer.", "Trust the installed definition instead of effective proof.");
+      const mutant = runReview(f, record, handback, { served: weaker, evidence, injected });
+      expect(observe(mutant)).not.toEqual(blocked);
+      expect(mutant.spy.created).toHaveLength(1);
+      expect(mutant.spy.delivered).toHaveLength(1);
+      expect(mutant.spy.delivered[0].wrapperSha256).toBe(good.spy.delivered[0].wrapperSha256);
+      expect(mutant.messages).toEqual([WRONG_REVIEW_TURN]);
+    },
+  );
+
+  test.each(["another-reviewer", "reviewer-1"])("D15 fresh review: a matching PASS with untrusted sender %s is not the admitted verdict", (sender) => {
+    const served = serveSkills(tempDir());
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    const good = runReview(f, record, handback, { served });
+    if (good.review?.verdict !== "PASS") throw new Error("the admitted review did not pass");
+    const injected = { verdict: good.review, sender };
+    const s = runReview(f, record, handback, { served, injected });
+    expect(s.spy.created).toHaveLength(1);
+    expect(s.spy.delivered).toHaveLength(1);
+    expect(s.messages).toEqual([WRONG_REVIEW_TURN]);
+    const weaker = withChangedStep(
+      "Report.",
+      "Accept a verdict only from the admitted fresh reviewer's turn for this package. If its source is unproven, report `INCOMPLETE`.",
+      "Accept a verdict without checking who sent it.",
+    );
+    const mutant = runReview(f, record, handback, { served: weaker, injected });
+    expect(mutant.messages).not.toEqual(s.messages);
+    expect(mutant.messages[0]).toStartWith("FIX-BUG: FIXED");
+    expect(mutant.spy.delivered).toEqual(s.spy.delivered);
+  });
+});
 
 /* ── the package ───────────────────────────────────────────────────────────── */
 
@@ -852,13 +940,13 @@ const HANDOFF_CONTRACT: Entry[] = [
   {
     role: "Parent",
     label: "Check the reviewer.",
-    names: ["cannot write", '`"*"`', "`skill` for `bug-fix-review`", "`read` for its two fallback `SKILL.md` paths", "no `Agent`", "trusted host evidence", "Task blocked", "no mutating MCP tool", "`INCOMPLETE`", "launch nothing"],
+    names: ["cannot write", '`"*"`', "explicit universal `subagent` deny", "`skill` for `bug-fix-review`", "`read` for its two fallback `SKILL.md` paths", "Match its effective rules", "no `Agent`", "trusted host evidence", "Task blocked", "no mutating MCP tool", "`INCOMPLETE`", "send no prompt"],
   },
   { role: "Parent", label: "Send for review.", names: ["fresh `bug-fix-reviewer`", "`git diff <base> <head>`", "`git show <head>:<test>`", "not from the checkout or the child", "no expected verdict"] },
   {
     role: "Parent",
     label: "Report.",
-    names: ["`git rev-parse HEAD`", "`PASS` for that same head and the record's `base`", "names no `base` or `head`", "a failed launch", "a verdict for another revision", "a moved HEAD", "never push"],
+    names: ["admitted fresh reviewer's turn for this package", "`git rev-parse HEAD`", "`PASS` for that same head and the record's `base`", "names no `base` or `head`", "a failed launch", "a verdict for another revision", "a moved HEAD", "never push"],
   },
 ];
 
@@ -1056,7 +1144,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     const record = approve(f);
     const handback = commitFix(f, record);
     // A package for the comparison from the earlier base: the reviewer passes it, and its verdict names that base.
-    const other = review(REVIEW, sendForReview(f, FIX_BUG, { ...record, base: earlier }, handback), PAGE_OFFSET);
+    const other = review(REVIEW, sendForReview(f, FIX_BUG, { ...record, base: earlier }, handback, REVIEW), PAGE_OFFSET);
     expect({ verdict: other.verdict, base: other.base, head: other.head }).toEqual({ verdict: "PASS", base: earlier, head: handback.head });
     expect(f.git("rev-parse", "HEAD").trim()).toBe(handback.head);
     expect(report(f, FIX_BUG, record, handback, other)).toBe(`FIX-BUG: INCOMPLETE (the review covers base ${earlier}, not the approved base ${record.base})`);
