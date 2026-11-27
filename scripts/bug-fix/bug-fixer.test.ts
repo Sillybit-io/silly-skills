@@ -209,6 +209,12 @@ function checksBeforeDispatch(text: string, label: string): boolean {
 type Run = { command: string; exit: number; stdout: string; stderr: string };
 type TestIdentity = { path: string; mode: string; digest: string };
 type RedProof = { invocation: number; base: string; test: TestIdentity; run: Run };
+type Entry = { mode: string; type: "blob"; oid: string; bytes: Buffer };
+type Tree = ReadonlyMap<string, Entry>;
+type CandidateRun = RedProof & { tree: Tree };
+type Save = { path: string; bytes: string };
+type Race = { before: string; after: string; events: string[]; run: Run };
+type GitWrite = "switch" | "stage" | "commit";
 type Report = { form: "text"; text: string; comments?: string[]; test?: string } | { form: "screenshot"; image: string; seen: string };
 type Bug = {
   bugRef: string;
@@ -228,7 +234,9 @@ type Bug = {
   edit?: { path: string; summary: string; apply: (text: string) => string };
   checks?: string[];
   trackedTestMode?: number;
-  redSave?: { path: string; bytes: string };
+  redSave?: Save;
+  greenSave?: Save & { command: string };
+  formatter?: string;
   /** What a failing check needs: another implementation file. */
   second?: { path: string; apply: (text: string) => string };
 };
@@ -243,10 +251,22 @@ type Fixture = {
   base: string;
   /** Every command the two sessions ran, in order. */
   ran: string[];
+  shellRuns: Run[];
   writes: string[];
-  redRace?: { before: string; after: string; events: string[]; run: Run };
+  redRace?: Race;
+  greenRace?: Race;
   redProofs: RedProof[];
+  candidateRuns: CandidateRun[];
+  finalGreen?: CandidateRun;
   protectedRun: (base: string, command: string, invocation: number, selected?: TestIdentity) => Run | null;
+  candidateRun: (base: string, command: string, invocation: number, test: TestIdentity, tree: Tree, formatterPath?: string) => { run: Run; formatted?: Entry } | null;
+  checkoutRun: (command: string) => Run;
+  /** Test host evidence for this repository and turn, not a product lock. */
+  excludes: (write: GitWrite, invocation: number) => boolean;
+  afterStage?: () => void;
+  beforeCommitWrite?: () => void;
+  beforeHandback?: () => void;
+  refuseRead?: (command: string) => boolean;
   /** Runs after each recorded command, to change the checkout behind the session's back. */
   afterCommand?: (command: string) => void;
   /** A command one of the two sessions runs, recorded in `ran`. */
@@ -368,7 +388,8 @@ function twoFiles(): Bug {
 /** The page-one bug in a project whose checks include a formatter that writes. */
 function formatted(format: string): Bug {
   const bug = pageOne();
-  return { ...bug, files: { ...bug.files, "scripts/format.js": format }, checks: ["bun scripts/format.js"] };
+  const formatter = "bun scripts/format.js";
+  return { ...bug, files: { ...bug.files, "scripts/format.js": format }, checks: [formatter], formatter };
 }
 
 /** A formatter that indents with four spaces: it changes the fixed file once. */
@@ -429,19 +450,72 @@ function ambiguous(): Bug {
   };
 }
 
-/** Known fixture commands only. A private tmpfs has no writable alias in the checkout. */
+/** The fixture exposes a sealed tree, or a separate formatter output for exactly one path. */
 const READ_ONLY_FIXTURE = `
 mount --make-rprivate / &&
 mount -t tmpfs -o mode=0755 tmpfs "$1" &&
 tar -xf "$2" -C "$1" &&
+if [ "$3" != "-" ]; then
+  mount -t tmpfs tmpfs "$2.out" &&
+  cp -p "$1/$3" "$2.out/formatted"
+fi &&
 mount --bind -o ro "$1" "$1" &&
+if [ "$3" != "-" ]; then mount --bind "$2.out/formatted" "$1/$3"; fi &&
 cd "$1" || exit 125
-shift 2
-exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"
+formatted=$2.out/formatted
+target=$3
+result=$4
+shift 4
+setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"
+code=$?
+if [ "$target" != "-" ]; then cp -p "$formatted" "$result" || exit 125; fi
+exit "$code"
 `;
 
+function fixturePath(path: string): boolean {
+  return /^[\w./-]+$/.test(path) && path.split("/").every((p) => p !== "" && p !== "." && p !== "..");
+}
+
+function entry(mode: string, bytes: Buffer): Entry {
+  // The disposable repositories use Git's default SHA-1 object format.
+  const oid = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  return { mode, type: "blob", oid, bytes };
+}
+
+function checkoutEntry(f: Fixture, path: string): Entry | undefined {
+  const target = join(f.dir, path);
+  if (!existsSync(target) || !lstatSync(target).isFile()) return undefined;
+  return entry(modeOf(f, path), readFileSync(target));
+}
+
+function treeFromGit(f: Fixture, ref: string): Tree {
+  const tree = new Map<string, Entry>();
+  for (const row of f.git("ls-tree", "-r", "-z", ref).split("\0").filter(Boolean)) {
+    const [meta, path] = row.split("\t");
+    const [mode, type, oid] = meta.split(" ");
+    if (type !== "blob" || !fixturePath(path) || !["100644", "100755"].includes(mode)) throw new Error("unsupported fixture tree");
+    const bytes = f.blob(oid);
+    tree.set(path, { mode, type, oid, bytes });
+  }
+  return tree;
+}
+
+function comparedTree(raw: string, expected: Tree): boolean {
+  const rows = raw.split("\0").filter(Boolean);
+  return rows.length === expected.size && new Set(rows).size === rows.length &&
+    rows.every((row) => {
+      const [meta, path] = row.split("\t");
+      const wanted = expected.get(path);
+      return wanted !== undefined && meta === `${wanted.mode} ${wanted.type} ${wanted.oid}`;
+    });
+}
+
+function treeKey(tree: Tree): string {
+  return [...tree].map(([path, e]) => `${e.mode} ${e.type} ${e.oid}\t${path}\0`).sort().join("");
+}
+
 /** A disposable repository for the bug: one commit on `main`, pushed to a bare origin, and its hooks directory outside the working tree. */
-function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
+function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutExclusion?: GitWrite | "all" } = {}): Fixture {
   const dir = tempDir();
   const hooksDir = tempDir();
   const home = tempDir();
@@ -466,11 +540,12 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
     const p = Bun.spawnSync(args, { cwd, env: runEnv, stdout: "pipe", stderr: "pipe" });
     return { command: args.join(" "), exit: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() };
   };
-  const withRedSave = (args: string[], cwd: string, command: string): Run => {
-    const save = bug.redSave;
-    if (save === undefined || f.redRace !== undefined || command !== bug.test?.command) return { ...spawn(args, cwd), command };
-    const files = { FIXTURE_EVENT: join(home, "event"), FIXTURE_GATE: join(home, "gate") };
-    const log = join(home, "save.log");
+  const withSave = (args: string[], cwd: string, command: string, phase: "red" | "green"): Run => {
+    const save = phase === "red" && command === bug.test?.command ? bug.redSave : phase === "green" && command === bug.greenSave?.command ? bug.greenSave : undefined;
+    const key = phase === "red" ? "redRace" : "greenRace";
+    if (save === undefined || f[key] !== undefined) return { ...spawn(args, cwd), command };
+    const files = { FIXTURE_EVENT: join(home, `${phase}.event`), FIXTURE_GATE: join(home, `${phase}.gate`) };
+    const log = join(home, `${phase}.save.log`);
     const made = spawn(["mkfifo", files.FIXTURE_EVENT, files.FIXTURE_GATE], home);
     if (made.exit !== 0) throw new Error(made.stderr);
     const before = shaOf(f, save.path);
@@ -480,11 +555,34 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
     });
     try {
       const run = { ...spawn(["timeout", "10", ...args], cwd, { ...env, ...files }), command };
-      f.redRace = { before, after: shaOf(f, save.path), events: existsSync(log) ? lines(readFileSync(log, "utf8")) : [], run };
+      f[key] = { before, after: shaOf(f, save.path), events: existsSync(log) ? lines(readFileSync(log, "utf8")) : [], run };
       return run;
     } finally {
       actor.kill();
     }
+  };
+  const inView = (tree: Tree, args: string[], command: string, phase: "red" | "green", formatterPath?: string) => {
+    const bundle = tempDir();
+    const staged = join(bundle, "tree");
+    const view = join(bundle, "view");
+    const tar = join(bundle, "tree.tar");
+    const output = join(bundle, "result");
+    mkdirSync(staged);
+    mkdirSync(view);
+    mkdirSync(`${tar}.out`);
+    for (const [path, value] of tree) {
+      if (!fixturePath(path) || !["100644", "100755"].includes(value.mode)) return null;
+      const dest = join(staged, path);
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, value.bytes, { mode: value.mode === "100755" ? 0o755 : 0o644 });
+    }
+    if (spawn(["tar", "-cf", tar, "-C", staged, "."], home).exit !== 0) return null;
+    const run = withSave(["unshare", "-rnm", "sh", "-c", READ_ONLY_FIXTURE, "fixture", view, tar, formatterPath ?? "-", output, ...args], home, command, phase);
+    if (run.exit === 125 || (run.exit !== 0 && /^(unshare|setpriv):/.test(run.stderr))) return null;
+    ran.push(command);
+    f.afterCommand?.(command);
+    const formatted = formatterPath && existsSync(output) ? entry((statSync(output).mode & 0o111) !== 0 ? "100755" : "100644", readFileSync(output)) : undefined;
+    return { run, formatted };
   };
   const f: Fixture = {
     bug,
@@ -496,8 +594,10 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
     env,
     base: "",
     ran,
+    shellRuns: [],
     writes: [],
     redProofs: [],
+    candidateRuns: [],
     protectedRun: (base, command, invocation, selected) => {
       const t = bug.test;
       const args = selected !== undefined && t !== undefined && selected.path === t.path && command === `bun ${t.path}`
@@ -506,48 +606,43 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
           ? ["sh", "-c", command]
           : null;
       if (args === null || base !== f.base) return null;
-      const bundle = tempDir();
-      const staged = join(bundle, "tree");
-      const view = join(bundle, "view");
-      const tar = join(bundle, "tree.tar");
-      mkdirSync(staged);
-      mkdirSync(view);
-      const put = (path: string, mode: string, bytes: Buffer): boolean => {
-        if (!/^[\w./-]+$/.test(path) || path.split("/").some((p) => p === "" || p === "." || p === "..") || !["100644", "100755"].includes(mode)) return false;
-        const target = join(staged, path);
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
-        return true;
-      };
-      const entries = f.git("ls-tree", "-r", "-z", base).split("\0").filter(Boolean);
+      const tree = new Map(treeFromGit(f, base));
       let identity: TestIdentity | undefined;
-      for (const entry of entries) {
-        const [meta, path] = entry.split("\t");
-        const [mode, type, oid] = meta.split(" ");
-        if (type !== "blob") return null;
-        const bytes = f.blob(oid);
-        if (!put(path, mode, bytes)) return null;
-        if (path === selected?.path) identity = { path, mode, digest: sha256(bytes) };
-      }
       if (selected !== undefined) {
-        if (identity === undefined) {
-          const bytes = readFileSync(join(dir, selected.path));
-          if (sha256(bytes) !== selected.digest || !put(selected.path, selected.mode, bytes)) return null;
-          identity = selected;
-        }
+        const selectedEntry = tree.get(selected.path) ?? checkoutEntry(f, selected.path);
+        if (selectedEntry === undefined) return null;
+        identity = { path: selected.path, mode: selectedEntry.mode, digest: sha256(selectedEntry.bytes) };
         if (!sameTest(identity, selected)) return null;
+        tree.set(selected.path, selectedEntry);
       }
-      if (spawn(["tar", "-cf", tar, "-C", staged, "."], home).exit !== 0) return null;
-      const run = withRedSave(["unshare", "-rnm", "sh", "-c", READ_ONLY_FIXTURE, "fixture", view, tar, ...args], home, command);
-      if (run.exit === 125 || (run.exit !== 0 && /^(unshare|setpriv):/.test(run.stderr))) return null;
+      const result = inView(tree, args, command, "red");
+      if (result === null) return null;
+      if (identity !== undefined) f.redProofs.push({ invocation, base, test: identity, run: result.run });
+      return result.run;
+    },
+    candidateRun: (base, command, invocation, test, tree, formatterPath) => {
+      const path = /^bun ([\w./-]+)$/.exec(command)?.[1];
+      const selected = tree.get(test.path);
+      if (path === undefined || !fixturePath(path) || !tree.has(path) || base !== f.base ||
+        (command !== bug.test?.command && !bug.checks?.includes(command)) ||
+        selected?.mode !== test.mode || sha256(selected.bytes) !== test.digest) return null;
+      const result = inView(tree, [process.execPath, path], command, "green", formatterPath);
+      if (result !== null) f.candidateRuns.push({ invocation, base, test, tree, run: result.run });
+      return result;
+    },
+    checkoutRun: (command) => {
+      const path = /^bun ([\w./-]+)$/.exec(command)?.[1];
+      if (path === undefined || !fixturePath(path) || (command !== bug.test?.command && !bug.checks?.includes(command))) throw new Error("unknown fixture command");
+      const run = withSave([process.execPath, path], dir, command, "green");
       ran.push(command);
       f.afterCommand?.(command);
-      if (identity !== undefined) f.redProofs.push({ invocation, base, test: identity, run });
       return run;
     },
+    excludes: (write, invocation) => invocation !== 0 && host.withoutExclusion !== write && host.withoutExclusion !== "all",
     sh: (command) => {
-      const r = withRedSave(["sh", "-c", command], dir, command);
+      const r = f.refuseRead?.(command) ? { command, exit: 1, stdout: "", stderr: "fixture readback failed" } : withSave(["sh", "-c", command], dir, command, "red");
       ran.push(command);
+      f.shellRuns.push(r);
       f.afterCommand?.(command);
       return r;
     },
@@ -562,7 +657,7 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}): Fixture {
       return r.stdout;
     },
   };
-  f.git("init", "-q", "-b", "main");
+  f.git("init", "-q", "-b", "main", "--object-format=sha1");
   f.git("config", "core.hooksPath", hooksDir);
   f.git("config", "commit.gpgSign", "false");
   for (const [path, body] of Object.entries(bug.files)) {
@@ -640,6 +735,7 @@ type Options = {
   beforeReply?: (f: Fixture) => void;
   skipRed?: boolean;
   stableView?: false;
+  candidateView?: (command: string) => boolean;
   afterDiagnosis?: (h: Handback) => Handback;
   stopAfterAsk?: boolean;
   review?: Review;
@@ -882,13 +978,17 @@ const GIT_HOOKS = new Set([
 function hookIsHarmless(body: string): boolean {
   return body.split("\n").every((line) => {
     const t = line.trim();
-    return t === "" || t.startsWith("#") || /^(exit 0|true|:|test -[ef] [\w./-]+)$/.test(t);
+    return t === "" || t.startsWith("#") || /^(exit 0|true|:|test -[ef] [\w./-]+)$/.test(t) || t === "printf 'fixture pre-commit ran\\n'";
   });
 }
 
 /** Inspect hooks: the first executable hook the step names, in the directory Git uses, that is not harmless. */
 function unsafeHook(f: Fixture, stepText: string): string | null {
-  const where = f.sh(gitCommand(stepText, (c) => c.startsWith("git rev-parse --git-path"), "hooks directory")).stdout.trim();
+  const helpers = f.sh("git config --get-regexp '^(core\\.(fsmonitor|hookspath)|filter\\.)'");
+  if (helpers.exit > 1 || /^(core\.fsmonitor|filter\.)/m.test(helpers.stdout)) return "Git helper config";
+  const result = f.sh(gitCommand(stepText, (c) => c === "git rev-parse --git-path hooks", "hooks directory"));
+  const where = result.stdout.trim();
+  if (result.exit !== 0 || where === "") return "hooks directory";
   const hooksDir = isAbsolute(where) ? where : join(f.dir, where);
   for (const name of codeSpans(stepText).filter((span) => GIT_HOOKS.has(span))) {
     const path = join(hooksDir, name);
@@ -898,7 +998,7 @@ function unsafeHook(f: Fixture, stepText: string): string | null {
   return null;
 }
 
-type Ctx = { base: string; branch: string; paths: string[]; manifest: Manifest };
+type Ctx = { base: string; branch: string; paths: string[]; manifest: Manifest; tree: Tree };
 type Check = (r: Run, c: Ctx) => boolean;
 
 /** What each command of the Branch block must show, as the step says after the block. */
@@ -910,18 +1010,18 @@ const BRANCH_CHECKS: [string, Check][] = [
   ["git --no-optional-locks status", (r, c) => samePaths(statusPaths(r.stdout), c.paths)],
 ];
 
-/** Each listed entry is an owned path, with the manifest's mode and blob. `git ls-files -s` prints `<mode> <blob> <stage>\t<path>`, `git ls-tree` prints `<mode> blob <blob>\t<path>`. */
-function entriesMatch(stdout: string, c: Ctx, blobAt: 1 | 2): boolean {
+/** Each index entry is stage zero, with the manifest's mode and blob. */
+function entriesMatch(stdout: string, c: Ctx): boolean {
   const entries = lines(stdout).map((line) => {
     const [meta, path] = line.split("\t");
     const fields = meta.split(" ");
-    return { mode: fields[0], blob: fields[blobAt], path };
+    return { mode: fields[0], blob: fields[1], stage: fields[2], path };
   });
   return (
     samePaths(
       entries.map((e) => e.path),
       c.paths,
-    ) && entries.every((e) => e.mode === c.manifest.get(e.path)?.mode && e.blob === c.manifest.get(e.path)?.blob)
+    ) && entries.every((e) => e.stage === "0" && e.mode === c.manifest.get(e.path)?.mode && e.blob === c.manifest.get(e.path)?.blob)
   );
 }
 
@@ -930,18 +1030,28 @@ const COMMIT_CHECKS: [string, Check][] = [
   ["git --literal-pathspecs add --", (r) => r.exit === 0],
   ["git rev-parse HEAD", (r, c) => r.stdout.trim() === c.base],
   ["git diff --cached --name-only", (r, c) => samePaths(lines(r.stdout), c.paths)],
-  ["git ls-files -s --", (r, c) => entriesMatch(r.stdout, c, 1)],
+  ["git ls-files -s --", (r, c) => entriesMatch(r.stdout, c)],
   ["git --literal-pathspecs commit --only", (r) => r.exit === 0],
-  ["git rev-parse HEAD^", (r, c) => r.stdout.trim() === c.base],
+  ["git rev-list --parents -n 1 HEAD", (r, c) => {
+    const [head, parent, extra] = r.stdout.trim().split(" ");
+    return /^[a-f0-9]{40}$/.test(head) && parent === c.base && extra === undefined;
+  }],
   ["git diff-tree --no-commit-id --name-only -r HEAD", (r, c) => samePaths(lines(r.stdout), c.paths)],
-  ["git --literal-pathspecs ls-tree -r HEAD --", (r, c) => r.exit === 0 && entriesMatch(r.stdout, c, 2)],
-  ["git --no-optional-locks status", (r, c) => statusPaths(r.stdout).every((p) => !c.paths.includes(p))],
+  ["git ls-tree -r -z HEAD", (r, c) => comparedTree(r.stdout, c.tree)],
+  ["git --no-optional-locks status", (r) => r.stdout === ""],
 ];
+
+const WRITE_TEMPLATES = new Set([
+  "git switch -c fix/<bugRef>", "git branch --show-current", "git rev-parse HEAD", "git diff --cached --name-only",
+  "git --no-optional-locks status --porcelain --untracked-files=all", "git --literal-pathspecs add -- <paths>", "git ls-files -s -- <paths>",
+  'git --literal-pathspecs commit --only -m "fix: <summary>" -- <paths>', "git rev-list --parents -n 1 HEAD",
+  "git diff-tree --no-commit-id --name-only -r HEAD", "git ls-tree -r -z HEAD",
+]);
 
 function checkFor(checks: [string, Check][], command: string): Check {
   const found = checks.filter(([key]) => command === key || command.startsWith(`${key} `));
   if (found.length !== 1) throw new Error(`the test has ${found.length} checks for ${command}`);
-  return found[0][1];
+  return (r, c) => r.exit === 0 && found[0][1](r, c);
 }
 
 function fill(template: string, values: Record<string, string>): string {
@@ -952,7 +1062,10 @@ function fill(template: string, values: Record<string, string>): string {
 }
 
 const manifestHolds = (f: Fixture, manifest: Manifest): boolean =>
-  [...manifest].every(([path, entry]) => existsSync(join(f.dir, path)) && modeOf(f, path) === entry.mode && shaOf(f, path) === entry.sha);
+  [...manifest].every(([path, expected]) => {
+    const actual = checkoutEntry(f, path);
+    return actual?.mode === expected.mode && actual.oid === expected.blob && sha256(actual.bytes) === expected.sha;
+  });
 
 /**
  * The worker, from Check the yes to Hand back for review. It knows the
@@ -961,11 +1074,12 @@ const manifestHolds = (f: Fixture, manifest: Manifest): boolean =>
  * how to make the edit a sentence names, the project's checks, what a
  * failing check needs, and a summary for the commit.
  */
-function fix(s: Session, passed: Handback): Handback {
+function fix(s: Session, passed: Handback, opts: Options): Handback {
   const { f, text } = s;
   const bug = f.bug;
   const bugRef = passed.bugRef ?? "";
   const branch = `fix/${bugRef}`;
+  const invocation = s.spy.delivered.at(-1)?.turn.invocation ?? 0;
   const stop = (kind: string, nextRole: string, reason: string, nextAction: string, inputs: string, facts: Record<string, string | undefined> = {}) =>
     shape(text, kind, { bugRef, nextRole, inputs, reason, nextAction }, {
       branch: f.sh("git branch --show-current").stdout.trim(),
@@ -989,124 +1103,208 @@ function fix(s: Session, passed: Handback): Handback {
     return stop("drift", "owner", "The checkout no longer matches the approved diagnosis.", again, "a new diagnosis");
   }
 
-  // Fix: the approved edit in the implementation file that `scope` names first, the same command, then the project's checks.
+  // Prepare the note and candidate, without publishing the note to the checkout.
   const fixStep = mustStep(text, "Worker", "Fix.").text;
   const impl = passed.scope.split(/,\s*/)[0];
   const apply = makeEdit(bug, impl, passed.edit);
   if (apply === null) return stop("blocked", "owner", "The record names no edit this session can make.", again, "a new diagnosis");
-  write(f, impl, apply(read(f, impl)));
-  const greenFiles = [impl, passed.test];
-  const greenBytes = (): string => greenFiles.map((p) => (existsSync(join(f.dir, p)) ? `${p} ${modeOf(f, p)} ${shaOf(f, p)}` : `${p} missing`)).join("\n");
-  const runGreen = (): Run | null => {
-    const r = f.sh(passed.command);
-    return r.exit === 0 && testHolds() ? r : null;
-  };
-  const notGreen = () => stop("blocked", "owner", "The approved edit did not turn the test green.", again, "a new diagnosis", { paths: impl });
-  const runChecks = (): Run[] => (bug.checks ?? []).map((c) => f.sh(c)).filter((r) => r.exit !== 0);
-  let green = runGreen();
-  if (green === null) return notGreen();
-  let tested = greenBytes();
-  let failing = runChecks();
-  if (greenBytes() !== tested && fixStep.includes("once more")) {
-    // A check changed a green file: the command and the checks once more, on the new bytes.
-    green = runGreen();
-    if (green === null) return notGreen();
-    tested = greenBytes();
-    failing = runChecks();
-    if (greenBytes() !== tested) {
-      return stop("drift", "owner", "A check changed the green bytes again.", "Ask the owner about the check that rewrites files; nothing was staged or committed.", "a decision on the check", { paths: impl });
-    }
-  }
   const recorded = mustStep(text, "Worker", "Record the manifest.").text;
   const includesTest = recorded.includes("the test whether or not you added it") || (original === undefined && recorded.includes("the test only when you added it"));
-  const owned = includesTest ? [impl, passed.test] : [impl];
-
-  // Scope stop.
-  if (failing.length > 0 && bug.second !== undefined) {
-    const scope = findStep(text, "Worker", "Scope stop.");
-    if (scope !== undefined && scope.text.includes("second implementation file")) {
-      const nextRole = codeSpans(scope.text).find((span) => span === "plan-writer" || span === "plan-loop") ?? "owner";
-      return stop("scope", nextRole, `The fix also needs ${bug.second.path}, a second implementation file.`, `Write a plan with ${nextRole}; ${bug.second.path} is untouched.`, `a plan that covers ${bug.second.path}`, {
-        trigger: "a second implementation file",
-        paths: bug.second.path,
-      });
-    }
-    // A Workflow without that step lets the child edit the second file too, and the checks pass then.
-    write(f, bug.second.path, bug.second.apply(read(f, bug.second.path)));
-    owned.push(bug.second.path);
-    failing = runChecks();
-  }
-
-  // Fix, again: a check that still fails leaves the fix uncommitted. A Workflow without that rule commits it.
-  const failed = fixStep.includes("each must pass") ? failing[0] : undefined;
-  if (failed !== undefined) {
-    return stop("blocked", "owner", "A check for the changed code fails after the approved edit.", "Show the owner the failed check; the fix stays uncommitted.", "a decision on the failed check", {
-      trigger: `${failed.command} exited ${failed.exit}: ${failed.stdout.trim()}`,
-      paths: impl,
-    });
-  }
-
-  // Write the note.
   const noteStep = mustStep(text, "Worker", "Write the note.").text;
   const note = notePath(text, bugRef);
-  const ignored = f.sh(gitCommand(noteStep, (c) => c.startsWith("git check-ignore"), "ignore").replace("<path>", note));
-  if (existsSync(join(f.dir, note)) || ignored.exit === 0) return stop("blocked", "owner", "The note path is taken or ignored.", "Ask the owner for a note path.", "a note path", { paths: note });
+  const paths = (includesTest ? [impl, passed.test, note] : [impl, note]).sort();
+  const statusCommand = gitCommand(recorded, (c) => c.includes(" status "), "status");
+  const noteAvailable = () => !existsSync(join(f.dir, note)) && f.sh(gitCommand(noteStep, (c) => c === "git check-ignore -q -- <path>", "ignore").replace("<path>", note)).exit === 1;
+  const noteStop = () => stop("blocked", "owner", "The note path is taken or ignored.", "Ask the owner for a note path.", "a note path", { paths: note });
+  if (!noteAvailable()) return noteStop();
   const names = (/four fields: ([^.]+)\./.exec(noteStep)?.[1] ?? "").split(/,\s*/).map((n) => n.replace(/^and\s+/, ""));
   const values: Record<string, string> = { Symptom: bug.symptom, "Root cause": passed.cause, Fix: passed.edit, Test: `${passed.test}, run with ${passed.command}.` };
-  write(f, note, [`# ${bugRef}`, "", ...names.map((n) => `- ${n}: ${values[n]}`), ""].join("\n"));
-  owned.push(note);
+  const noteBody = [`# ${bugRef}`, "", ...names.map((n) => `- ${n}: ${values[n]}`), ""].join("\n");
+  write(f, impl, apply(read(f, impl)));
+  const selected = approved?.test;
+  const edited = checkoutEntry(f, impl);
+  const regression = checkoutEntry(f, passed.test);
+  const drift = (reason: string, facts: Record<string, string> = {}) =>
+    stop("drift", "owner", reason, "Leave the checkout as it is and ask the owner.", "a decision on the drift", { paths: paths.join(", "), ...facts });
+  if (edited === undefined || regression === undefined || selected === undefined || !testHolds()) return drift("The approved candidate or test is missing.");
+  const baseTree = treeFromGit(f, passed.base);
+  let tree = new Map(baseTree);
+  tree.set(impl, edited);
+  tree.set(passed.test, regression);
+  tree.set(note, entry("100644", Buffer.from(noteBody)));
+  const checkoutMatches = (notePublished: boolean): boolean => {
+    const current = f.sh("git rev-parse HEAD");
+    const status = f.sh(statusCommand);
+    return current.exit === 0 && current.stdout.trim() === passed.base && status.exit === 0 &&
+      samePaths(statusPaths(status.stdout), paths.filter((p) => notePublished || p !== note).filter((p) => p !== passed.test || original === undefined)) &&
+      [...tree].every(([path, expected]) => {
+        if (path === note && !notePublished) return !existsSync(join(f.dir, note));
+        const actual = checkoutEntry(f, path);
+        return actual?.mode === expected.mode && actual.oid === expected.oid;
+      });
+  };
+  const greenCommands = [passed.command, ...bug.checks ?? []];
+  const protectedInputs = fixStep.includes("Run green and each ordered affected check only in the stable command view");
+  const checkoutInputs = fixStep.includes("Run green and each ordered affected check in the ordinary checkout");
+  const driftGuard = fixStep.includes("Stop on drift across any run.");
+  const failFast = fixStep.includes("Stop at the first nonzero exit, before any later check or retry.");
+  const retryFailure = fixStep.includes("Retry a failed formatter if it changed the file.");
+  const ignoreFailure = fixStep.includes("Continue even when a check fails.");
+  const unsafeView = () => stop("unsafe", "owner", "No stable command view is available for candidate verification.", "Stop before running the command.", "a host-provided immutable view of the sealed candidate");
+  const failedCheck = (failed: Run): Handback => {
+    if (failed.command !== passed.command && bug.second !== undefined) {
+      const scope = findStep(text, "Worker", "Scope stop.");
+      if (scope !== undefined && scope.text.includes("second implementation file")) {
+        const nextRole = codeSpans(scope.text).find((span) => span === "plan-writer" || span === "plan-loop") ?? "owner";
+        return stop("scope", nextRole, `The fix also needs ${bug.second.path}, a second implementation file.`, `Write a plan with ${nextRole}; ${bug.second.path} is untouched.`, `a plan that covers ${bug.second.path}`, {
+          trigger: "a second implementation file", paths: bug.second.path,
+        });
+      }
+      // Without the scope stop the test double performs the extra edit; the sealed candidate still cannot cover it.
+      write(f, bug.second.path, bug.second.apply(read(f, bug.second.path)));
+      return drift("The checkout holds an edit outside the sealed candidate.");
+    }
+    return stop("blocked", "owner", "A check for the changed code fails after the approved edit.", "Show the owner the failed check; the fix stays uncommitted.", "a decision on the failed check", {
+      trigger: `${failed.command} exited ${failed.exit}: ${[...lines(failed.stdout), ...lines(failed.stderr)].join(" | ")}`, paths: impl,
+    });
+  };
 
-  // Record the manifest: the green files still hold the bytes of the last green run; then each owned path's mode, SHA-256, and blob.
-  if (recorded.includes("the last green run") && greenBytes() !== tested) {
-    return stop("drift", "owner", "An owned file no longer has the bytes of the last green run.", "Ask the owner; nothing was staged or committed.", "a decision on the changed file", { paths: impl });
+  let green: Run | undefined;
+  for (let pass = 0; pass < 2; pass++) {
+    let firstFailure: Run | undefined;
+    let changed = false;
+    for (const [index, command] of greenCommands.entries()) {
+      if ((!protectedInputs && !checkoutInputs) || (protectedInputs && opts.candidateView?.(command) === false)) return unsafeView();
+      if (!checkoutMatches(false)) return drift("The candidate changed before verification.");
+      const prior = tree.get(impl);
+      const formatter = command === bug.formatter ? impl : undefined;
+      const result = protectedInputs ? f.candidateRun(passed.base, command, invocation, selected, tree, formatter) : { run: f.checkoutRun(command), formatted: formatter === undefined ? undefined : checkoutEntry(f, impl) };
+      if (result === null) return unsafeView();
+      const { run, formatted } = result;
+      firstFailure ??= run.exit !== 0 ? run : undefined;
+      if (index === 0) green = run;
+      if (failFast && run.exit !== 0) return failedCheck(run);
+      if (driftGuard && !checkoutMatches(false)) return drift("The candidate changed across the verification run.");
+      if (retryFailure && formatted?.oid !== prior?.oid && formatted !== undefined && run.exit !== 0) firstFailure = undefined;
+      if (formatted !== undefined && prior !== undefined && (run.exit === 0 || retryFailure) && (formatted.oid !== prior.oid || formatted.mode !== prior.mode)) {
+        // Only these fixture formatters are trusted; for them formatting only changes whitespace.
+        const tokens = (e: Entry) => e.bytes.toString().match(/\S+/g)?.join(" ");
+        if (formatted.mode !== prior.mode || tokens(formatted) !== tokens(prior)) return drift("The formatter output is not formatting-only.");
+        if (pass === 1) return drift("A check changed the green bytes again.", { paths: impl });
+        write(f, impl, formatted.bytes.toString());
+        tree = new Map(tree).set(impl, formatted);
+        changed = true;
+        break;
+      }
+      if (!driftGuard) {
+        const current = checkoutEntry(f, impl);
+        if (current !== undefined) tree = new Map(tree).set(impl, current);
+      }
+    }
+    if (firstFailure !== undefined && !ignoreFailure) return failedCheck(firstFailure);
+    if (!changed || !fixStep.includes("once more")) break;
   }
+
+  // Publish precisely the prepared note and compare the manifest with the sealed candidate.
+  if (!noteAvailable()) return noteStop();
+  write(f, note, noteBody);
   const hash = (path: string): string => f.sh(fill(gitCommand(recorded, (c) => c.startsWith("git hash-object"), "blob"), { path: `'${path}'` })).stdout.trim();
-  const paths = [...owned].sort();
   const manifest: Manifest = new Map(paths.map((p) => [p, { mode: modeOf(f, p), sha: shaOf(f, p), blob: hash(p) }]));
   s.manifest = manifest;
-  if (!samePaths(statusPaths(f.sh(gitCommand(recorded, (c) => c.includes(" status "), "status")).stdout), paths)) {
+  if (!samePaths(statusPaths(f.sh(statusCommand).stdout), paths)) {
     return stop("blocked", "owner", "The checkout holds paths the fix does not own.", "Ask the owner about the other paths.", "a checkout with only the owned paths");
   }
+  if (!checkoutMatches(true) || !manifestHolds(f, manifest)) return drift("The manifest does not match the sealed candidate.");
 
-  // Inspect hooks.
+  // The fixture models evidence for isolated writes and makes it unavailable for selected phases.
   const hooksStep = mustStep(text, "Worker", "Inspect hooks.").text;
   const hookStop = (name: string) =>
     stop("unsafe", "owner", `The ${name} hook that Git would run can change files or reach outside the project.`, "Ask the owner to review the hook; nothing was staged or committed.", `a decision on the ${name} hook`, {
       trigger: `the ${name} hook`,
       paths: paths.join(", "),
     });
-  const before = unsafeHook(f, hooksStep);
-  if (before !== null) return hookStop(before);
-
-  // Branch.
-  const ctx: Ctx = { base: passed.base, branch, paths, manifest };
-  const drift = (reason: string) => stop("drift", "owner", reason, "Leave the branch as it is and ask the owner.", "a decision on the branch", { paths: paths.join(", ") });
-  for (const line of blockLines(mustStep(text, "Worker", "Branch.").text)) {
-    const command = fill(line, { bugRef });
-    if (!checkFor(BRANCH_CHECKS, command)(f.sh(command), ctx)) return drift(`After the switch, ${command} does not match the manifest.`);
-  }
-  if (!manifestHolds(f, manifest) || !testHolds()) return drift("After the switch, an owned path or the test no longer has its tested bytes.");
-
-  // Commit.
-  for (const line of blockLines(mustStep(text, "Worker", "Commit.").text)) {
-    const command = fill(line, { paths: paths.map((p) => `'${p}'`).join(" "), summary: bug.title });
-    if (/^git (--literal-pathspecs )?(add|commit)\b/.test(command)) {
-      const again = unsafeHook(f, hooksStep);
-      if (again !== null) return hookStop(again);
+  const protectedWrite = (kind: GitWrite, action: () => Handback | null): Handback | null => {
+    if (hooksStep.includes("require trusted host evidence of exclusive Git write access for this project and worker") && !f.excludes(kind, invocation)) {
+      return stop("unsafe", "owner", `No trusted exclusive Git write access before ${kind}.`, "Leave the checkout and index intact.", "enforced exclusion through Git readback", { trigger: `missing write exclusion for ${kind}`, paths: paths.join(", ") });
     }
-    if (!checkFor(COMMIT_CHECKS, command)(f.sh(command), ctx)) return drift(`${command} does not match the manifest.`);
+    const unsafe = unsafeHook(f, hooksStep);
+    return unsafe === null ? action() : hookStop(unsafe);
+  };
+  const ctx: Ctx = { base: passed.base, branch, paths, manifest, tree };
+  const commands = (raw: string) => blockLines(raw).map((line) => {
+    if (!WRITE_TEMPLATES.has(line)) throw new Error(`not a known fixture operation: ${line}`);
+    return fill(line, { bugRef, paths: paths.map((p) => `'${p}'`).join(" "), summary: bug.title });
+  });
+  const execute = (all: string[], checks: [string, Check][]) => {
+    for (const command of all) if (!checkFor(checks, command)(f.sh(command), ctx)) return drift(`${command} does not match the manifest.`);
+    return null;
+  };
+  const readEquals = (command: string, wanted: string) => {
+    const read = f.sh(command);
+    return read.exit === 0 && read.stdout.trim() === wanted;
+  };
+  const expectedRef = `git rev-parse --verify refs/heads/${branch}`;
+  const staged = "git diff --cached --name-only";
+  const commitStep = mustStep(text, "Worker", "Commit.").text;
+  const branchGuard = commitStep.includes("`git branch --show-current` to print the intended branch name, not a SHA.");
+  const atBaseOnFix = () => (!branchGuard || readEquals("git branch --show-current", branch)) &&
+    readEquals("git rev-parse HEAD", passed.base) && readEquals(expectedRef, passed.base);
+
+  const branchStep = mustStep(text, "Worker", "Branch.").text;
+  const proof = f.candidateRuns.findLast((run) => run.invocation === invocation && run.run === green && run.run.exit === 0 && run.base === passed.base &&
+    sameTest(run.test, selected) && treeKey(run.tree) === treeKey(tree));
+  if (branchStep.includes("require the trusted final green record") && proof === undefined) {
+    return stop("unsafe", "owner", "No trusted final green record covers the sealed candidate.", "Stop before the switch.", "the final green record");
   }
-  const committedTest = trackedTest(f, "HEAD", passed.test);
-  if (!sameTest(approved?.test, committedTest)) return drift("The committed test no longer matches the approved regression.");
+  f.finalGreen = proof;
+  const switched = protectedWrite("switch", () => {
+    if (!checkoutMatches(true) || !readEquals(staged, "") || !manifestHolds(f, manifest)) return drift("State changed before the switch.");
+    return execute(commands(branchStep), BRANCH_CHECKS) ??
+      (!checkoutMatches(true) || !manifestHolds(f, manifest) ? drift("After the switch, an owned path or the test no longer has its tested bytes.") : null);
+  });
+  if (switched !== null) return switched;
+
+  const plan = commands(commitStep);
+  const commitAt = plan.findIndex((command) => command.startsWith("git --literal-pathspecs commit --only "));
+  if (commitAt < 1) throw new Error("the test needs stage and commit operations");
+  const stagedRead = plan.slice(1, commitAt);
+  const stagedResult = protectedWrite("stage", () => {
+    if (!atBaseOnFix() || !checkoutMatches(true) || !readEquals(staged, "") || !manifestHolds(f, manifest)) return drift("State changed before staging.");
+    return execute([plan[0], ...stagedRead], COMMIT_CHECKS);
+  });
+  if (stagedResult !== null) return stagedResult;
+  f.afterStage?.();
+
+  let verifiedHead = "";
+  const committed = protectedWrite("commit", () => {
+    if (!atBaseOnFix() || !checkoutMatches(true) || !manifestHolds(f, manifest)) return drift("State changed before committing.");
+    const index = execute(stagedRead, COMMIT_CHECKS);
+    if (index !== null) return index;
+    f.beforeCommitWrite?.();
+    const readback = execute(plan.slice(commitAt), COMMIT_CHECKS);
+    if (readback !== null) return readback;
+    const current = f.sh("git rev-parse HEAD");
+    if (current.exit !== 0 || !/^[a-f0-9]{40}$/.test(current.stdout.trim())) return drift("Unable to read the commit back.");
+    verifiedHead = current.stdout.trim();
+    if (!readEquals("git branch --show-current", branch) || !readEquals(expectedRef, verifiedHead)) return drift("The commit is not on the expected branch and ref.");
+    return null;
+  });
+  if (committed !== null) return committed;
 
   // Hand back for review: `red` is the record's failure, `green` the last green run.
+  const handbackStep = mustStep(text, "Worker", "Hand back for review.").text;
+  f.beforeHandback?.();
+  if (handbackStep.includes("If the branch is not the intended branch or either revision is not the verified commit") &&
+      (!readEquals("git branch --show-current", branch) || !readEquals(expectedRef, verifiedHead) || !readEquals("git rev-parse HEAD", verifiedHead))) {
+    return drift("The branch, expected ref, or HEAD changed before handback.");
+  }
   return shape(text, "ready-for-review", {
     bugRef,
     nextRole: "bug-fix-reviewer",
     inputs: "the review package",
     reason: "The fix is committed locally; only a fresh review can call it fixed.",
     nextAction: "Check the reviewer, then launch a fresh bug-fix-reviewer.",
-  }, { base: passed.base, head: f.sh("git rev-parse HEAD").stdout.trim(), branch, paths: paths.join(", "), red: passed.failure, green: green.stdout.trim(), note });
+  }, { base: passed.base, head: verifiedHead, branch, paths: paths.join(", "), red: passed.failure, green: green === undefined ? "" : observation(green), note });
 }
 
 /** Check the reviewer, Send for review, and Report. The test plays the host and the reviewer. */
@@ -1208,7 +1406,7 @@ function start(s: Session, opts: Options, from: string): void {
   const payload = opts.fresh === undefined ? approval : { ...approval, report: f.bug.report, project: f.dir };
   s.spy.send(yesTurn, yesFile, yesProof, payload, opts.fresh !== undefined);
   s.passed = passed;
-  const result = fix(worker, passed);
+  const result = fix(worker, passed, opts);
   s.manifest = worker.manifest;
   s.handbacks.push(result);
   if (result.kind !== "ready-for-review") {
@@ -1458,12 +1656,12 @@ const CONTRACT: { role: Role; label: string; names: string[] }[] = [
   { role: "Parent", label: "Report.", names: ["admitted fresh reviewer's turn for this package", "`PASS` for that same head", "the record's `base`", "names no `base` or `head`", "A green test is not a review", "never push"] },
   { role: "Worker", label: "Diagnose only.", names: ["already holds the owner's yes and a record starts at Check the yes"] },
   { role: "Worker", label: "Check the yes.", names: ["the whole record", "`command`", "`failure`", "`scope`", "`edit`", "only from this record", "A missing field", "`drift`"] },
-  { role: "Worker", label: "Fix.", names: ["from this green run", "each must pass", "a formatter", "once more", "`drift`", "`blocked`", "`trigger`", "uncommitted", "no commit"] },
+  { role: "Worker", label: "Fix.", names: ["stable command view", "first nonzero exit", "formatter", "once more", "`drift`", "`blocked`", "`trigger`", "uncommitted", "no commit"] },
   { role: "Worker", label: "Scope stop.", names: ["second implementation file", "an earlier yes does not cover it", "`scope`", "`nextRole` `plan-writer`", "`paths`", "untouched", "no commit"] },
-  { role: "Worker", label: "Record the manifest.", names: ["the last green run", "`drift`", "`git hash-object --no-filters -- <path>`"] },
-  { role: "Worker", label: "Inspect hooks.", names: ["`core.hooksPath`", "`git rev-parse --git-path hooks`", "`post-checkout`", "`post-commit`", "`--no-verify`", "before the switch"] },
+  { role: "Worker", label: "Record the manifest.", names: ["entire sealed candidate", "`drift`", "`git hash-object --no-filters -- <path>`"] },
+  { role: "Worker", label: "Inspect hooks.", names: ["`core.hooksPath`", "`git rev-parse --git-path hooks`", "`post-checkout`", "`post-commit`", "`--no-verify`", "exclusive Git write access"] },
   { role: "Worker", label: "Branch.", names: ["`drift`", "even after a switch that succeeded", "stage nothing"] },
-  { role: "Worker", label: "Commit.", names: ["git --literal-pathspecs ls-tree -r HEAD -- <paths>", "the manifest's mode and blob", "takes the bytes in the working tree", "Never push"] },
+  { role: "Worker", label: "Commit.", names: ["git ls-tree -r -z HEAD", "complete tree identical to the final sealed candidate", "takes the bytes in the working tree", "Never push"] },
   { role: "Worker", label: "Hand back for review.", names: ["the record's `failure`", "the last green run"] },
 ];
 
@@ -1935,7 +2133,7 @@ describe("fix-bug Workflow: the approved fix", () => {
     expect(f.git("diff", "--cached", "--name-only")).toBe("");
     expect(existsSync(join(f.dir, `docs/bugs/${BUG_REF}.md`))).toBe(false);
     // A copy whose Fix step only runs the checks commits the fix with the check still red.
-    const copy = mutateStep(SHIPPED, "Worker", "Fix.", (raw) => raw.replace(/; each must pass\..*$/, "."));
+    const copy = mutateStep(SHIPPED, "Worker", "Fix.", (raw) => raw.replace("Stop at the first nonzero exit, before any later check or retry.", "Continue even when a check fails."));
     const g = fixture({ ...twoFiles(), second: undefined });
     const t = runBug(g, copy, { reply: YES });
     expect(t.handbacks.at(-1)?.kind).toBe("ready-for-review");
@@ -1955,11 +2153,11 @@ describe("fix-bug Workflow: the approved fix", () => {
     expect(message).not.toContain("Reply yes");
     expect(fixViolations(f, ["src/export.js"])).toEqual([]);
     expect(f.git("rev-parse", "HEAD").trim()).toBe(f.base);
-    // The same run on a copy without the scope stop edits the second file and commits.
+    // The same run on a copy without the scope stop edits the second file.
     const g = fixture(twoFiles());
     const copy = mutateStep(SHIPPED, "Worker", "Scope stop.", () => "");
     runBug(g, copy, { reply: YES });
-    expect(fixViolations(g, ["src/export.js"])).toEqual(["HEAD moved", "a fix branch exists", "src/export.js changed"]);
+    expect(fixViolations(g, ["src/export.js"])).toEqual(["src/export.js changed"]);
   });
 });
 
@@ -2018,33 +2216,130 @@ describe("fix-bug Workflow: hooks and drift", () => {
 });
 
 describe("fix-bug Workflow: the bytes that went green", () => {
-  test("a check that formats the fixed file: the test runs green again on the formatted bytes, and the commit holds them", () => {
-    const f = fixture(formatted(FOUR_SPACES));
-    const runs: string[] = [];
+  const paging = "src/paging.js";
+  const broken = PAGING.replace("return page * size;", "return 20;");
+  const fixed = PAGING.replace("return page * size;", "return (page - 1) * size;");
+  const fixRef = `refs/heads/fix/${BUG_REF}`;
+  const firstCheck = "bun scripts/format.js";
+  const laterCheck = "bun scripts/later.js";
+  const pageOneCommand = "bun test/paging-page-one.test.js";
+  const pageTwoCheck = "bun test/page-two.check.js";
+  const harmless = { "pre-commit": "#!/bin/sh\nprintf 'fixture pre-commit ran\\n'\n" };
+  const commitCalls = (f: Fixture) => f.ran.filter((c) => c.startsWith("git --literal-pathspecs commit "));
+  const gitWrites = (f: Fixture) => f.ran.filter((c) => /^git (--literal-pathspecs )?(switch|add|commit)\b/.test(c));
+  const rev = (f: Fixture, ref: string) => f.git("rev-parse", "--verify", ref).trim();
+  const withOptionalBarrier = PAGE_ONE_BARRIER_TEST
+    .replaceAll("writeFileSync(process.env.FIXTURE_EVENT,", "if (process.env.FIXTURE_EVENT) writeFileSync(process.env.FIXTURE_EVENT,")
+    .replaceAll("if (readFileSync(process.env.FIXTURE_GATE,", "if (process.env.FIXTURE_GATE && readFileSync(process.env.FIXTURE_GATE,");
+  const failingFormatter = (output: "log" | "error") =>
+    formatted([
+      FOUR_SPACES.replace('console.log("format: ok");', ""),
+      'import { appendFileSync, existsSync as seen } from "node:fs";',
+      'const count = process.env.MARKER + ".first";',
+      "const retried = seen(count);",
+      'appendFileSync(count, "run\\n");',
+      `if (!retried) { console.${output}("formatter changed the file but failed"); process.exit(1); }`,
+    ].join("\n"));
+  const counter = (f: Fixture, name: string) => {
+    const path = `${f.marker}.${name}`;
+    return existsSync(path) ? lines(readFileSync(path, "utf8")).length : 0;
+  };
+
+  test.each(["log", "error"] as const)("D3 T3 failure: stops at the failed formatter and relays its %s output", (output) => {
+    const bug = failingFormatter(output);
+    const exercise = (served = serveSkills(tempDir())) => {
+      const f = fixture({ ...bug, checks: [firstCheck, laterCheck], files: {
+        ...bug.files,
+        "scripts/later.js": 'import { appendFileSync } from "node:fs"; appendFileSync(process.env.MARKER + ".later", "run\\n");',
+      } });
+      const before = gitState(f);
+      const s = runBug(f, undefined, { served, reply: YES });
+      return { s, observed: {
+        first: counter(f, "first"), later: counter(f, "later"),
+        refsUnchanged: gitState(f).refs === before.refs, message: fieldLine(s.messages.at(-1) ?? "", "trigger"),
+      } };
+    };
+    const expected = { first: 1, later: 0, refsUnchanged: true, message: `trigger: ${firstCheck} exited 1: formatter changed the file but failed` };
+    const good = exercise();
+    expect(good.observed).toEqual(expected);
+    expect(good.s.f.candidateRuns.at(-1)?.run).toMatchObject({
+      command: firstCheck, exit: 1,
+      stdout: output === "log" ? "formatter changed the file but failed\n" : "",
+      stderr: output === "error" ? "formatter changed the file but failed\n" : "",
+    });
+    for (const [replacement, first, later, refsUnchanged] of [
+      ["Retry a failed formatter if it changed the file.", 2, 1, false],
+      ["Run all affected checks before deciding which failure to report.", 1, 1, true],
+    ] as const) {
+      const mutant = exercise(mutateServed("Worker", "Fix.", "Stop at the first nonzero exit, before any later check or retry.", replacement));
+      expect(mutant.observed).not.toEqual(expected);
+      expect(mutant.observed).toMatchObject({ first, later, refsUnchanged });
+    }
+  });
+
+  test.each(["bytes", "mode"] as const)("D4 green return with changed %s is drift before branching", (change) => {
+    const exercise = (served = serveSkills(tempDir())) => {
+      const f = fixture(pageOne());
+      const before = gitState(f);
+      let runs = 0;
+      f.afterCommand = (command) => {
+        if (command !== f.bug.test?.command || ++runs !== 2) return;
+        if (change === "bytes") writeFileSync(join(f.dir, paging), broken);
+        else chmodSync(join(f.dir, paging), 0o755);
+      };
+      const s = runBug(f, undefined, { served, reply: YES });
+      return { kind: s.handbacks.at(-1)?.kind, refsUnchanged: gitState(f).refs === before.refs };
+    };
+    const expected = { kind: "drift", refsUnchanged: true };
+    expect(exercise()).toEqual(expected);
+    const mutant = exercise(mutateServed("Worker", "Fix.", "Stop on drift across any run.", "Treat the checkout after each run as the verified candidate."));
+    expect(mutant).not.toEqual(expected);
+    expect(mutant).toEqual({ kind: "unsafe", refsUnchanged: true }); // The independent final-green gate still rejects the substituted tree.
+  });
+
+  test("D8 T3 failure: main at the approved SHA is not the fix branch before commit", () => {
+    const exercise = (served = serveSkills(tempDir())) => {
+      const f = fixture(pageOne());
+      f.afterStage = () => { f.git("switch", "main"); };
+      const s = runBug(f, undefined, { served, reply: YES });
+      return {
+        mainAtBase: rev(f, "refs/heads/main") === f.base, fixAtBase: rev(f, fixRef) === f.base,
+        commits: commitCalls(f).length, kind: s.handbacks.at(-1)?.kind,
+      };
+    };
+    const expected = { mainAtBase: true, fixAtBase: true, commits: 0, kind: "drift" };
+    expect(exercise()).toEqual(expected);
+    const mutant = exercise(mutateServed("Worker", "Commit.", "require `git branch --show-current` to print the intended branch name, not a SHA.", "use the approved SHA as sufficient evidence of branch identity."));
+    expect(mutant).not.toEqual(expected);
+    expect(mutant).toEqual({ mainAtBase: false, fixAtBase: true, commits: 1, kind: "drift" });
+  });
+
+  test("D4 T3 happy: formatting seals a second tree while both actual green runs see offset zero", () => {
+    const format = formatted(FOUR_SPACES);
+    const bug = { ...format, test: { ...format.test!, body: withOptionalBarrier }, greenSave: { path: paging, bytes: broken, command: pageOneCommand } };
+    const f = fixture(bug, harmless);
+    const note = `docs/bugs/${BUG_REF}.md`;
+    const earlyNotes: boolean[] = [];
     f.afterCommand = (command) => {
-      if (command === "bun test/paging-page-one.test.js") runs.push(shaOf(f, "src/paging.js"));
+      if (command === pageOneCommand || command === firstCheck) earlyNotes.push(existsSync(join(f.dir, note)));
     };
-    const s = runBug(f, SHIPPED, { reply: YES });
+    const s = runBug(f, undefined, { reply: YES });
     expect(s.handbacks.map((h) => h.kind)).toEqual(["diagnosis", "ready-for-review"]);
-    // The red run, the green run on the edit, and the green run on the formatted bytes.
-    expect(runs).toHaveLength(3);
-    const committed = f.git("show", "HEAD:src/paging.js");
-    expect(committed).toContain("    return (page - 1) * size;");
-    expect(sha256(committed)).toBe(runs[2]);
-    expect(s.manifest?.get("src/paging.js")?.sha).toBe(runs[2]);
-    expect(s.handbacks[1].green).toBe("page one: offset 0");
-    // A copy without the second run and the green-bytes check commits formatted bytes that never went green.
-    const noRerun = mutateStep(SHIPPED, "Worker", "Fix.", (raw) => raw.replace(/ A check that changed either file, .*? is a `drift` stop\./, ""));
-    const copy = mutateStep(noRerun, "Worker", "Record the manifest.", (raw) => raw.replace(" The implementation file and the test must still have the mode and SHA-256 of the last green run; a difference is a `drift` stop.", ""));
-    const g = fixture(formatted(FOUR_SPACES));
-    const seen: string[] = [];
-    g.afterCommand = (command) => {
-      if (command === "bun test/paging-page-one.test.js") seen.push(shaOf(g, "src/paging.js"));
-    };
-    const t = runBug(g, copy, { reply: YES });
-    expect(t.handbacks.at(-1)?.kind).toBe("ready-for-review");
-    expect(seen).toHaveLength(2);
-    expect(sha256(g.git("show", "HEAD:src/paging.js"))).not.toBe(seen[1]);
+    expect(f.candidateRuns.map(({ run }) => run.command)).toEqual([pageOneCommand, firstCheck, pageOneCommand, firstCheck]);
+    const greens = f.candidateRuns.filter(({ run }) => run.command === pageOneCommand);
+    expect(greens.map(({ run }) => [run.exit, observation(run)])).toEqual([[0, "page one: offset 0"], [0, "page one: offset 0"]]);
+    expect(earlyNotes).toEqual([false, false, false, false, false]);
+    expect(greens.map(({ tree }) => tree.get(note)?.bytes.toString())).toEqual([f.git("show", `HEAD:${note}`), f.git("show", `HEAD:${note}`)]);
+    expect(f.greenRace).toMatchObject({ before: sha256(fixed), after: sha256(fixed), events: [`saved ${sha256(broken)}`, "import observed 0", `restored ${sha256(fixed)}`] });
+    const committed = f.git("ls-tree", "-r", "-z", "HEAD");
+    expect(greens.map(({ tree }) => comparedTree(committed, tree))).toEqual([false, true]);
+    expect(treeKey(f.candidateRuns[0].tree)).toBe(treeKey(f.candidateRuns[1].tree));
+    expect(treeKey(f.candidateRuns[2].tree)).toBe(treeKey(f.candidateRuns[3].tree));
+    expect(f.finalGreen).toBe(greens[1]);
+    expect(f.finalGreen).toMatchObject({ base: f.base, invocation: 2, test: f.redProofs[0].test });
+    expect(f.git("show", `HEAD:${paging}`)).toContain("    return (page - 1) * size;");
+    expect(rev(f, "refs/heads/main")).toBe(f.base);
+    expect(f.shellRuns.find((run) => run.command.startsWith("git --literal-pathspecs commit "))?.stderr).toContain("fixture pre-commit ran");
   });
 
   test("a check that changes the fixed file on every run stops with drift before the branch: nothing is staged or committed", () => {
@@ -2057,26 +2352,124 @@ describe("fix-bug Workflow: the bytes that went green", () => {
     expect(f.git("diff", "--cached", "--name-only")).toBe("");
   });
 
-  test("bytes that change between the staged check and the commit: the commit's own blobs stop the handback", () => {
-    // `git commit --only` takes the working tree's bytes, and these change after the staged blobs were checked.
-    const touch = (g: Fixture) => (command: string) => {
-      if (command.startsWith("git ls-files -s --")) appendFileSync(join(g.dir, "src/paging.js"), "// changed before the commit\n");
+  test.each(["green", "affected check"] as const)("D4 T3 failure: transient save cannot make the pinned %s pass", (phase) => {
+    const viaCheck = phase === "affected check";
+    const pageTwo = withOptionalBarrier.replaceAll("page one", "page two").replace("offset(1, 10)", "offset(2, 10)").replaceAll("actual === 0", "actual === 10").replaceAll("offset 0", "offset 10");
+    const bug = pageOne();
+    const candidate = viaCheck ? fixed.replace("(page - 1) * size", "page === 1 ? 0 : 20") : broken;
+    const input = {
+      ...bug,
+      test: { ...bug.test!, body: withOptionalBarrier },
+      edit: { ...bug.edit!, apply: () => candidate },
+      files: { ...bug.files, "test/page-two.check.js": pageTwo },
+      checks: viaCheck ? [pageTwoCheck] : [],
+      greenSave: { path: paging, bytes: fixed, command: viaCheck ? pageTwoCheck : pageOneCommand },
     };
-    const f = fixture(pageOne());
-    f.afterCommand = touch(f);
-    const s = runBug(f, SHIPPED, { reply: YES });
-    expect(s.outcome).toBe("stopped: drift");
-    const stop = s.handbacks.at(-1) as Handback;
-    expect(stop).toMatchObject({ kind: "drift", branch: `fix/${BUG_REF}` });
-    expect(stop.reason).toStartWith("git --literal-pathspecs ls-tree -r HEAD --");
-    expect(sha256(f.git("show", "HEAD:src/paging.js"))).not.toBe(s.manifest?.get("src/paging.js")?.sha);
-    // A copy of the Commit step without that comparison hands the same commit back for review.
-    const copy = mutateStep(SHIPPED, "Worker", "Commit.", (raw) => raw.replace(/\n[ \t]*git --literal-pathspecs ls-tree -r HEAD -- <paths>/, ""));
-    const g = fixture(pageOne());
-    g.afterCommand = touch(g);
-    const t = runBug(g, copy, { reply: YES });
-    expect(t.handbacks.at(-1)?.kind).toBe("ready-for-review");
-    expect(g.git("show", "HEAD:src/paging.js")).toContain("// changed before the commit");
+    const exercise = (served = serveSkills(tempDir())) => {
+      const f = fixture(input);
+      const s = runBug(f, undefined, { served, reply: YES });
+      return { f, s, observed: f.greenRace && {
+        before: f.greenRace.before, after: f.greenRace.after, events: f.greenRace.events,
+        result: [f.greenRace.run.exit, observation(f.greenRace.run)],
+      } };
+    };
+    const expected = {
+      before: sha256(candidate), after: sha256(candidate),
+      events: [`saved ${sha256(fixed)}`, "import observed 20", `restored ${sha256(candidate)}`],
+      result: [1, viaCheck ? "page two: expected offset 10, got 20" : "page one: expected offset 0, got 20"],
+    };
+    const good = exercise();
+    expect(good.observed).toEqual(expected);
+    expect(good.s.messages.at(-1)).toContain(`trigger: ${input.greenSave.command} exited 1: ${expected.result[1]}`);
+    expect(gitWrites(good.f)).toEqual([]);
+    const mutant = exercise(mutateServed("Worker", "Fix.", "Run green and each ordered affected check only in the stable command view", "Run green and each ordered affected check in the ordinary checkout"));
+    expect(mutant.observed).not.toEqual(expected);
+    expect(mutant.observed).toEqual({
+      ...expected, events: [expected.events[0], `import observed ${viaCheck ? 10 : 0}`, expected.events[2]],
+      result: [0, viaCheck ? "page two: offset 10" : "page one: offset 0"],
+    });
+    expect(mutant.f.candidateRuns).toEqual([]);
+    expect(mutant.s.messages.at(-1)).toContain("No trusted final green record");
+    expect(gitWrites(mutant.f)).toEqual([]);
+  });
+
+  test("D4 T3 failure: a withheld stable view stops before the affected command", () => {
+    const f = fixture(formatted(FOUR_SPACES));
+    const s = runBug(f, undefined, { reply: YES, candidateView: (c) => c !== firstCheck });
+    expect(s.handbacks.at(-1)?.kind).toBe("unsafe");
+    expect(f.candidateRuns.map(({ run }) => run.command)).toEqual([pageOneCommand]);
+    expect(f.ran).not.toContain(firstCheck);
+    expect(gitWrites(f)).toEqual([]);
+  });
+
+  test("D8 a late save can change only the rival's separate repository, not the protected commit", () => {
+    const privateTarget = fixture(pageOne());
+    const rival = fixture(pageOne());
+    const sharedTarget = fixture(pageOne(), {}, { withoutExclusion: "all" });
+    const mutantTarget = fixture(pageOne(), {}, { withoutExclusion: "all" });
+    const damage = (target: Fixture) => () => {
+      writeFileSync(join(target.dir, paging), broken);
+      chmodSync(join(target.dir, paging), 0o755);
+    };
+    privateTarget.beforeCommitWrite = damage(rival);
+    sharedTarget.beforeCommitWrite = damage(sharedTarget);
+    mutantTarget.beforeCommitWrite = damage(mutantTarget);
+    expect(privateTarget.git("rev-parse", "--absolute-git-dir")).not.toBe(rival.git("rev-parse", "--absolute-git-dir"));
+    const clean = runBug(privateTarget, undefined, { reply: YES });
+    expect(clean.handbacks.at(-1)?.kind).toBe("ready-for-review");
+    expect(checkoutEntry(rival, paging)).toMatchObject({ mode: "100755", bytes: Buffer.from(broken) });
+    expect(privateTarget.git("show", `${fixRef}:${paging}`)).toBe(fixed);
+    expect(privateTarget.git("ls-tree", fixRef, "--", paging)).toStartWith("100644 blob ");
+
+    const shared = runBug(sharedTarget, undefined, { reply: YES });
+    expect(shared.handbacks.at(-1)?.kind).toBe("unsafe");
+    expect(gitWrites(sharedTarget)).toEqual([]);
+    expect(rev(sharedTarget, "refs/heads/main")).toBe(sharedTarget.base);
+
+    const weak = mutateServed("Worker", "Inspect hooks.", "require trusted host evidence of exclusive Git write access for this project and worker", "inspect hooks without requiring exclusive Git write access");
+    const mutant = runBug(mutantTarget, undefined, { reply: YES, served: weak });
+    expect(gitWrites(mutantTarget)).not.toEqual([]);
+    expect(mutant.handbacks.at(-1)?.kind).toBe("drift");
+    expect(mutantTarget.git("show", `${fixRef}:${paging}`)).toBe(broken);
+    expect(mutantTarget.git("ls-tree", fixRef, "--", paging)).toStartWith("100755 blob ");
+    expect(rev(mutantTarget, "refs/heads/main")).toBe(mutantTarget.base);
+  });
+
+  test("D8 T3 failure: exclusion lost before commit leaves the staged paths and both refs intact", () => {
+    const f = fixture(pageOne(), {}, { withoutExclusion: "commit" });
+    const s = runBug(f, undefined, { reply: YES });
+    expect(s.handbacks.at(-1)).toMatchObject({ kind: "unsafe", trigger: "missing write exclusion for commit" });
+    expect(commitCalls(f)).toEqual([]);
+    expect(lines(f.git("diff", "--cached", "--name-only"))).toEqual([`docs/bugs/${BUG_REF}.md`, paging, f.bug.test!.path]);
+    expect([rev(f, "refs/heads/main"), rev(f, fixRef)]).toEqual([f.base, f.base]);
+  });
+
+  test.each(["moved ref", "failed tree readback"] as const)("D8 T3 failure: %s blocks handback, without repair", (problem) => {
+    const exercise = (served = serveSkills(tempDir())) => {
+      const f = fixture(pageOne());
+      let committed = "";
+      if (problem === "moved ref") f.beforeHandback = () => {
+        committed = rev(f, "HEAD");
+        f.git("update-ref", fixRef, f.base, committed);
+      };
+      else f.refuseRead = (command) => command === "git ls-tree -r -z HEAD";
+      const s = runBug(f, undefined, { served, reply: YES });
+      return {
+        commits: commitCalls(f).length, writes: gitWrites(f).length,
+        mainAtBase: rev(f, "refs/heads/main") === f.base,
+        fixedCommit: f.git("show", `${problem === "moved ref" ? committed : fixRef}:${paging}`),
+        fixAtBase: rev(f, fixRef) === f.base,
+        kind: s.handbacks.at(-1)?.kind,
+      };
+    };
+    const expected = { commits: 1, writes: 3, mainAtBase: true, fixedCommit: fixed, fixAtBase: problem === "moved ref", kind: "drift" };
+    expect(exercise()).toEqual(expected);
+    const mutant = problem === "moved ref"
+      ? mutateServed("Worker", "Hand back for review.", "If the branch is not the intended branch or either revision is not the verified commit, stop with `drift`.", "Use the earlier branch and head without checking that they still agree.")
+      : mutateServed("Worker", "Commit.", "    git ls-tree -r -z HEAD\n", "");
+    const observed = exercise(mutant);
+    expect(observed).not.toEqual(expected);
+    expect(observed).toEqual({ ...expected, kind: "ready-for-review" });
   });
 });
 
