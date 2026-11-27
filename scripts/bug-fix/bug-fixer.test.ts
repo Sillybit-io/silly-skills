@@ -248,6 +248,7 @@ type Bug = {
   files: Record<string, string>;
   report: Report;
   symptom: string;
+  fixNote?: string;
   /** A strict trigger that reproducing the bug needs, and the command that would reach it. */
   needs?: { trigger: string; service: string };
   /** Probes of the untouched code when more than one cause fits. */
@@ -1196,7 +1197,7 @@ function fix(s: Session, passed: Handback, opts: Options, text: string, approved
   const noteStop = () => stop("blocked", "owner", "The note path is taken or ignored.", "Ask the owner for a note path.", "a note path", { paths: note });
   if (!noteAvailable()) return noteStop();
   const names = (/four fields: ([^.]+)\./.exec(noteStep)?.[1] ?? "").split(/,\s*/).map((n) => n.replace(/^and\s+/, ""));
-  const values: Record<string, string> = { Symptom: bug.symptom, "Root cause": passed.cause, Fix: passed.edit, Test: `${passed.test}, run with ${passed.command}.` };
+  const values: Record<string, string> = { Symptom: bug.symptom, "Root cause": passed.cause, Fix: bug.fixNote ?? passed.edit, Test: `${passed.test}, run with ${passed.command}.` };
   const noteBody = [`# ${bugRef}`, "", ...names.map((n) => `- ${n}: ${values[n]}`), ""].join("\n");
   const baseTree = treeFromGit(f, passed.base);
   const unsafeCandidate = (item: string) => stop("unsafe", "owner", `The commit method cannot preserve ${item} in the sealed base tree.`, "Stop before writing the candidate or Git state.", "a commit method that preserves the sealed tree");
@@ -2313,6 +2314,35 @@ test("closure D24 happy worker: the consumed evidence determines the finding or 
   expect(f.git("show", `${head}:${note}`).split("\n")[2]).toContain("rows 11–21");
   expect(contradiction.spy.consumed[0]?.reply.verdict).toMatchObject({ verdict: "CHANGES NEEDED", findings: `${note}:3 — Symptom disagrees with the report` });
   expect(contradiction.messages.at(-1)).toBe(`FIX-BUG: CHANGES NEEDED (${note}:3)`);
+});
+
+test.each([
+  ["Use (page - 1) * size for the starting offset", true],
+  ["Do not subtract one from the page before multiplying by the page size", false],
+  ["Scale the zero-based page index by the page size.", true],
+  ["Multiply the page by the page size before subtracting one from the page.", false],
+] as const)("closure D18 worker parent judges the whole Fix claim: %s", (claim, truthful) => {
+  const served = serveSkills(tempDir());
+  const f = fixture(pageOne(TEXT_REPORT, { fixNote: claim }));
+  const s = runBug(f, undefined, { served, reply: YES, review: true });
+  const { base, head, note } = s.handbacks[1];
+  expect(s.record?.edit).toBe("Subtract one from the page before multiplying by the page size.");
+  expect(f.git("show", `${head}:${note}`).split("\n")[4]).toBe(`- Fix: ${claim}`);
+  expect(f.git("show", `${base}:src/paging.js`)).toBe(PAGING);
+  expect(f.git("show", `${head}:src/paging.js`)).toBe(PAGING.replace("return page * size;", "return (page - 1) * size;"));
+  const [{ delivery, reply }] = s.spy.consumed;
+  expect(s.spy.delivered.filter(({ turn }) => turn.role === "bug-fix-reviewer")).toEqual([delivery]);
+  expect(delivery.payload).toMatchObject({
+    base, head, red: { command: "bun test/paging-page-one.test.js", failure: "page one: expected offset 0, got 10" },
+    green: "page one: offset 0",
+  });
+  traceViews(`D18 worker parent: ${claim}`, f.viewRuns, { base, head, reply, message: s.messages.at(-1) });
+  expect(reply.verdict).toMatchObject({
+    verdict: truthful ? "PASS" : "CHANGES NEEDED", base, head, missing: "none",
+    findings: truthful ? "none" : `${note}:5 — Fix disagrees with the regression and implementation`,
+  });
+  if (truthful) expect(s.messages.at(-1)).toStartWith(`FIX-BUG: FIXED (fix/${BUG_REF} at ${head})`);
+  else expect(s.messages.at(-1)).toBe(`FIX-BUG: CHANGES NEEDED (${note}:5)`);
 });
 
 test("closure D24 failure worker: only the pending delivery's returned reply can be relayed", () => {

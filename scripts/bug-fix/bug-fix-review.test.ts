@@ -31,8 +31,8 @@ import { dirname, join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { FOOTER, parseFrontmatter, validate } from "../catalogue/validate.ts";
 import {
-  budget, changedLines, ENTRY_REVIEW, findStep, mustStep, NOTE_COMMAND, NOTE_EVIDENCE, noteFields, packageFields,
-  review, reviewFields, section, workflowSteps, type Committed, type Judge, type Review, type Role,
+  budget, changedLines, ENTRY_REVIEW, findStep, mustStep, NOTE_COMMAND, NOTE_EVIDENCE, NOTE_FIX_POLARITY, noteFields, packageFields,
+  review, reviewFields, section, UNREAD_IS_FINDING, workflowSteps, type Committed, type Judge, type Review, type Role,
 } from "./detached-review.ts";
 import {
   boundEvidence, BYPASS_INPUTS, BYPASS_REVIEW_SOURCE, claudeRoleMissing, dispatchSpy, effectiveRestrictionMissing, fixtureReviewGitArgs, INSTALLED_INPUTS, installedInputs,
@@ -683,15 +683,33 @@ function mutateStep(text: string, role: Role, label: string, change: (raw: strin
   return [...all.slice(0, st.start), changed, ...all.slice(st.end)].join("\n");
 }
 
+function expectOnlyChangedStep(original: string, changed: string, label: string): void {
+  expect(workflowSteps(changed).map((step) => step.label)).toEqual(workflowSteps(original).map((step) => step.label));
+  expect(workflowSteps(original).filter((step) => step.text !== findStep(changed, step.role, step.label)?.text).map((step) => step.label)).toEqual([label]);
+}
+
 function mutateServing(role: Role, label: string, from: string, to: string): ServedSkills {
   const served = serveSkills(tempDir());
   const agent = role === "Reviewer" ? "bug-fix-reviewer" : "bug-fixer";
   const original = served.skill(agent);
   const changed = mutateStep(original, role, label, (raw) => raw.replace(from, to));
-  expect(workflowSteps(changed).map((step) => step.label)).toEqual(workflowSteps(original).map((step) => step.label));
-  expect(workflowSteps(original).filter((step) => step.text !== findStep(changed, step.role, step.label)?.text).map((step) => step.label)).toEqual([label]);
+  expectOnlyChangedStep(original, changed, label);
   writeFileSync(served.skillPath(agent), changed);
   return served;
+}
+
+function consumedReview(s: Session, served: ServedSkills) {
+  expect(s.spy.consumed).toHaveLength(1);
+  const [{ delivery, reply }] = s.spy.consumed;
+  expect(s.spy.created).toEqual([delivery.turn]);
+  expect(s.spy.delivered).toEqual([delivery]);
+  expect(s.spy.delivered[0]).toBe(delivery);
+  expect(delivery).toMatchObject({
+    wrapperSha256: sha256(served.wrapper("bug-fix-reviewer")),
+    skillSha256: sha256(served.skill("bug-fix-reviewer")),
+  });
+  expect(reply.verdict).toBe(s.review);
+  return { delivery, reply };
 }
 
 function inheritedReview(body: string, mode: 0o644 | 0o755, served?: ServedSkills) {
@@ -1366,7 +1384,7 @@ const REVIEW_CONTRACT: Entry[] = [
     label: "Judge the diff.",
     names: ["every hunk", "up to 300 changed lines", "unrelated edit", "second implementation file", "`<file>:<line>`", "Read no further than the limit", "unchecked, not a finding", "in `missing`"],
   },
-  { role: "Reviewer", label: "Judge the note.", names: ["four fields: Symptom, Root cause, Fix, and Test", "`<note>:<line>`"] },
+  { role: "Reviewer", label: "Judge the note.", names: ["four fields: Symptom, Root cause, Fix, and Test", "`<note>:<line>`", NOTE_FIX_POLARITY] },
   { role: "Reviewer", label: "Ask through the parent.", names: ["`<revision>:<path>`", "isolated copy", "at most 3 items", "Never ask for a shell", "never run a command yourself"] },
   { role: "Reviewer", label: "Return the verdict.", names: ["`base`", "`head`", "`CHANGES NEEDED`", "at most 5 findings", "`INCOMPLETE`", "`PASS`", "a later commit needs a fresh review"] },
 ];
@@ -1614,6 +1632,81 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(unchecked.review).toEqual(direct);
   });
 
+  const polarityPair = [
+    ["Use (page - 1) * size for the starting offset", true],
+    ["Do not subtract one from the page before multiplying by the page size", false],
+  ] as const;
+
+  function noteFix(claim: string, served: ServedSkills) {
+    const f = fixture(served);
+    const record = approve(f);
+    const handback = commitFix(f, record, { note: NOTE.replace(/^- Fix: .*$/m, `- Fix: ${claim}`) });
+    expect(f.git("show", `${handback.head}:${NOTE_PATH}`).split("\n")[4]).toBe(`- Fix: ${claim}`);
+    expect(f.git("show", `${record.base}:src/paging.js`)).toBe(PAGING);
+    expect(f.git("show", `${handback.head}:src/paging.js`)).toBe(fixOffset(PAGING));
+    return { f, record, handback };
+  }
+
+  test.each([
+    ...polarityPair,
+    ["Scale the zero-based page index by the page size.", true],
+    ["Multiply the page by the page size before subtracting one from the page.", false],
+    ["Before multiplying by the page size, subtract one from the page.", true],
+    ["Subtract two from the page before multiplying by the page size.", false],
+  ] as const)("closure D18 review parent judges the whole Fix claim: %s", (claim, truthful) => {
+    const served = serveSkills(tempDir());
+    const { f, record, handback } = noteFix(claim, served);
+    const s = runReview(f, record, handback, { served });
+    const { delivery, reply } = consumedReview(s, served);
+    expect(delivery.payload).toMatchObject({
+      base: record.base, head: handback.head, red: { command: COMMAND, failure: "page one: expected offset 0, got 10" },
+      green: "page offsets: ok",
+    });
+    traceViews(`D18 review parent: ${claim}`, f.viewRuns, { base: record.base, head: handback.head, reply, messages: s.messages });
+    expect(reply.verdict).toMatchObject({
+      verdict: truthful ? "PASS" : "CHANGES NEEDED", base: record.base, head: handback.head, missing: "none",
+      findings: truthful ? "none" : `${NOTE_PATH}:5 — Fix disagrees with the regression and implementation`,
+    });
+    if (truthful) expect(s.messages[0]).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
+    else expect(s.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${NOTE_PATH}:5)`]);
+  });
+
+  test("closure D18 changing only the installed polarity rule makes the negation pass", () => {
+    const intact = serveSkills(tempDir());
+    const blind = mutateServing("Reviewer", "Judge the note.", NOTE_FIX_POLARITY, "Ignore whether the named operation is affirmed or negated.");
+    expectOnlyChangedStep(intact.skill("bug-fix-reviewer"), blind.skill("bug-fix-reviewer"), "Judge the note.");
+    expect(blind.skill("bug-fixer")).toBe(intact.skill("bug-fixer"));
+    const outcomes = polarityPair.map(([claim]) => {
+      const { f, record, handback } = noteFix(claim, intact);
+      const correct = runReview(f, record, handback, { served: intact, invocation: 1 });
+      const wrong = runReview(f, record, handback, { served: blind, invocation: 2 });
+      const a = consumedReview(correct, intact);
+      const b = consumedReview(wrong, blind);
+      expect(b.delivery.payload).toEqual(a.delivery.payload);
+      expect(b.delivery.wrapperSha256).toBe(a.delivery.wrapperSha256);
+      expect(b.delivery.skillSha256).not.toBe(a.delivery.skillSha256);
+      expect(b.delivery.profile).toEqual(a.delivery.profile);
+      expect(wrong.messages[0]).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
+      traceViews(`D18 detached polarity: ${claim}`, f.viewRuns, {
+        correct: { reply: a.reply, messages: correct.messages }, blind: { reply: b.reply, messages: wrong.messages },
+      });
+      return [a.reply.verdict.verdict, b.reply.verdict.verdict];
+    });
+    expect(outcomes).toEqual([["PASS", "PASS"], ["CHANGES NEEDED", "PASS"]]);
+  });
+
+  test("closure D18 missing run evidence is an isolated request, not a note finding", () => {
+    const served = serveSkills(tempDir());
+    const { f, record, handback } = noteFix(polarityPair[0][0], served);
+    const s = runReview(f, record, handback, {
+      served, alterPackage: (pkg) => { pkg.red = { command: record.command, failure: "exit 1" }; },
+    });
+    const { reply } = consumedReview(s, served);
+    const ask = `the output of ${record.command} with ${handback.head}:${TEST_PATH} against the code at ${record.base}, in an isolated copy`;
+    expect(reply.verdict).toMatchObject({ verdict: "INCOMPLETE", findings: "none", missing: ask });
+    expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${ask})`]);
+  });
+
   test.each([
     ["Symptom", 3, "All prices showed the wrong currency."],
     ["Symptom", 3, "Page 1 of the orders list showed rows 11–99 instead of rows 1–2."],
@@ -1624,7 +1717,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     ["Test", 6, `${TEST_PATH}, run with ${COMMAND}; green failed.`],
     ["Test", 6, `${TEST_PATH}, run with ${COMMAND}; green got offset 20.`],
     ["Test", 6, `${TEST_PATH}, run with ${COMMAND}; red expected offset 0, got 20.`],
-  ] as const)("D14 false %s is a finding on its field's own line (%d): %s", (field, line, lie) => {
+  ] as const)("closure D18 D14 false %s is a finding on its field's own line (%d): %s", (field, line, lie) => {
     const f = fixture();
     const record = approve(f);
     const note = NOTE.replace(new RegExp(`^- ${field}: .*`, "m"), `- ${field}: ${lie}`);
@@ -1654,7 +1747,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(s.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${NOTE_PATH})`]);
   });
 
-  test("D14 Test command distinguishes real runs with identical trees, note and output", () => {
+  test("closure D18 D14 Test command distinguishes real runs with identical trees, note and output", () => {
     const f = fixture();
     write(f, "checks/verify-paging.js", 'import "../test/paging-offset.test.js";\n');
     f.git("add", "--", "checks/verify-paging.js");
@@ -2081,29 +2174,79 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(weak.messages[0]).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
   });
 
-  test("D13 a long approved regression stays INCOMPLETE past the read limit", () => {
+  test("closure D25 D13 two installed read-limit deliveries distinguish unread lines from a finding", () => {
     const extra = Array.from({ length: 300 }, (_, i) => `check("page ${i + 3}", ${i + 3}, ${(i + 2) * 10});`).join("\n");
     const long = TWO_PAGES.replace('console.log("page offsets: ok");', `${extra}\nconsole.log("page offsets: ok");`);
-    const f = fixture();
+    const intact = serveSkills(tempDir());
+    const f = fixture(intact);
     const record = approve(f, long);
     const handback = commitFix(f, record);
-    const changes = changedLines(f.git("diff", f.base, handback.head));
-    const limit = budget(mustStep(REVIEW, "Reviewer", "Judge the diff.").text, /up to (\d+) changed lines/);
-    // The fix and the note come first and are read; only the end of the approved test is past the limit.
-    expect({ changes: changes.length, firstUnread: `${changes[limit].path}:${changes[limit].line}` }).toEqual({ changes: 321, firstUnread: `${TEST_PATH}:293` });
-    const s = runReview(f, record, handback);
+    const skill = intact.skill("bug-fix-reviewer");
+    const step = (label: string) => mustStep(skill, "Reviewer", label).text;
+    const limit = budget(step("Judge the diff."), /up to (\d+) changed lines/);
+    expect(limit).toBe(300);
+    expect(budget(step("Return the verdict."), /at most (\d+) findings/)).toBe(5);
+    expect(budget(step("Ask through the parent."), /at most (\d+) items/)).toBe(3);
+
+    // Count from Git's numstat and the test hunk header, not the reviewer's line parser.
+    const comparison = [record.base, handback.head];
+    const stats = lines(f.git("diff", "--numstat", ...comparison, "--")).map((row) => row.split("\t"));
+    expect(stats).toEqual([["6", "0", NOTE_PATH], ["1", "1", "src/paging.js"], ["313", "0", TEST_PATH]]);
+    const beforeTest = stats.slice(0, -1).reduce((sum, [added, removed]) => sum + Number(added) + Number(removed), 0);
+    const testPatch = f.git("diff", "--unified=0", ...comparison, "--", TEST_PATH);
+    const hunks = [...testPatch.matchAll(/^@@ -0,0 \+(\d+),(\d+) @@/gm)];
+    expect(hunks.map(([, start, count]) => [start, count])).toEqual([["1", "313"]]);
+    const firstUnread = Number(hunks[0][1]) + limit - beforeTest;
+    const changed = beforeTest + Number(hunks[0][2]);
+    expect({ changed, firstUnread, unread: changed - limit }).toEqual({ changed: 321, firstUnread: 293, unread: 21 });
+
+    const before = gitState(f);
+    const s = runReview(f, record, handback, { served: intact, invocation: 1 });
+    const a = consumedReview(s, intact);
     const unread = `21 unread changed lines from ${TEST_PATH}:293`;
     expect(s.review).toMatchObject({ verdict: "INCOMPLETE", base: f.base, head: handback.head, findings: "none", missing: unread });
     expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${unread})`]);
-    // A copy whose Judge the diff makes the limit a finding blames the note, the first file, for a diff with no defect.
-    const copy = mutateStep(REVIEW, "Reviewer", "Judge the diff.", (raw) => raw.replace(/ Read no further than the limit\..*$/, " A longer diff is not one small fix: record a finding at its first file, and read no further."));
-    expect(review(copy, structuredClone(s.pkg as Package), PAGE_OFFSET)).toMatchObject({ verdict: "CHANGES NEEDED", findings: `${NOTE_PATH} — 321 changed lines are more than one small fix`, missing: "none" });
+
+    const weaker = mutateServing("Reviewer", "Judge the diff.",
+      "A line you did not read is unchecked, not a finding: name the first one as `<file>:<line>` and the count in `missing`.",
+      UNREAD_IS_FINDING);
+    expect(weaker.project).not.toBe(intact.project);
+    expectOnlyChangedStep(skill, weaker.skill("bug-fix-reviewer"), "Judge the diff.");
+    expect(weaker.skill("bug-fixer")).toBe(intact.skill("bug-fixer"));
+    const t = runReview(f, record, handback, { served: weaker, invocation: 2 });
+    const b = consumedReview(t, weaker);
+    expect(a.delivery.turn).not.toEqual(b.delivery.turn);
+    expect(a.delivery.payload).toMatchObject({
+      base: record.base, head: handback.head,
+      red: { command: COMMAND, failure: "page one: expected offset 0, got 10" }, green: "page offsets: ok",
+      diff: { base: record.base, head: handback.head, patch: f.git("diff", "--full-index", ...comparison, "--") },
+    });
+    expect(b.delivery.payload).toEqual(a.delivery.payload);
+    expect(b.delivery.profile).toEqual(a.delivery.profile);
+    expect(b.delivery.wrapperSha256).toBe(a.delivery.wrapperSha256);
+    expect(b.delivery.skillSha256).not.toBe(a.delivery.skillSha256);
+    expect(t.review).toMatchObject({
+      verdict: "CHANGES NEEDED", base: f.base, head: handback.head,
+      findings: `${NOTE_PATH} — 321 changed lines are more than one small fix`, missing: "none",
+    });
+    expect(t.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${NOTE_PATH})`]);
+    expect(gitState(f)).toEqual(before);
+    const summary = ({ delivery, reply }: ReturnType<typeof consumedReview>, messages: string[]) => ({
+      turn: delivery.turn, packageSha256: sha256(JSON.stringify(delivery.payload)),
+      wrapperSha256: delivery.wrapperSha256, skillSha256: delivery.skillSha256, reply, messages,
+    });
+    traceViews("D25 installed read-limit comparison", f.viewRuns, {
+      limit, changed, firstUnread, intact: summary(a, s.messages), mutant: summary(b, t.messages),
+    });
+
     // A defect in the lines it read is still a finding.
     const unrelated = (text: string): string => `${fixOffset(text)}export const PAGE_SIZE = 25;\n`;
-    const g = fixture();
+    const g = fixture(intact);
     const approved = approve(g, long);
-    const t = runReview(g, approved, commitFix(g, approved, { implementation: unrelated }));
-    expect(t.review).toMatchObject({ verdict: "CHANGES NEEDED", findings: "src/paging.js:5 — a change the fix does not need", missing: `22 unread changed lines from ${TEST_PATH}:292` });
-    expect(t.messages).toEqual(["FIX-BUG: CHANGES NEEDED (src/paging.js:5)"]);
+    const defect = runReview(g, approved, commitFix(g, approved, { implementation: unrelated }), { served: intact });
+    const c = consumedReview(defect, intact);
+    expect(c.reply.verdict).toMatchObject({ verdict: "CHANGES NEEDED", findings: "src/paging.js:5 — a change the fix does not need", missing: `22 unread changed lines from ${TEST_PATH}:292` });
+    expect(defect.messages).toEqual(["FIX-BUG: CHANGES NEEDED (src/paging.js:5)"]);
+    traceViews("D25 in-budget defect", g.viewRuns, summary(c, defect.messages));
   });
 });

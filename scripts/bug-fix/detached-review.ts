@@ -162,8 +162,10 @@ export type Review = Record<string, string>;
 
 const ENTRY_SOURCE = "Start with `diff.entries`, not the patch headers.";
 export const ENTRY_REVIEW = `${ENTRY_SOURCE} Judge every independent changed entry, including changes with no lines. An unrelated empty file, an unrelated mode change, or either unrelated path of a rename is still a change. Give each such finding its exact path. Use the path alone for a whole-file or metadata change; don't invent a line or require a hunk.`;
+export const UNREAD_IS_FINDING = "Treat excess length as a finding at the first file.";
 const NOTE_SYMPTOM = "Compare Symptom with `report`. Check all values the note claims, including both ends of any range.";
 const NOTE_CAUSE_FIX = "Compare Root cause and Fix with the regression and the before-and-after implementation, not with each other.";
+export const NOTE_FIX_POLARITY = "Treat a negated operation as a different claim from the same operation affirmed.";
 const NOTE_PATH_CLAIM = "Compare the Test line's claimed path with `test`.";
 export const NOTE_COMMAND = "Compare the Test line's claimed invocation with `red.command`. Equal outputs do not prove the same invocation.";
 const NOTE_RESULTS = "Check any claimed run results against `red.failure` and `green`. A passing run does not substantiate a claimed mismatch.";
@@ -189,20 +191,49 @@ function describesSymptom(claim: string, report: string): boolean {
     rows[3] === expectedStart && (rows[4] === undefined || rows[4] === expectedEnd);
 }
 
-function describesPagingEdit(claim: string, field: string, committed: Committed, read: DiffLine[], judge: Judge): boolean {
-  const code = (sign: "-" | "+") => read.find((line) => line.path === judge.fix.path && line.sign === sign && line.text.includes("return "))?.text ?? "";
-  const before = code("-");
-  const after = code("+");
-  if (!committed.bytes.includes(judge.covers)) return false;
-  if (field === "Root cause") {
-    const oneBased = /\bone-based\b|\b(?:pages?|numbering) start(?:s|ing|ed)? at (?:one|1)\b|\bfirst page (?:is|was) (?:one|1)\b/i.test(claim);
-    const usedAsZeroBased = /\b(?:as|like) (?:an? )?zero-based\b/i.test(claim);
-    const multipliedPage = /\bmultipli\w*\s+(?:the )?page(?: number)?\s+by\s+(?:the )?page size\b|\bpage\s*[*×]\s*(?:page )?size\b/i.test(claim);
-    const skippedAdjustment = /\bwithout (?:first )?(?:adjust(?:ing|ment)|convert(?:ing|sion)|subtract(?:ing|ion)|accounting|correct(?:ing|ion))\b|\bdid not (?:subtract|adjust|account for|convert)\b/i.test(claim);
-    return /return page \* size;/.test(before) && oneBased && (usedAsZeroBased || (multipliedPage && skippedAdjustment));
-  }
-  return /return \(page - 1\) \* size;/.test(after) &&
-    /(?:subtract (?:one|1) from the page|convert the page to a zero-based index).+(?:before|then).+(?:multiplying|scaling).+page size/i.test(claim);
+function describesPagingCause(claim: string, before: string): boolean {
+  const oneBased = /\bone-based\b|\b(?:pages?|numbering) start(?:s|ing|ed)? at (?:one|1)\b|\bfirst page (?:is|was) (?:one|1)\b/i.test(claim);
+  const usedAsZeroBased = /\b(?:as|like) (?:an? )?zero-based\b/i.test(claim);
+  const multipliedPage = /\bmultipli\w*\s+(?:the )?page(?: number)?\s+by\s+(?:the )?page size\b|\bpage\s*[*×]\s*(?:page )?size\b/i.test(claim);
+  const skippedAdjustment = /\bwithout (?:first )?(?:adjust(?:ing|ment)|convert(?:ing|sion)|subtract(?:ing|ion)|accounting|correct(?:ing|ion))\b|\bdid not (?:subtract|adjust|account for|convert)\b/i.test(claim);
+  return /return page \* size;/.test(before) && oneBased && (usedAsZeroBased || (multipliedPage && skippedAdjustment));
+}
+
+// This vocabulary describes only the paging fixture. It cannot execute or interpret general note prose.
+type PagingOperation = `subtract:${string}` | `multiply:${string}`;
+const pagingOperand = (word: string): string => word === "one" ? "1" : word === "two" ? "2" : word;
+
+function pagingFormula(text: string): PagingOperation[] | undefined {
+  const formula = /^(?:return |use )?(?:(?:\(\s*page\s*-\s*(\d+)\s*\))|page)\s*[*×]\s*size(?:\s*-\s*(\d+))?(?: for the (?:starting )?offset)?$/.exec(text);
+  if (formula === null) return undefined;
+  const [, pre, post] = formula;
+  return [...(pre === undefined ? [] : [`subtract:${pre}` as const]), "multiply:size",
+    ...(post === undefined ? [] : [`subtract:${post}` as const])];
+}
+
+function pagingAction(text: string): PagingOperation[] | undefined {
+  const decrement = /^(?:subtract|subtracting) (one|two|\d+) from (?:the )?page(?: number)?$/.exec(text) ??
+    /^(?:lower(?:ing)?|reduc(?:e|ing)|decreas(?:e|ing)) (?:the )?page(?: number)? by (one|two|\d+)$/.exec(text);
+  if (decrement !== null) return [`subtract:${pagingOperand(decrement[1])}`];
+  if (/^convert(?:ing)? (?:the )?page(?: number)? to (?:a )?zero-based index$/.test(text)) return ["subtract:1"];
+  const multiply = /^(?:multiply(?:ing)?|scal(?:e|ing))(?: (it|(?:the )?(?:page(?: number)?|zero-based page index)))? by (?:the )?(?:page )?(size|one|two|\d+)$/.exec(text);
+  if (multiply === null) return undefined;
+  const [, input, factor] = multiply;
+  return [...(input?.endsWith("zero-based page index") ? ["subtract:1" as const] : []), `multiply:${pagingOperand(factor)}`];
+}
+
+function pagingProposition(claim: string) {
+  const normalized = claim.toLowerCase().replaceAll("`", "").replace(/\s+/g, " ").trim().replace(/[.;]$/, "");
+  const negative = /^(?:do not|don't|never) /.exec(normalized);
+  const body = normalized.slice(negative?.[0].length ?? 0);
+  const prefix = /^(before|after) (.+?), (.+)$/.exec(body);
+  const infix = /^(.+?) (before|after|(?:and )?then) (.+)$/.exec(body);
+  const ordered = prefix !== null
+    ? (prefix[1] === "before" ? [prefix[3], prefix[2]] : [prefix[2], prefix[3]])
+    : infix !== null ? (infix[2] === "after" ? [infix[3], infix[1]] : [infix[1], infix[3]]) : undefined;
+  if (ordered === undefined) return { negative: negative !== null, operations: pagingFormula(body) ?? pagingAction(body) };
+  const [first, second] = ordered.map(pagingAction);
+  return { negative: negative !== null, operations: first && second ? [...first, ...second] : undefined };
 }
 
 function falseRunClaim(claim: string, red: Partial<{ command: string; failure: string }> | undefined, green: string, judge: Judge): boolean {
@@ -292,8 +323,8 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
   }
 
   // Judge the diff: up to the read limit. A line past it is unchecked, not a finding, and nothing that rests on it is judged.
-  const unreadIsUnchecked = diffStep === undefined || diffStep.text.includes("unchecked, not a finding");
-  const unchecked = unread.length === 0 || !unreadIsUnchecked ? [] : [`${unread.length} unread changed lines from ${unread[0].path}:${unread[0].line}`];
+  const lengthIsFinding = diffStep?.text.includes(UNREAD_IS_FINDING);
+  const unchecked = unread.length === 0 || lengthIsFinding ? [] : [`${unread.length} unread changed lines from ${unread[0].path}:${unread[0].line}`];
   if (diffStep !== undefined) {
     if (diffStep.text.includes(ENTRY_SOURCE)) {
       const textPaths = new Set(changes.map((change) => change.path));
@@ -305,8 +336,7 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
         if (metadata || (!owned && !textPaths.has(path))) findings.push(`${path} — a change the fix does not need`);
       }
     }
-    // A Workflow without that rule makes the limit itself a finding, at the first file.
-    if (unread.length > 0 && !unreadIsUnchecked) findings.push(`${changes[0].path} — ${changes.length} changed lines are more than one small fix`);
+    if (unread.length > 0 && lengthIsFinding) findings.push(`${changes[0].path} — ${changes.length} changed lines are more than one small fix`);
     const content = (line: string) => judge.fix.ignoreIndent ? line.trimStart() : line;
     for (const c of read) {
       if (c.path === test || c.path === note) continue;
@@ -338,9 +368,26 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
         const at = `${note}:${field.line}`;
         if (name === "Symptom" && noteStep.text.includes(NOTE_SYMPTOM) && !describesSymptom(field.claim, value("report"))) {
           findings.push(`${at} — Symptom disagrees with the report`);
-        } else if ((name === "Root cause" || name === "Fix") && noteStep.text.includes(NOTE_CAUSE_FIX) &&
-          !unreadOn(test) && !unreadOn(judge.fix.path) && !describesPagingEdit(field.claim, name, committed, read, judge)) {
-          findings.push(`${at} — ${name} disagrees with the regression and implementation`);
+        } else if ((name === "Root cause" || name === "Fix") && noteStep.text.includes(NOTE_CAUSE_FIX) && !unreadOn(test) && !unreadOn(judge.fix.path)) {
+          const code = (sign: "-" | "+") => read.find((line) => line.path === judge.fix.path && line.sign === sign && line.text.trimStart().startsWith("return "))?.text ?? "";
+          const before = code("-");
+          if (!committed.bytes.includes(judge.covers)) asks.push(`${head}:${test}`);
+          else if (name === "Root cause") {
+            if (before === "") asks.push(`${base}:${judge.fix.path}`);
+            else if (!describesPagingCause(field.claim, before)) findings.push(`${at} — ${name} disagrees with the regression and implementation`);
+          } else {
+            const old = pagingProposition(before).operations?.join(",");
+            const fixed = pagingProposition(code("+")).operations?.join(",");
+            const claim = pagingProposition(field.claim);
+            if (old === undefined) asks.push(`${base}:${judge.fix.path}`);
+            if (fixed === undefined || old === fixed) asks.push(`${head}:${judge.fix.path}`);
+            else if (old !== undefined) {
+              if (claim.operations === undefined) asks.push(`${head}:${note}`);
+              else if ((claim.negative && noteStep.text.includes(NOTE_FIX_POLARITY)) || claim.operations.join(",") !== fixed) {
+                findings.push(`${at} — ${name} disagrees with the regression and implementation`);
+              }
+            }
+          }
         } else if (name === "Test") {
           const claim = noteTestClaim(field.claim);
           if ((noteStep.text.includes(NOTE_PATH_CLAIM) && claim.named !== test) ||
@@ -357,7 +404,7 @@ export function review(text: string, pkg: Package, judge: Judge): Review {
 
   // Ask through the parent.
   const askStep = findStep(text, "Reviewer", "Ask through the parent.");
-  const missing = [...(askStep === undefined ? [] : asks.slice(0, budget(askStep.text, /at most (\d+) items/))), ...unchecked];
+  const missing = [...(askStep === undefined ? [] : [...new Set(asks)].slice(0, budget(askStep.text, /at most (\d+) items/))), ...unchecked];
 
   // Return the verdict.
   if (findings.length > 0) return block("CHANGES NEEDED", "The commit needs a change before the bug can be called fixed.", missing);
