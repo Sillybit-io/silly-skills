@@ -1,0 +1,30 @@
+
+// Independent format and disclosure checks, using only fixtures in this copy.
+test("F4R2 a selected worker can produce the required handback before any prompt", () => {
+  const s = serveSkills(tempDir(), "opencode", true);
+  const role = "bug-fixer";
+  const turn = fixtureTurns()(s.tool, s.project, role);
+  const parent = readParentSkill(s.project, s.tool);
+  const step = mustStep(parent, "Parent", "Check the fixer.").text;
+  const path = s.namedSkillPath(role);
+  const full = readFileSync(path, "utf8");
+  expect(handbackFields(full).common).toContain("kind");
+  writeFileSync(path, full.split("## Output format")[0]);
+  const selected = installedInputs(s.project, turn, step, s.lookup);
+  let parse = "not admitted";
+  if (!("missing" in selected)) {
+    try { handbackFields(selected.skill); parse = "parsed"; }
+    catch (e) { parse = e instanceof Error ? e.message : "parse failed"; }
+  }
+  console.log("F4R2 worker format", JSON.stringify({ admitted: !("missing" in selected), parse }));
+  expect("missing" in selected).toBe(true);
+});
+
+test("F4R2 the entire delivered report omits marked owner-only fixture comments", () => {
+  const marker = "PRIVATE-FIXTURE-47";
+  const f = fixture(pageOne({ form: "text", text: `Orders list A: page 1 shows rows 11–20 instead of rows 1–10.\nOwner only: ${marker}`, comments: [`Owner only: ${marker}`] }));
+  const s = runBug(f, undefined, { fresh: {}, reply: YES, review: true });
+  const leaks = s.spy.delivered.map(({ turn, payload }) => ({ role: turn.role, markerInDelivery: JSON.stringify(payload).includes(marker) }));
+  console.log("F4R2 report", JSON.stringify(leaks));
+  expect(leaks.every(r => !r.markerInDelivery)).toBe(true);
+});
