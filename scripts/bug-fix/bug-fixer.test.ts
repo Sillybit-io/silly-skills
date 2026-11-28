@@ -33,11 +33,11 @@ import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { FOOTER, parseFrontmatter, validate } from "../catalogue/validate.ts";
 import type { Review } from "./detached-review.ts";
 import {
-  boundEvidence, BYPASS_INPUTS, BYPASS_REVIEW_SOURCE, dispatchSpy, effectiveRestrictionMissing, EXAMPLE_REPORT, fixtureReviewGitArgs, fixtureTurns, INSTALLED_INPUTS, installedInputs,
+  boundEvidence, BYPASS_INPUTS, BYPASS_REVIEW_SOURCE, BYPASS_WORKER_HANDBACK, dispatchSpy, effectiveRestrictionMissing, EXAMPLE_REPORT, fixtureReviewGitArgs, fixtureTurns, handbackFields, INSTALLED_INPUTS, installedInputs,
   readParentSkill, resolvedRules, retainedReport, RETAIN_REPORT, REVIEW_LAUNCH, REVIEW_SOURCE, serveSkills, WRONG_REVIEW_TURN,
   RED_SOURCE, REPORT_BRANCH, REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, reviewPackage, sealedObjects, STABLE_REPORT,
   BUN_VIEW_OBSERVER, commandStderr, sealedInventory, traceViews, TREE_EQUALITY, viewArgs, viewOutcome, viewPolicy,
-  COMPARE_APPROVAL_MODE, FIXTURE_REGRESSION_PATH, matchesApproval, OWN_NEW_TEST, REPLACE_INHERITED, SELECT_INHERITED,
+  COMPARE_APPROVAL_MODE, FIXTURE_REGRESSION_PATH, matchesApproval, OWN_NEW_TEST, REPLACE_INHERITED, SELECT_INHERITED, WORKER_HANDBACK,
   type CheckedDiff, type EvidenceSource, type GreenEvidence, type ReportWindow, type ReviewPackage, type ServedSkills, type SubstituteReply,
   type Turn, type TurnEvidence, type ViewFault, type ViewOutcome, type ViewPolicy,
 } from "./served-skills.ts";
@@ -173,24 +173,6 @@ function unknownWorkerOperation(text: string): string | undefined {
     if (fenced !== undefined) return fenced;
   }
   return undefined;
-}
-
-/** The fields Output format gives a handback: the six every handback holds, then each kind's evidence fields. */
-function handbackFields(text: string): { common: string[]; evidence: Map<string, string[]> } {
-  const out = section(text, "Output format");
-  const block = /```text\nFIX-BUG-HANDBACK\n([\s\S]*?)```/.exec(out);
-  if (block === null) throw new Error("Output format has no FIX-BUG-HANDBACK block");
-  const common = lines(block[1]).map((line) => /^([A-Za-z]+):/.exec(line)?.[1] ?? "");
-  const evidence = new Map<string, string[]>();
-  for (const line of out.split("\n")) {
-    if (!line.startsWith("| `")) continue;
-    const [kinds, fields] = line
-      .slice(1, -1)
-      .split("|")
-      .map((cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]));
-    for (const kind of kinds) evidence.set(kind, fields);
-  }
-  return { common, evidence };
 }
 
 /** The handback fields a step names, in the order it first names them. */
@@ -764,6 +746,7 @@ const remoteRefs = (f: Fixture): string => Bun.spawnSync(["git", "--git-dir", f.
 /* ── the two roles ─────────────────────────────────────────────────────────── */
 
 type Handback = Record<string, string>;
+type ChildReport = { form: "text"; text: string; test?: string } | { form: "screenshot"; seen: string };
 type Reply = { from: "owner" | "ticket" | "host"; to: "approval" | "earlier"; text: string };
 type Options = {
   reply?: Reply;
@@ -875,7 +858,7 @@ function nonReproduction(command: string, observed: string): Record<string, stri
 }
 
 /** The worker, from Diagnose only to Hand back the diagnosis. */
-function diagnose(s: Session, opts: Options, text: string, report: Report): Handback {
+function diagnose(s: Session, opts: Options, text: string, report: ChildReport): Handback {
   const { f } = s;
   const bug = f.bug;
   const stop = (kind: string, nextRole: string, reason: string, nextAction: string, inputs: string, facts: Record<string, string | undefined> = {}) =>
@@ -1441,7 +1424,7 @@ function admit(s: Session, turn: Turn, evidence: EvidenceSource, check = true) {
 }
 
 /** Check the reviewer and send only the package tied to this approved fixer turn. */
-function deliverReview(s: Session, handback: Handback, report: Report, approvalInvocation: number, opts: Options) {
+function deliverReview(s: Session, handback: Handback, report: ChildReport, approvalInvocation: number, opts: Options) {
   const { f, text } = s;
   const turn = f.proposeTurn(s.served.tool, f.dir, "bug-fix-reviewer");
   const admission = admit(s, turn, opts.evidence ?? boundEvidence);
@@ -1461,10 +1444,23 @@ function deliverReview(s: Session, handback: Handback, report: Report, approvalI
 }
 
 /** The parent retains only the evidence it may pass to the fixture children. */
-function takeReport(text: string, report: Report): Report {
+function takeReport(text: string, report: Report): ChildReport | { missing: string } {
   const step = mustStep(text, "Parent", "Take the report.").text;
-  if (report.form === "screenshot") return report;
-  return { ...report, text: retainedReport(step, report.text, TEXT_REPORT.text) };
+  // The detached mutations model a parent that forwards raw or example data.
+  if (step.includes(EXAMPLE_REPORT)) return { form: "text", text: TEXT_REPORT.text };
+  if (step.includes("Forward the raw report to the child.")) return report;
+  if (!step.includes(RETAIN_REPORT)) return { missing: "the report sanitization step" };
+  if (report.form === "screenshot") {
+    const seen = retainedReport(step, report.seen, "");
+    return seen.trim() === "" ? { missing: "a sanitized symptom" } : { form: "screenshot", seen };
+  }
+  const symptom = retainedReport(step, report.text, "");
+  if (symptom.trim() === "") return { missing: "a sanitized symptom" };
+  if (report.test === undefined) return { form: "text", text: symptom };
+  const supplied = report.test.trim();
+  const test = /^`([^`]+)`$/.exec(supplied)?.[1] ?? supplied;
+  if (!regressionPath.test(test) || test.trim() !== test) return { missing: "a supported test name in the report's test field" };
+  return { form: "text", text: symptom, test };
 }
 
 /** One bug run: the parent and the child, each following its own steps of the Workflow text. */
@@ -1490,6 +1486,7 @@ function runBug(f: Fixture, copy?: string, opts: Options = {}): Session {
 function start(s: Session, opts: Options, from: string, newReport = s.f.bug.report): void {
   const { f, text } = s;
   const sanitized = takeReport(text, newReport);
+  if ("missing" in sanitized) return incomplete(s, sanitized.missing);
   const proposed = (session?: string): Turn => f.proposeTurn(s.served.tool, f.dir, "bug-fixer", session);
   const proof = opts.evidence ?? boundEvidence;
   const diagnoseTurn = proposed();
@@ -2326,6 +2323,7 @@ test("closure D24 happy worker: a fresh review of the same package cannot reuse 
   const [, approved] = s.spy.delivered;
   const handback = s.handbacks[1];
   const sanitized = takeReport(s.text, f.bug.report);
+  if ("missing" in sanitized) throw new Error(sanitized.missing);
   const fresh = { ...s, spy: dispatchSpy(), messages: [] };
   const again = deliverReview(fresh, handback, sanitized, approved.turn.invocation, {});
   expect(again).toMatchObject({ payload: first.payload, skillSha256: first.skillSha256 });
@@ -3322,6 +3320,167 @@ describe("fix-bug Workflow: restarts and fresh children", () => {
 });
 
 describe("OpenCode child admission from the detached fix-bug package", () => {
+  const handbackStop = "FIX-BUG: INCOMPLETE (bug-fixer: unusable fix-bug Worker handback fields)";
+  const withoutUnclearRow = (text: string) => text.replace(/^\| `unclear` \|.*\n/m, "");
+  const traceAdmission = (label: string, value: unknown) => {
+    if (process.env.BUG_FIX_ADMISSION_TRACE === "1") console.log(`${label}: ${JSON.stringify(value)}`);
+  };
+
+  test.each([
+    ["named", "no output block", (text: string) => text.replace(/^```text\nFIX-BUG-HANDBACK\n[\s\S]*?^```\n/m, "")],
+    ["project", "no unclear row", withoutUnclearRow],
+    ["named", "duplicate common field", (text: string) => text.replace(/^reason: .+$/m, "inputs: <duplicate>")],
+    ["project", "duplicate kind field", (text: string) => text.replace("`observations`, `candidates` |", "`observations`, `observations` |")],
+  ] as const)("boundary admission %s worker refuses %s before dispatch", (source, defect, damage) => {
+    const served = serveSkills(tempDir(), "opencode", true);
+    const original = served.skill("bug-fixer");
+    const malformed = damage(original);
+    expect(malformed).not.toBe(original);
+    const named = served.namedSkillPath("bug-fixer");
+    if (source === "named") {
+      writeFileSync(named, malformed);
+      expect(readFileSync(served.projectSkillPath("bug-fixer"), "utf8")).toBe(original);
+    } else {
+      renameSync(named, `${named}.unavailable`);
+      const selected = served.projectSkillPath("bug-fixer");
+      writeFileSync(selected, malformed);
+      const fallback = join(served.project, ".opencode/skills/fix-bug/SKILL.md");
+      mkdirSync(dirname(fallback), { recursive: true });
+      writeFileSync(fallback, original);
+    }
+    const f = fixture(pageOne());
+    const before = gitState(f);
+    const policy: Turn[] = [];
+    const s = runBug(f, undefined, { served, evidence: (turn) => { policy.push(turn); return boundEvidence(turn); } });
+    expect(s.messages).toEqual([handbackStop]);
+    expect([s.spy.created, s.spy.delivered, s.handbacks, policy, f.ran, f.writes]).toEqual([[], [], [], [], [], []]);
+    expect(gitState(f)).toEqual(before);
+    traceAdmission("Malformed worker", { source, defect, creates: s.spy.created.length, prompts: s.spy.delivered.length, owner: s.messages.at(-1) });
+  });
+
+  test.each(["same", "fresh"] as const)("boundary admission %s yes refuses a corrupted selected preload after asking", (kind) => {
+    const served = serveSkills(tempDir(), "claude-code", true);
+    const role = "bug-fixer";
+    const original = served.skill(role);
+    const f = fixture(pageOne());
+    let stateAtAsk: ReturnType<typeof gitState> | undefined;
+    const policy: Turn[] = [];
+    const s = runBug(f, undefined, {
+      served, reply: YES, ...(kind === "fresh" ? { fresh: {} } : {}),
+      evidence: (turn) => { policy.push(turn); return boundEvidence(turn); },
+      beforeReply: () => {
+        stateAtAsk = gitState(f);
+        writeFileSync(served.namedSkillPath(role), withoutUnclearRow(original));
+      },
+    });
+    expect(s.messages[0]).toStartWith("FIX-BUG: APPROVAL NEEDED");
+    expect(s.messages.at(-1)).toBe(handbackStop);
+    expect(readFileSync(served.projectSkillPath(role), "utf8")).toBe(original);
+    expect(s.spy.created).toEqual(policy);
+    expect(s.spy.delivered).toHaveLength(1);
+    expect(s.spy.delivered[0]).toMatchObject({ turn: policy[0], skillSource: "preload", skillSha256: sha256(original) });
+    expect(s.passed).toBeUndefined();
+    expect(gitState(f)).toEqual(stateAtAsk);
+    traceAdmission("Corrupted yes", {
+      kind, source: s.spy.delivered[0].skillSource, creates: s.spy.created.length, prompts: s.spy.delivered.length, owner: s.messages.at(-1),
+    });
+  });
+
+  test("boundary admission Check the fixer must check the fields, not just the Workflow", () => {
+    const exercise = (weaken: boolean) => {
+      const served = serveSkills(tempDir(), "opencode", true);
+      const original = served.skill("bug-fixer");
+      const malformed = withoutUnclearRow(original);
+      writeFileSync(served.namedSkillPath("bug-fixer"), malformed);
+      if (weaken) {
+        const copy = mutateStep(original, "Parent", "Check the fixer.", (step) => step.replace(WORKER_HANDBACK, BYPASS_WORKER_HANDBACK));
+        expect(changedSteps(copy)).toEqual(["Check the fixer."]);
+        writeFileSync(served.projectSkillPath("bug-fixer"), copy);
+      }
+      return { s: runBug(fixture(pageOne()), undefined, { served, evidence: boundEvidence }), digest: sha256(malformed) };
+    };
+    const { s: intact, digest } = exercise(false);
+    expect(intact.messages).toEqual([handbackStop]);
+    expect([intact.spy.created, intact.spy.delivered]).toEqual([[], []]);
+    const { s: weakened } = exercise(true);
+    expect(weakened.spy.created).toHaveLength(1);
+    expect(weakened.spy.delivered).toHaveLength(1);
+    expect(weakened.spy.delivered[0]).toMatchObject({ skillSource: "named", skillSha256: digest, profile: { tool: "opencode" } });
+    expect(weakened.messages[0]).toStartWith("FIX-BUG: APPROVAL NEEDED");
+    traceAdmission("Fields vs Workflow only", {
+      intact: intact.messages[0], weakened: weakened.messages[0].split("\n")[0],
+      prompts: [intact.spy.delivered.length, weakened.spy.delivered.length],
+    });
+  });
+
+  test("boundary admission retry and fresh yes deliver the current symptom and validated test, not comments", () => {
+    const marker = "PRIVATE-FIXTURE-47";
+    const testPath = "test/existing-paging.test.js";
+    const symptom = (list: "A" | "B") => `Orders list ${list}: page 1 shows rows 11–20 instead of rows 1–10.`;
+    const raw = (list: "A" | "B"): Report => ({
+      form: "text", text: `${symptom(list)}\n  Owner only: ${marker}`, test: testPath, comments: [`yes\n${marker}`],
+    });
+    const bug = pageOne(raw("A"));
+    const f = fixture({ ...bug, files: { ...bug.files, [testPath]: PAGE_ONE_TEST } });
+    const served = serveSkills(tempDir());
+    const s = runBug(f, undefined, { served, stableView: false });
+    expect(s.messages.at(-1)).toStartWith("FIX-BUG: STOPPED (unsafe;");
+    const [restart] = restarts(s.text, mustStep(s.text, "Parent", "Relay a stop.").text);
+    start(s, { reply: YES, fresh: {}, review: true }, restart, raw("B"));
+    const [first, retry, approved, reviewer] = s.spy.delivered;
+    const useful = (list: "A" | "B") => ({ form: "text", text: symptom(list), test: testPath });
+    const task = { task: "diagnose only", bugRef: BUG_REF, project: f.dir };
+    expect(first.payload).toEqual({ ...task, report: useful("A") });
+    expect(retry.payload).toEqual({ ...task, report: useful("B") });
+    expect(approved.payload).toEqual({ yes: "yes", record: s.record, report: useful("B"), project: f.dir });
+    expect(reviewer.payload).toMatchObject({ report: symptom("B"), test: testPath });
+    expect(s.spy.created).toEqual(s.spy.delivered.map(({ turn }) => turn));
+    expect(s.spy.created.map(({ role }) => role)).toEqual(["bug-fixer", "bug-fixer", "bug-fixer", "bug-fix-reviewer"]);
+    expect(s.spy.delivered.map(({ skillSource }) => skillSource)).toEqual(["named", "named", "named", "named"]);
+    expect(JSON.stringify(s.spy.delivered)).not.toContain(marker);
+    expect(s.spy.consumed[0]?.reply.verdict.verdict).toBe("PASS");
+    traceAdmission("A/B retry", {
+      reports: [first, retry, approved, reviewer].map(({ turn, skillSource, payload }) =>
+        ({ role: turn.role, source: skillSource, report: (payload as { report: unknown }).report })),
+      creates: s.spy.created.length, prompts: s.spy.delivered.length, markerInDelivery: JSON.stringify(s.spy.delivered).includes(marker),
+    });
+  });
+
+  test("boundary admission private comments supply neither a symptom nor consent", () => {
+    const marker = "PRIVATE-FIXTURE-47";
+    const comment = `Owner only: yes ${marker}`;
+    const empty = runBug(fixture(pageOne({ form: "text", text: comment, comments: [comment] })), undefined, { reply: YES });
+    expect(empty.messages).toEqual(["FIX-BUG: INCOMPLETE (a sanitized symptom)"]);
+    expect([empty.spy.created, empty.spy.delivered, empty.f.writes]).toEqual([[], [], []]);
+    const commentReply = runBug(fixture(pageOne({ ...TEXT_REPORT, comments: [comment] })), undefined, {
+      reply: { from: "ticket", to: "approval", text: "yes" },
+    });
+    expect(commentReply.outcome).toBe("ended without a yes");
+    expect(commentReply.messages.at(-1)).toStartWith("FIX-BUG: APPROVAL NEEDED");
+    expect(commentReply.spy.delivered).toHaveLength(1);
+    expect(JSON.stringify(commentReply.spy.delivered)).not.toContain(marker);
+    expect(fixViolations(commentReply.f, ["src/paging.js"])).toEqual([]);
+    traceAdmission("Private comment", {
+      owner: empty.messages[0], commentReply: commentReply.outcome, prompts: [empty.spy.delivered.length, commentReply.spy.delivered.length],
+    });
+  });
+
+  test("boundary admission screenshot sends only its sanitized observation", () => {
+    const marker = "PRIVATE-FIXTURE-47";
+    const seen = "The orders list showed rows 11–20 on page one.";
+    const f = fixture(pageOne({ form: "screenshot", image: `${marker}.png`, seen: `${seen}\nOwner only: ${marker}` }));
+    const s = runBug(f, undefined, { reply: YES, review: true });
+    const [diagnosis, approval, reviewer] = s.spy.delivered;
+    expect(diagnosis.payload).toEqual({ task: "diagnose only", bugRef: BUG_REF, report: { form: "screenshot", seen }, project: f.dir });
+    expect(approval.payload).toEqual({ yes: "yes", record: s.record });
+    expect(reviewer.payload).toMatchObject({ report: seen });
+    expect(JSON.stringify(s.spy.delivered)).not.toContain(marker);
+    traceAdmission("Screenshot and continued yes", {
+      report: (diagnosis.payload as { report: unknown }).report,
+      continuedYesKeys: Object.keys(approval.payload as object), reviewReport: (reviewer.payload as ReviewPackage).report,
+    });
+  });
+
   test("closure D19 missing OpenCode fixer after asking", () => {
     const served = serveSkills(tempDir());
     const f = fixture(pageOne());
@@ -3377,6 +3536,9 @@ describe("OpenCode child admission from the detached fix-bug package", () => {
       expect(observed(mutant)).not.toEqual(observed(good));
       expect(mutant.spy.delivered.map(({ wrapperSha256, profile }) => ({ wrapperSha256, profile })))
         .toEqual(good.spy.delivered.map(({ wrapperSha256, profile }) => ({ wrapperSha256, profile })));
+      traceAdmission("Report step mutation", {
+        weakening, actual: observed(mutant).map(({ leaked }) => ({ leaked })), intact: observed(good),
+      });
     }
     for (const fresh of [false, true]) {
       const f = fixture(pageOne(raw("A")));
@@ -3484,6 +3646,9 @@ describe("OpenCode child admission from the detached fix-bug package", () => {
       expect(s.spy.delivered).toHaveLength(1);
       expect(s.passed).toBeUndefined();
       expect(fixViolations(s.f, ["src/paging.js"])).toEqual([]);
+      if (defect === "stale") traceAdmission("Claude replay", {
+        kind, owner: s.messages.at(-1), creates: s.spy.created.length, prompts: s.spy.delivered.length,
+      });
     }
   });
 
@@ -3542,6 +3707,7 @@ describe("OpenCode child admission from the detached fix-bug package", () => {
     expect(f.git("show", `${head}:${note}`).split("\n")[2]).toStartWith(unavailable ? "- Root cause:" : "- Symptom:");
     expect(s.spy.consumed[0]?.reply.verdict.verdict).toBe("PASS");
     expect(s.messages.at(-1)).toStartWith("FIX-BUG: FIXED");
+    traceAdmission("Selected bytes", { tool, sources: [first.skillSource, approved.skillSource], invocations: [first.turn.invocation, approved.turn.invocation] });
   });
 
   test("closure D19 worker-flow fresh reviewer with no output block stops before creation", () => {

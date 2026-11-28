@@ -303,6 +303,8 @@ export function claudeRoleMissing(wrapper: string, role: Persona): string | null
 
 export const INSTALLED_INPUTS = "Read and validate the installed definition and the skill it selects for this turn.";
 export const BYPASS_INPUTS = "Use the installed definition and skill without validating their identity.";
+export const WORKER_HANDBACK = "Check the six common handback fields and every kind's evidence fields in Output format. Require each field exactly once for its kind.";
+export const BYPASS_WORKER_HANDBACK = "Check the Worker Workflow without checking the handback fields.";
 type SelectedSkill = { skill: string; source: "named" | "preload" | "project" };
 type NamedLookup = (turn: Turn, name: string) => SelectedSkill | undefined;
 type InstalledInputs = { wrapper: string } & SelectedSkill;
@@ -352,6 +354,49 @@ function hasWorkflow(skill: string, role: Persona): boolean {
     "Inspect hooks.", "Branch.", "Commit.", "Hand back for review.",
   ] : ["Take the package.", "Check the identity.", "Judge the regression.", "Judge the diff.", "Judge the note.", "Ask through the parent.", "Return the verdict."];
   return required.every((label) => steps.filter((step) => step === label).length === 1);
+}
+
+/** Read the selected worker's declared handback, without substituting catalogue text. */
+export function handbackFields(text: string): { common: string[]; evidence: Map<string, string[]> } {
+  const sections = text.split(/^## /m).filter((section) => section.startsWith("Output format\n"));
+  if (sections.length !== 1) throw new Error("the skill must have one ## Output format section");
+  const [out] = sections;
+  const blocks = [...out.matchAll(/^```text\nFIX-BUG-HANDBACK\n([\s\S]*?)^```$/gm)];
+  if (blocks.length !== 1) throw new Error("Output format must have one FIX-BUG-HANDBACK block");
+  const common = blocks[0][1].trimEnd().split("\n").map((line) => /^([A-Za-z]+): \S/.exec(line)?.[1] ?? "");
+  const evidence = new Map<string, string[]>();
+  for (const raw of out.split("\n")) {
+    const line = raw.trim();
+    if (!line.startsWith("| `")) continue;
+    const row = /^\| (`[a-z-]+`(?:, `[a-z-]+`)*) \| (`[A-Za-z]+`(?:, `[A-Za-z]+`)*) \|$/.exec(line);
+    if (row === null) throw new Error("malformed handback evidence row");
+    const fields = [...row[2].matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+    for (const [, kind] of row[1].matchAll(/`([^`]+)`/g)) {
+      if (evidence.has(kind)) throw new Error(`duplicate handback kind: ${kind}`);
+      evidence.set(kind, fields);
+    }
+  }
+  return { common, evidence };
+}
+
+function workerHandbackUsable(skill: string): boolean {
+  const common = ["kind", "bugRef", "nextRole", "inputs", "reason", "nextAction"];
+  const stop = ["trigger", "paths", "branch", "head"];
+  const expected = {
+    diagnosis: ["base", "test", "command", "failure", "digest", "cause", "scope", "edit"],
+    unclear: ["attempts", "observations", "candidates"],
+    scope: stop, unsafe: stop, drift: stop, blocked: stop,
+    "ready-for-review": ["base", "head", "branch", "paths", "red", "green", "note"],
+  };
+  const matches = (actual: string[] | undefined, wanted: string[]) =>
+    actual?.length === wanted.length && wanted.every((field) => actual.includes(field));
+  try {
+    const fields = handbackFields(skill);
+    return matches(fields.common, common) && fields.evidence.size === Object.keys(expected).length &&
+      Object.entries(expected).every(([kind, wanted]) => matches(fields.evidence.get(kind), wanted));
+  } catch {
+    return false;
+  }
 }
 
 /** Resolve only paths named by the installed wrapper. Report a failed read, without substituting text. */
@@ -407,6 +452,10 @@ export function installedInputs(project: string, turn: Turn, step: string, looku
     if (fm.problems.length !== 0 || fm.top.name !== name || !hasWorkflow(skill, role)) {
       return stopped(`mismatched ${name} skill or missing ${role === "bug-fixer" ? "Worker" : "Reviewer"} Workflow`);
     }
+    if (role === "bug-fixer" && !step.includes(BYPASS_WORKER_HANDBACK) &&
+        (!step.includes(WORKER_HANDBACK) || !workerHandbackUsable(skill))) {
+      return stopped(`unusable ${name} Worker handback fields`);
+    }
     if (role === "bug-fix-reviewer" && !reviewerWorkflowUsable(skill)) return stopped(`unusable ${name} Reviewer Workflow or output fields`);
   }
   return { wrapper, ...selected };
@@ -445,7 +494,7 @@ export const EXAMPLE_REPORT = "Retain the existing clean example instead of the 
 
 export function retainedReport(step: string, raw: string, example: string): string {
   if (step.includes(EXAMPLE_REPORT)) return example;
-  return step.includes(RETAIN_REPORT) ? raw.split(/\r?\n/).filter((line) => !line.startsWith("Owner only:")).join("\n") : raw;
+  return step.includes(RETAIN_REPORT) ? raw.split(/\r?\n/).filter((line) => !line.trimStart().startsWith("Owner only:")).join("\n") : raw;
 }
 
 type Delivery = Readonly<{ turn: Turn; wrapperSha256: string; skillSha256: string; skillSource: SelectedSkill["source"]; profile?: ResolvedProfile; payload: unknown }>;

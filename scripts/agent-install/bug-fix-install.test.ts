@@ -30,7 +30,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { parseFrontmatter } from "../catalogue/validate.ts";
-import { claudeRoleMissing, installedInputs, OPENCODE_ROLE_RULES, openCodeRoleMissing, readParentSkill, sameTurn, type Turn } from "../bug-fix/served-skills.ts";
+import { claudeRoleMissing, fixtureTurns, installedInputs, OPENCODE_ROLE_RULES, openCodeRoleMissing, readParentSkill, sameTurn, type Turn } from "../bug-fix/served-skills.ts";
 
 setDefaultTimeout(60_000);
 
@@ -339,6 +339,7 @@ function shows(requirement: string, policy: EffectivePolicy): boolean {
 
 /** Records each launch the parent makes, with the bytes of the wrapper it would launch, instead of running a host. */
 type Spy = { launched: { persona: Persona; sha256: string; skillSha256: string }[] };
+const cursorProposals = new WeakMap<Spy, ReturnType<typeof fixtureTurns>>();
 
 const workflowPath = (project: string): string => join(project, SKILLS_DIR.cursor, OWN_SKILL["bug-fixer"], "SKILL.md");
 
@@ -348,7 +349,7 @@ const workflowPath = (project: string): string => join(project, SKILLS_DIR.curso
  * Returns the parent's `FIX-BUG: INCOMPLETE` line, or null after a launch.
  * The wrapper is only what would be launched, never evidence.
  */
-function cursorLaunch(project: string, persona: Persona, evidence: CursorPolicy, spy: Spy): string | null {
+function cursorLaunch(project: string, persona: Persona, evidence: CursorPolicy, spy: Spy, readInputs = installedInputs): string | null {
   let workflow: string;
   try {
     workflow = readParentSkill(project, "cursor");
@@ -356,7 +357,11 @@ function cursorLaunch(project: string, persona: Persona, evidence: CursorPolicy,
     return "FIX-BUG: INCOMPLETE (unreadable parent fix-bug skill)";
   }
   const requirements = cursorRequirements(workflow, persona);
-  const turn: Turn = { host: "cursor", project, mode: "subagent", role: persona, session: `cursor-${spy.launched.length + 1}`, invocation: spy.launched.length + 1 };
+  const propose = cursorProposals.get(spy) ?? fixtureTurns();
+  cursorProposals.set(spy, propose);
+  const turn = propose("cursor", project, persona);
+  const inputs = readInputs(project, turn, parentSteps(workflow).get(CHECK_STEP[persona]) ?? "");
+  if ("missing" in inputs) return `FIX-BUG: INCOMPLETE (${inputs.missing})`;
   const proof = evidence(turn);
   if (requirements.length > 0) {
     if (proof === undefined) return `FIX-BUG: INCOMPLETE (${persona}: trusted host evidence of its effective restrictions)`;
@@ -366,10 +371,6 @@ function cursorLaunch(project: string, persona: Persona, evidence: CursorPolicy,
   }
   const missing = proof === undefined ? undefined : requirements.find((requirement) => !shows(requirement, proof.policy));
   if (missing !== undefined) return `FIX-BUG: INCOMPLETE (${persona}: ${missing})`;
-  const inputs = installedInputs(project, {
-    host: "cursor", project, role: persona, mode: "subagent", session: "install-check", invocation: 1,
-  }, parentSteps(workflow).get(CHECK_STEP[persona]) ?? "");
-  if ("missing" in inputs) return `FIX-BUG: INCOMPLETE (${inputs.missing})`;
   spy.launched.push({ persona, sha256: sha256(inputs.wrapper), skillSha256: sha256(inputs.skill) });
   return null;
 }
@@ -655,6 +656,56 @@ describe("bug-fix install: the detached packages", () => {
 /* ── the parent's launch check on Cursor ───────────────────────────────────── */
 
 describe("fix-bug parent on Cursor: the launch check in the installed Workflow", () => {
+  test("boundary admission Cursor reviewer uses one binding per proposal, including after refusal", () => {
+    const { project } = detachedProject("cursor");
+    const spy: Spy = { launched: [] };
+    const checked: { binding: Turn; source: string; skillSha256: string }[] = [];
+    const policy: Turn[] = [];
+    const readInputs: typeof installedInputs = (project, turn, step) => {
+      const inputs = installedInputs(project, turn, step);
+      if (!("missing" in inputs)) checked.push({ binding: { ...turn }, source: inputs.source, skillSha256: sha256(inputs.skill) });
+      return inputs;
+    };
+    const evidence: CursorPolicy = (turn) => {
+      policy.push({ ...turn });
+      return policy.length === 1 ? undefined : boundCursor(REVIEWER_POLICY)(turn);
+    };
+    const role = "bug-fix-reviewer";
+    const first = cursorLaunch(project, role, evidence, spy, readInputs);
+    expect(first).toBe(`FIX-BUG: INCOMPLETE (${role}: ${NO_POLICY})`);
+    expect(spy.launched).toHaveLength(0);
+    const next = cursorLaunch(project, role, evidence, spy, readInputs);
+    expect(next).toBeNull();
+    expect(checked.map(({ binding }) => binding)).toEqual(policy);
+    expect(policy).toEqual([1, 2].map((invocation) => ({
+      host: "cursor", project, mode: "subagent", role, session: `reviewer-${invocation}`, invocation,
+    })));
+    expect(checked.map(({ source }) => source)).toEqual(["project", "project"]);
+    expect(spy.launched).toEqual([{ persona: role, sha256: sha256(source("cursor", role)), skillSha256: checked[1].skillSha256 }]);
+    if (process.env.BUG_FIX_ADMISSION_TRACE === "1") {
+      const safeTurn = (turn: Turn) => ({ ...turn, project: turn.project === project ? "detached project" : "unexpected" });
+      console.log("Cursor reviewer:", JSON.stringify({
+        inputs: checked.map(({ binding, source }) => ({ binding: safeTurn(binding), source })),
+        policy: policy.map(safeTurn), launches: [0, spy.launched.length], owner: first,
+      }));
+    }
+  });
+
+  test.each(PERSONAS)("boundary admission Cursor %s refuses policy from a proposal that never launched", (role) => {
+    const { project } = detachedProject("cursor");
+    const spy: Spy = { launched: [] };
+    let prior: CursorProof | undefined;
+    const stopped = cursorLaunch(project, role, (turn) => {
+      prior = boundCursor(role === "bug-fixer" ? FIXER_POLICY : REVIEWER_POLICY)(turn);
+      return undefined;
+    }, spy);
+    expect(stopped).toBe(`FIX-BUG: INCOMPLETE (${role}: ${NO_POLICY})`);
+    const replay = cursorLaunch(project, role, () => prior, spy);
+    expect(replay).toBe(`FIX-BUG: INCOMPLETE (${role}: effective restrictions bound to this turn)`);
+    expect(spy.launched).toEqual([]);
+    if (process.env.BUG_FIX_ADMISSION_TRACE === "1") console.log("Cursor replay:", JSON.stringify({ role, replay, launches: spy.launched.length }));
+  });
+
   test.each(PERSONAS)("closure D19 Cursor %s empty definition", (persona) => {
     const s = detachedProject("cursor");
     writeFileSync(wrapperPath(s.project, "cursor", persona), "");
