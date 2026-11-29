@@ -6,7 +6,7 @@
  * and Cursor's readonly flag and depth-limit fallback. The last describe
  * checks every directory under `agents/`, planning or not, against the Launch
  * table: its OpenCode mode and the exact set of agents it may launch. It also
- * checks the README's copy of that table against the same rows.
+ * checks the copy of that table in `docs/personas.md` against the same rows.
  *
  * The OpenCode rules are read with `effect.ts`, beside this file, which
  * matches the action and the resource of each rule in order. The first
@@ -121,26 +121,26 @@ function tableCells(line: string): string[] {
     .map((cell) => cell.trim().replaceAll("`", ""));
 }
 
-/** Reads the README table under `### Which agent to start` whose first header
+/** Reads the `docs/personas.md` table under `## Which agent to start` whose first header
  * cell is "Agent", and compares it with the Launch table: one row per agent,
  * the OpenCode mode, "yes" in the picker exactly for `primary` and `all`, and
  * the launch set in any order, "none" meaning empty. Returns each difference
  * as a line that names the agent; an empty list means they match. A missing
  * heading, table, column, or row is a difference too. */
-function readmeLaunchTableDifferences(readme: string): string[] {
-  const lines = readme.split(/\r?\n/);
-  const start = lines.indexOf("### Which agent to start");
-  if (start === -1) return ["README: no ### Which agent to start heading"];
+function docsLaunchTableDifferences(personas: string): string[] {
+  const lines = personas.split(/\r?\n/);
+  const start = lines.indexOf("## Which agent to start");
+  if (start === -1) return ["docs/personas.md: no ## Which agent to start heading"];
   const end = lines.findIndex((line, i) => i > start && /^#{1,3} /.test(line));
   const section = lines.slice(start + 1, end === -1 ? lines.length : end);
   const header = section.findIndex((line) => line.startsWith("|") && tableCells(line)[0] === "Agent");
-  if (header === -1) return ["README: no Agent table under ### Which agent to start"];
+  if (header === -1) return ["docs/personas.md: no Agent table under ## Which agent to start"];
   const columns = tableCells(section[header] ?? "");
   const agentAt = columns.indexOf("Agent");
   const modeAt = columns.indexOf("OpenCode mode");
   const pickerAt = columns.indexOf("In the picker");
   const launchAt = columns.indexOf("May launch");
-  if (modeAt === -1 || pickerAt === -1 || launchAt === -1) return [`README: the Agent table's columns are ${columns.join(", ")}`];
+  if (modeAt === -1 || pickerAt === -1 || launchAt === -1) return [`docs/personas.md: the Agent table's columns are ${columns.join(", ")}`];
   // The rows run from below the separator line to the first line that is not
   // a table line.
   const below = section.slice(header + 2);
@@ -157,17 +157,17 @@ function readmeLaunchTableDifferences(readme: string): string[] {
     }
     seen.add(agent);
     const mode = cells[modeAt] ?? "";
-    if (mode !== row.mode) differences.push(`${agent}: README mode is ${mode}, not ${row.mode}`);
+    if (mode !== row.mode) differences.push(`${agent}: docs/personas.md mode is ${mode}, not ${row.mode}`);
     const picker = cells[pickerAt] ?? "";
     const inPicker = row.mode === "primary" || row.mode === "all" ? "yes" : "no";
-    if (picker !== inPicker) differences.push(`${agent}: README picker is ${picker}, not ${inPicker}`);
+    if (picker !== inPicker) differences.push(`${agent}: docs/personas.md picker is ${picker}, not ${inPicker}`);
     const cell = cells[launchAt] ?? "";
     const launches = launchList(cell === "none" ? [] : cell.split(",").map((name) => name.trim()));
     const expected = launchList(row.launches);
-    if (launches !== expected) differences.push(`${agent}: README launches ${launches}, not ${expected}`);
+    if (launches !== expected) differences.push(`${agent}: docs/personas.md launches ${launches}, not ${expected}`);
   }
   for (const agent of LAUNCH_TABLE.keys()) {
-    if (!seen.has(agent)) differences.push(`${agent}: no README row`);
+    if (!seen.has(agent)) differences.push(`${agent}: no docs/personas.md row`);
   }
   return differences;
 }
@@ -484,13 +484,13 @@ describe("every persona: mode and launch set", () => {
     }
   });
 
-  test("README launch table matches the tested rows", () => {
-    const readme = readFileSync(join(repo, "README.md"), "utf8");
-    expect(readmeLaunchTableDifferences(readme)).toEqual([]);
+  test("the docs/personas.md launch table matches the tested rows", () => {
+    const personas = readFileSync(join(repo, "docs", "personas.md"), "utf8");
+    expect(docsLaunchTableDifferences(personas)).toEqual([]);
     // The comparison sees a wrong row: in a copy where ui-engineer may launch
     // plan-scout, the difference names that row.
-    const changed = readme.replace("| ui-engineer | subagent | no | none |", "| ui-engineer | subagent | no | plan-scout |");
-    expect(changed).not.toBe(readme);
-    expect(readmeLaunchTableDifferences(changed)).toEqual(["ui-engineer: README launches plan-scout, not none"]);
+    const changed = personas.replace("| ui-engineer | subagent | no | none |", "| ui-engineer | subagent | no | plan-scout |");
+    expect(changed).not.toBe(personas);
+    expect(docsLaunchTableDifferences(changed)).toEqual(["ui-engineer: docs/personas.md launches plan-scout, not none"]);
   });
 });

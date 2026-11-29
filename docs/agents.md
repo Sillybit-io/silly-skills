@@ -1,6 +1,6 @@
 # Agents in each tool
 
-This page holds the details behind the [README](../README.md)'s agent sections: how each tool reads a persona file, which agents may launch others, how the planning skills work inside a tool's own plan mode, how to run `plan-scout` on an OpenAI model, and the models the skills were designed around.
+This page holds the details behind [Personas and suggested models](personas.md): how each tool reads a persona file, which agents may launch others, how the planning skills work inside a tool's own plan mode, how to run `plan-scout` on an OpenAI model, and the models the skills were designed around.
 
 ## Agent files in each tool
 

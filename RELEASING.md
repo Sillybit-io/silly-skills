@@ -6,7 +6,7 @@ Two scripts do the mechanical work. Each one edits a file, prints what it did, a
 
 ## The two version levels
 
-Each skill carries its own `metadata.version` in its frontmatter. The repository has its own SemVer version, published as a git tag plus a GitHub Release and recorded in [CHANGELOG.md](CHANGELOG.md). [CONTRIBUTING.md](CONTRIBUTING.md#versioning-and-releases) says when a release happens and when a changelog entry is required. [skill-writer](skills/workflow/skill-writer/SKILL.md) says when to choose patch, minor, or major. This guide gives the commands to run once you have decided.
+Each skill carries its own `metadata.version` in its frontmatter and moves on its own: patch for a wording-only fix, minor for a new capability, and major when the workflow or the output contract changes. The repository has its own SemVer version, published as a git tag plus a GitHub Release and recorded in [CHANGELOG.md](CHANGELOG.md). [CONTRIBUTING.md](CONTRIBUTING.md#versioning-and-releases) says when a release happens and when a changelog entry is required. [skill-writer](skills/workflow/skill-writer/SKILL.md) has the full bump rules. This guide gives the commands to run once you have decided.
 
 ## Releasing a change to one skill
 

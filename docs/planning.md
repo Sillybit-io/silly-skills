@@ -1,0 +1,41 @@
+# Planning flow
+
+Six skills take a change from a request to a checked build. Your main session coordinates, and fresh sessions do the parts that must be independent:
+
+```mermaid
+flowchart TD
+  subgraph cycle ["plan-loop can run this cycle for you"]
+    writer["plan-writer"] -->|"plan"| review["plan-review"]
+    review -->|"REJECT: fix"| writer
+  end
+  scout["plan-scout"] -.->|"one bounded question"| writer
+  scout -.->|"one bounded question"| review
+  review -->|"OKAY"| builder["plan-builder"]
+  builder -->|"after the last todo"| result["plan-result-review"]
+  result -->|"first MISMATCH: fix"| builder
+  result -->|"MATCH or ACCEPTED"| done(["DONE"])
+  result -->|"second MISMATCH"| stopped(["STOPPED"])
+  style writer fill:#dbeafe,stroke:#2563eb
+  style review fill:#dbeafe,stroke:#2563eb
+  style builder fill:#dcfce7,stroke:#16a34a
+```
+
+**Write and review.** `plan-writer` asks product questions before technical ones, then writes the plan to its own directory under `docs/plans/`. Each citation to code is a path and a line range with the file's hash, so the validator fails a citation to code that later changed. Run `plan-review` next, ideally on a different model family than the one that wrote the plan. On a rejection, it can fix the blockers and review again, up to two rounds before it asks whether to continue. Say "review and fix until it passes" and `plan-loop` runs the whole cycle in fresh sessions. It stops at the first `OKAY`, after two rounds without your fresh consent, or at anything it cannot do alone, and says what unblocks it. `plan-scout` is an optional read-only helper that returns quoted evidence and never edits.
+
+**Behavior lines and slices.** A plan starts with Behavior lines: a few lines, in the words of a user or an operator, that say what the change does for them. You approve them before the todos are written, and `plan-loop` shows you lines that were approved only by default before its first review round. The result review checks each line against the build. A large plan groups its waves into slices that each ship alone, so it can be built slice by slice. Say "build this plan through slice S1" to stop after the first slice.
+
+**Build.** Once a plan is reviewed, say "build this plan" in your main session. In OpenCode, switch to the `plan-builder` agent first; in Claude Code and Cursor, the session loads the `plan-builder` skill. Start from a fresh session when you can. The session coordinates and launches a fresh child for each todo, so no session carries the whole build. A new build runs on the plan's branch: the coordinator creates it when it can, and otherwise stops and names the command to run. Say "build this plan on the current branch" to build where you are. An interrupted build resumes from its last receipt. At the end, a fresh `plan-result-review` compares every change with the plan, including your own uncommitted work from before the build.
+
+**Change a plan during a build.** Say what to change in the building session. The coordinator hands the change to a fresh `plan-writer`, then to a `plan-reviewer` for one round. After an `OKAY`, the build goes on from the next open todo and keeps the todos already done.
+
+**Install them together.** `plan-builder`, `plan-loop`, and `plan-result-review` all use the validator bundled inside `plan-review`, so each one needs `plan-review` installed beside it; `plan-loop` also needs `plan-writer`, and `plan-builder` needs `plan-result-review`. The `skills` CLI installs only the skills you name, so install the whole category to get all six: `npx skills add https://github.com/Sillybit-io/silly-skills/tree/main/skills/planning`. `plan-scout` is optional everywhere it is offered — every skill that can delegate to it also works without it, searching the codebase itself instead. A coordinating skill always runs in your main session, because a child session may not be allowed to launch children.
+
+Version 2.0.0 of the planning skills writes plan format 2; a plan written before it finishes on the version that wrote it. The planning skills also work inside Claude Code's Plan Mode and Cursor's Plan mode, as [Agents in each tool](agents.md#plan-modes-in-each-tool) explains.
+
+## Benchmark: with and without the skills
+
+Three planning tasks were run in Claude Code twice: once with `plan-writer` and `plan-review` 0.5.0, and once with no planning skill. A blind scorer checked each plan against an answer key written before any plan existed. Without the skills, Claude Code planned in about half the time, 38.3 minutes against 78.4, for $21.19 against $37.16, and covered nearly the same answer-key items: 34 of 36, against 36. What the skills add is mostly outside the keys: the validator checks every cited line against a quoted excerpt and the file's hash, and a skill plan records the project's checks as a baseline and ends with a final verification wave. Each number is one run, so small differences mean little. Cost is the API-equivalent price Claude Code reports. Later versions were not benchmarked. [The benchmark record](benchmarks/planning.md) has the prompts, the answer keys, every measurement, and two reverted attempts at a faster `plan-writer`.
+
+## How the plan skills compare with Spec Kit
+
+Pick [Spec Kit](https://github.com/github/spec-kit) when the hard part is deciding what to build. Pick the plan skills when the hard part is changing code that already exists without breaking it. [The Spec Kit comparison](comparisons/spec-kit.md) compares the two topic by topic.
