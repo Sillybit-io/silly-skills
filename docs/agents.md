@@ -4,7 +4,7 @@ This page holds the details behind the [README](../README.md)'s agent sections: 
 
 ## Agent files in each tool
 
-An agent file is markdown. The YAML header is configuration. The body is the system prompt, and it loads the skill instead of copying it. OpenCode reads `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/` with `--global`); `mode: primary` is a session you switch to with Tab, and `mode: subagent` is an `@mention`. Claude Code reads `.claude/agents/<persona>.md` and Cursor reads `.cursor/agents/<persona>.md`. Both run the file as a subagent, so it returns its result to the parent. Claude Code can also run it as the main session with `claude --agent <persona>`. Cursor cannot list tools; `readonly: false` is the write switch.
+An agent file is markdown. The YAML header is configuration. The body is the system prompt, and it loads the skill instead of copying it. OpenCode reads `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/` with `--global`); `mode: primary` runs as the main agent of a session, which you switch to with Shift+Tab or `/agents`. `mode: subagent` runs only in a child session, which starts when you ask the main agent to use it. `mode: all` can run either way. Claude Code reads `.claude/agents/<persona>.md` and Cursor reads `.cursor/agents/<persona>.md`. Both run the file as a subagent, so it returns its result to the parent. Claude Code can also run it as the main session with `claude --agent <persona>`. Cursor cannot list tools; `readonly: false` is the write switch.
 
 ## Launch rules in each tool
 

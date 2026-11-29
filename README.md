@@ -89,7 +89,7 @@ sh scripts/agent-install.sh --tool cursor --agent ui-engineer --model claude-opu
 | Tool | Persona installs to | Invoke it |
 | --- | --- | --- |
 | Claude Code | `.claude/agents/<persona>.md` (or `~/.claude/agents/` with `--global`) | the subagent name, e.g. `plan-reviewer` |
-| OpenCode | `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/`) | Tab for `plan-writer`, `plan-reviewer`, `plan-builder`, and `plan-loop`; `@plan-scout`, `@plan-result-reviewer`, `@bug-fixer`, `@bug-fix-reviewer`, `@tech-writer`, and `@ui-engineer` |
+| OpenCode | `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/`) | Shift+Tab or `/agents` for `plan-writer`, `plan-reviewer`, `plan-builder`, and `plan-loop`; ask the main agent to use `plan-scout`, `plan-result-reviewer`, `bug-fixer`, `bug-fix-reviewer`, `tech-writer`, or `ui-engineer` |
 | Cursor | `.cursor/agents/<persona>.md` (or `~/.cursor/agents/`) | the subagent name, e.g. `plan-reviewer` |
 
 Claude Code runs Claude models only, so a wrapper for a skill that suggests a non-Anthropic model pins the nearest Claude tier and says so in its own text.
@@ -120,7 +120,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | change a plan that is being built | plan-builder, in the building session: say what to change | the building session: say what to change |
 | fix a small bug | none: say "fix bug" in the main session, such as Build | the main session: say "fix bug" |
 
-The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. The main session that loads the `fix-bug` skill launches `bug-fixer` and `bug-fix-reviewer`. `tech-writer` and `ui-engineer` are called by `@` mention. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
+The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. The main session that loads the `fix-bug` skill launches `bug-fixer` and `bug-fix-reviewer`. You start `tech-writer` and `ui-engineer` yourself, as the install table above shows. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
 
 "In the picker" means the OpenCode mode is `primary` or `all`. Claude Code and Cursor have no mode field: a persona there runs as a subagent. Claude Code can also start one as the main session with `claude --agent <persona>`.
 
