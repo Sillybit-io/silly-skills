@@ -6,12 +6,19 @@ on:
   pull_request:
     branches: [main]
 
+# CI only reads the repository, so its token gets read access and nothing more.
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      # Nothing here pushes, so the checkout leaves no token on disk.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
       - run: bun run validate
       # GitHub's Ubuntu images turn on AppArmor's user-namespace restriction,
@@ -34,7 +41,7 @@ jobs:
       # and a plain local curl both get it — so the package link in README.md can
       # never be verified from here. Excluded by host rather than by accepting
       # 403 everywhere, so a genuine 403 on any other link still fails the job.
-      - uses: lycheeverse/lychee-action@v2
+      - uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           args: >-
             --no-progress
