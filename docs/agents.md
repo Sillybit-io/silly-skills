@@ -1,0 +1,39 @@
+# Agents in each tool
+
+This page holds the details behind the [README](../README.md)'s agent sections: how each tool reads a persona file, which agents may launch others, how the planning skills work inside a tool's own plan mode, how to run `plan-scout` on an OpenAI model, and the models the skills were designed around.
+
+## Agent files in each tool
+
+An agent file is markdown. The YAML header is configuration. The body is the system prompt, and it loads the skill instead of copying it. OpenCode reads `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/` with `--global`); `mode: primary` runs as the main agent of a session, which you switch to with Shift+Tab or `/agents`. `mode: subagent` runs only in a child session, which starts when you ask the main agent to use it. `mode: all` can run either way. Claude Code reads `.claude/agents/<persona>.md` and Cursor reads `.cursor/agents/<persona>.md`. Both run the file as a subagent, so it returns its result to the parent. Claude Code can also run it as the main session with `claude --agent <persona>`. Cursor cannot list tools; `readonly: false` is the write switch.
+
+## Launch rules in each tool
+
+In OpenCode, the launching agent's `subagent` rules decide, read in order with the last matching rule winning, and the child runs under its own rules; the launch depth is 1 by default, so a child launches nothing, and a higher `experimental.subagent_depth` setting allows more levels. In Claude Code, `Agent` in `tools` turns launching on, and the prompt says which agents may be launched, because a type list binds only an agent run as the main thread; launches reach three levels below the main conversation by default, and `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` changes that limit. In Cursor, only the prompt holds the rule, since a subagent file has no launch field: its `readonly` field limits writes, and hooks or tool policies outside the file can block a launch; the main agent and its direct subagents may launch, and a subagent launched by a subagent may not. A plan-builder child launches no agent: it is the same agent, launched for one job, and OpenCode's rules cannot tell it from its coordinator, so the prompt holds this rule.
+
+## Plan modes in each tool
+
+`plan-writer` and `plan-review` compose with a tool's own read-only planning mode instead of needing it turned off: the exploration and the questions run the same way inside Claude Code's Plan Mode or Cursor's Plan mode, and the plan file's write waits for that mode's own approval step, same as any other edit would. Neither skill's persona sets a plan-only permission mode of its own, since that would deny the write with no way to approve past it.
+
+## plan-scout on an OpenAI model
+
+In OpenCode and Cursor, `plan-scout` can also run on an OpenAI model. The installer changes only the model line, so the scout keeps its read-only rules.
+
+- OpenCode: `sh scripts/agent-install.sh --tool opencode --agent plan-scout --model openai/gpt-6-luna --force` writes `model: openai/gpt-6-luna`. The OpenAI provider must be connected in OpenCode. Any `openai/<model>` it lists works, and `--effort <level>` adds a variant.
+- Cursor: `sh scripts/agent-install.sh --tool cursor --agent plan-scout --model gpt-5.6-luna --force` writes `model: gpt-5.6-luna`. Cursor takes an id from its own model list, with no provider part. That list has GPT-5.6 Luna, whose page names it for subagents and high-volume loops. When the account's plan or a team admin does not allow a model, Cursor falls back to another one.
+- Claude Code: no OpenAI model. Claude Code runs Claude models only, so the plan-scout file stays on `sonnet`. `--model haiku` is the cheaper Claude choice.
+
+Add `--global` to either command for a user-wide install.
+
+## Models these skills were designed around
+
+| Model | Tier | Effort levels | Best for |
+| --- | --- | --- | --- |
+| `anthropic/claude-opus-5-5` | Flagship, long-running agentic work | low – max | Coding and agentic work |
+| `anthropic/claude-fable-5-2` | Deepest reasoning | low – max | Demanding reasoning and long-horizon agentic work |
+| `anthropic/claude-sonnet-5-5` | Speed and intelligence balance | low – max | Everyday coding and writing |
+| `openai/gpt-6.2-astra` | Flagship | low – max | Complex reasoning and coding |
+| `openai/gpt-6.2-sol` | Everyday coding and agentic work | low – max | Everyday work, from coding to agents at scale |
+| `openai/gpt-6.1-terra` | Fast and efficient | none – max | Visual reasoning, computer use, and writing |
+| `openai/gpt-6-luna` | Cheapest, most efficient | none – max | Fast, high-volume tasks |
+
+The same names with `-fast`, such as `openai/gpt-6.2-sol-fast` and `openai/gpt-6-luna-fast`, are OpenCode's own catalog aliases for those models run in OpenAI's Fast mode — they trade a roughly 2x price increase for lower latency, not a different model. Full model and pricing details live on each vendor's own model pages: `platform.claude.com` and `developers.openai.com`.

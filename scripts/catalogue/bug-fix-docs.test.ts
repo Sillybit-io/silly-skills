@@ -339,16 +339,17 @@ describe("bug-fix docs: the README against the shipped files", () => {
     }
   });
 
-  test("each child is invocable by @ mention in OpenCode, as its subagent mode says, but is no Tab pick", () => {
+  test("each child is started in OpenCode by asking the main agent, as its subagent mode says, and is no picker pick", () => {
     const install = table(section(README, "## Running a skill on its suggested model"), "Tool");
     const invokeAt = install?.header.indexOf("Invoke it") ?? -1;
     const row = install?.rows.find((r) => r[0] === "OpenCode");
     expect({ table: install !== null, invokeAt: invokeAt >= 0, row: row !== undefined }).toEqual({ table: true, invokeAt: true, row: true });
-    const [tab = "", mentions = ""] = plain(row?.[invokeAt]).split(";");
+    const [picker = "", ask = ""] = plain(row?.[invokeAt]).split(";");
+    expect(ask).toContain("ask the main agent");
     for (const { persona } of PAIRS) {
-      const mentioned = new RegExp(`@${persona}(?![\\w-])`).test(mentions);
-      const picked = new RegExp(`\\b${persona}(?![\\w-])`).test(tab);
-      expect({ persona, mode: openCode(persona).mode, mentioned, picked }).toEqual({ persona, mode: "subagent", mentioned: true, picked: false });
+      const asked = new RegExp(`\\b${persona}(?![\\w-])`).test(ask);
+      const picked = new RegExp(`\\b${persona}(?![\\w-])`).test(picker);
+      expect({ persona, mode: openCode(persona).mode, asked, picked }).toEqual({ persona, mode: "subagent", asked: true, picked: false });
     }
   });
 

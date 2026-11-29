@@ -8,12 +8,49 @@ This page records three planning tasks run in Claude Code on 2026-10-02, and wha
 
 Every cell is one run. The page gives the exact prompts, the start and end time of every run, how each plan was scored, and a command to repeat a run.
 
-## Summary
+## What the results show
 
-- **Neither attempt made planning faster, so both were reverted.** Over the three tasks, 0.5.0 took 78.4 minutes and cost $37.16. The first attempt took 80.7 minutes and cost $42.64. The second attempt took 80.8 minutes and cost $42.14. Both attempts were reverted, so the benchmark's baseline is the released 0.5.0.
-- **This benchmark does not measure 0.6.0.** `plan-writer` and `plan-review` 0.6.0 came after these runs, on the same pull request. They add skeleton-first writing, a validator that merges several Evidence index blocks, and a placeholder check. Nothing here shows whether they are faster, slower, or more reliable than 0.5.0.
-- **Single runs vary a lot.** The second attempt changed one sentence, and its runs did not act on it, so they were close to repeat runs of 0.5.0. They still differed from the 0.5.0 runs by up to 2.9 minutes per task and by up to 2.4 times in input tokens. With one run per cell, this benchmark cannot separate small differences between skill versions.
-- **Without the planning skills, Claude Code planned in about half the time.** It took 38.3 minutes and cost $21.19 over the three tasks, and its plans scored 34 of 36 answer-key items, against 36 for 0.5.0. That time gap is far larger than the spread between repeat runs. What the skills add is mostly outside the keys: every line a skill plan cites comes with a quoted excerpt and a file hash, and a validator checks both.
+[Variants](#variants) describes the two attempts. Neither made planning faster, so both were reverted, and the benchmark's baseline is the released 0.5.0. This benchmark does not measure 0.6.0: `plan-writer` and `plan-review` 0.6.0 came after these runs, on the same pull request. They add skeleton-first writing, a validator that merges several Evidence index blocks, and a placeholder check. Nothing here shows whether they are faster, slower, or more reliable than 0.5.0.
+
+### The two attempts against 0.5.0
+
+- **Neither was faster.** Over the three tasks, 0.5.0 took 78.4 minutes, the first attempt 80.7, and the second attempt 80.8. Per task, the first attempt was 1.1 minutes faster, 5.0 slower, and 1.6 faster. The second was 2.9 faster, 2.7 slower, and 2.6 slower.
+- **Both cost more.** $42.64 and $42.14, against $37.16. Both also thought more: 231k and 232k thinking tokens, against 196k.
+- **Quality did not improve.** The first attempt scored 35 of 36 against 36: in T3 it chose a minor bump. The second attempt scored 32 of 36 against 35 in its own round. Every skill plan passed the validator with 0 errors.
+- **The 50-file pause never fired.** The first attempt's runs opened 25 to 31 files each with the Read tool.
+- **The two attempts ran the project's checks differently.** In all three of the first attempt's runs, the model started the checks with Claude Code's background option, and those calls returned at once. In all three of the second attempt's runs, it ran them in the foreground for about three minutes each, as the 0.5.0 runs did. Step 5 describes background checks the same way in both versions; in the first attempt, other new rules sat around it. The first attempt saved that waiting, but spent more time generating. Its runs carried about 50% more context into each turn, 58k tokens on average against 39k, and wrote more that never reached the final plan, such as helper scripts and one rebuild of a plan file.
+
+### How much single runs vary
+
+The second attempt is close to a repeat of 0.5.0: one sentence changed, and its runs did not act on it. Against the 0.5.0 runs, it differed by:
+
+| Task | Time | Input tokens | Output tokens | Thinking tokens |
+| --- | --- | --- | --- | --- |
+| T1 | 2.9 min faster | 2.38 times | 2% more | 14% more |
+| T2 | 2.7 min slower | 0.92 times | 14% more | 24% more |
+| T3 | 2.6 min slower | 1.55 times | 13% more | 18% more |
+
+- Time moved by about 3 minutes per task, in both directions.
+- Input tokens moved the most, because every turn counts the whole context again. A run that reads large files early pays for them on every later turn.
+- Output tokens moved by up to 14%. Model time tracks output closely: every run in this benchmark produced 67 to 91 output tokens per second of model time, and the later batch was in the same range.
+- Thinking was higher in all three. The extra sentence may cost some thinking, but one run per task cannot show it.
+
+With one run per cell, a difference between skill versions of about 3 minutes per task, or of about 2.5 times in input tokens, can come from chance alone. Most of the first attempt's differences from 0.5.0 are inside that range.
+
+### With the skills against without
+
+- **Without the skills, Claude Code planned in about half the time.** Over the three tasks it took 38.3 minutes against 78.4 with 0.5.0, cost $21.19 against $37.16, and wrote 169k output tokens against 331k. Per task, the time gap was 12.0, 8.8, and 19.3 minutes, well beyond the spread between repeat runs.
+- **The keys found a small difference.** The plans without the skills scored 34 of 36, against 36 with 0.5.0. Every plan got full marks on T1 and T2 in round one. On T3, the plan without the skills missed two items: it bumped the renamed skill to a minor version, and its final sweep would fail as written.
+- **What the skills add is mostly outside the keys.** A 0.5.0 plan cites 25 to 76 exact lines, and the validator checked every one against a quoted excerpt and the file's hash. The plans without the skills cite 0 to 19 lines, and nothing checks them. The skill plans also record the project's checks as a baseline, trace critical flows, and end with a final verification wave. They are 2 to 5 times larger: 72 to 125 KB, against 24 to 41 KB.
+
+### Limits of this benchmark
+
+- One run per variant and task, and repeat runs vary as the table above shows.
+- The keys reached their ceiling on T1 and T2 in most sessions, so most of the quality differences come from T3, and two scorers can differ by a point on the same plan.
+- The same agent wrote both attempts, the tasks, and the keys, and ran the benchmark. The scoring was blind, but no one else reviewed the keys.
+- The runs loaded the skills directly, with "Use the plan-writer skill". They did not use the personas, so the persona changes in both attempts were not exercised.
+- The runs used one owner's settings: a sandbox with no network, that owner's deny rules, and 203 tools. Other settings will give other numbers.
+- The plans were scored, not built. A key score does not show whether a build from the plan succeeds.
 
 ## Tasks
 
@@ -231,48 +268,6 @@ Every run finished in one session, with exit code 0, and changed no file outside
 - **T3, items 7 and 8.** The T3 scorer prompts spell out that a minor bump does not satisfy item 8, and that a skipped sibling bump does not satisfy item 7. Both rules repeat the key, but they were written after the agent running the benchmark had read the summary of the first attempt's plan, which chose a minor bump.
 - **Round two against round one.** Round two scored the 0.5.0 plans 12/12, 12/13, and 11/11, against 12/12, 13/13, and 11/11 in round one. The difference is T2's item 4. Both scorers quoted the same rule from that plan, that `--all` removes only catalogue persona names. The round-two scorer also noted that the plan would remove a hand-written file that shares a catalogue persona's name, and gave 0. Two scorers can differ by a point on the same plan, so compare the second attempt with the 0.5.0 score from the same round: 32 of 36 against 35.
 - **The second attempt's T3 plan** lost three items. It bumped the renamed skill to a minor version. It left `tech-writing`'s example with the old name. And its sweep, `plan-review([^a-z-]|$)`, would not see a leftover `<plan-review-base>` placeholder, which the plan says it renames.
-
-## What the results show
-
-### The two attempts against 0.5.0
-
-- **Neither was faster.** Over the three tasks, 0.5.0 took 78.4 minutes, the first attempt 80.7, and the second attempt 80.8. Per task, the first attempt was 1.1 minutes faster, 5.0 slower, and 1.6 faster. The second was 2.9 faster, 2.7 slower, and 2.6 slower.
-- **Both cost more.** $42.64 and $42.14, against $37.16. Both also thought more: 231k and 232k thinking tokens, against 196k.
-- **Quality did not improve.** The first attempt scored 35 of 36 against 36: in T3 it chose a minor bump. The second attempt scored 32 of 36 against 35 in its own round. Every skill plan passed the validator with 0 errors.
-- **The 50-file pause never fired.** The first attempt's runs opened 25 to 31 files each with the Read tool.
-- **The two attempts ran the project's checks differently.** In all three of the first attempt's runs, the model started the checks with Claude Code's background option, and those calls returned at once. In all three of the second attempt's runs, it ran them in the foreground for about three minutes each, as the 0.5.0 runs did. Step 5 describes background checks the same way in both versions; in the first attempt, other new rules sat around it. The first attempt saved that waiting, but spent more time generating. Its runs carried about 50% more context into each turn, 58k tokens on average against 39k, and wrote more that never reached the final plan, such as helper scripts and one rebuild of a plan file.
-
-### How much single runs vary
-
-The second attempt is close to a repeat of 0.5.0: one sentence changed, and its runs did not act on it. Against the 0.5.0 runs, it differed by:
-
-| Task | Time | Input tokens | Output tokens | Thinking tokens |
-| --- | --- | --- | --- | --- |
-| T1 | 2.9 min faster | 2.38 times | 2% more | 14% more |
-| T2 | 2.7 min slower | 0.92 times | 14% more | 24% more |
-| T3 | 2.6 min slower | 1.55 times | 13% more | 18% more |
-
-- Time moved by about 3 minutes per task, in both directions.
-- Input tokens moved the most, because every turn counts the whole context again. A run that reads large files early pays for them on every later turn.
-- Output tokens moved by up to 14%. Model time tracks output closely: every run in this benchmark produced 67 to 91 output tokens per second of model time, and the later batch was in the same range.
-- Thinking was higher in all three. The extra sentence may cost some thinking, but one run per task cannot show it.
-
-With one run per cell, a difference between skill versions of about 3 minutes per task, or of about 2.5 times in input tokens, can come from chance alone. Most of the first attempt's differences from 0.5.0 are inside that range.
-
-### With the skills against without
-
-- **Without the skills, Claude Code planned in about half the time.** Over the three tasks it took 38.3 minutes against 78.4 with 0.5.0, cost $21.19 against $37.16, and wrote 169k output tokens against 331k. Per task, the time gap was 12.0, 8.8, and 19.3 minutes, well beyond the spread between repeat runs.
-- **The keys found a small difference.** The plans without the skills scored 34 of 36, against 36 with 0.5.0. Every plan got full marks on T1 and T2 in round one. On T3, the plan without the skills missed two items: it bumped the renamed skill to a minor version, and its final sweep would fail as written.
-- **What the skills add is mostly outside the keys.** A 0.5.0 plan cites 25 to 76 exact lines, and the validator checked every one against a quoted excerpt and the file's hash. The plans without the skills cite 0 to 19 lines, and nothing checks them. The skill plans also record the project's checks as a baseline, trace critical flows, and end with a final verification wave. They are 2 to 5 times larger: 72 to 125 KB, against 24 to 41 KB.
-
-### Limits of this benchmark
-
-- One run per variant and task, and repeat runs vary as the table above shows.
-- The keys reached their ceiling on T1 and T2 in most sessions, so most of the quality differences come from T3, and two scorers can differ by a point on the same plan.
-- The same agent wrote both attempts, the tasks, and the keys, and ran the benchmark. The scoring was blind, but no one else reviewed the keys.
-- The runs loaded the skills directly, with "Use the plan-writer skill". They did not use the personas, so the persona changes in both attempts were not exercised.
-- The runs used one owner's settings: a sandbox with no network, that owner's deny rules, and 203 tools. Other settings will give other numbers.
-- The plans were scored, not built. A key score does not show whether a build from the plan succeeds.
 
 ## Reproduce
 

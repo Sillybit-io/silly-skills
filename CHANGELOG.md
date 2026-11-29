@@ -17,6 +17,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - README: 20 skills and ten personas, `fix-bug` and `bug-fix-review` rows in the skill and suggested-model tables, `@bug-fixer` and `@bug-fix-reviewer` in the OpenCode install table, and `bug-fixer` and `bug-fix-reviewer` rows in the Launch table.
 - README: a "Fix a small bug" section beside "Which agent to start", and a start row that sends every tool to the main session. Install both skills and both personas, then say "fix bug" in the main session; starting either child yourself is not the way in. The section shows where you approve, why the Cursor files alone do not let the main session launch a child, what `INCOMPLETE` means, how to read the local commit and the review verdict, and when the next step is a plan. Nothing is pushed. `scripts/catalogue/bug-fix-docs.test.ts` checks the two skill links, the suggested-model rows, the install example, the start row, the two Launch rows, and the result lines against the shipped files.
 
+### Changed
+
+- README: a shorter front page. It keeps install, the skill table, and the tables the tests read. The fix-bug and planning details now link to each `SKILL.md`, and one diagram shows the planning flow. Host details and the vendor model table moved to `docs/agents.md`, and the Spec Kit comparison to `docs/comparisons/spec-kit.md`. The suggested-model table drops its "Cheaper alternative" column, which nothing in the repository backed.
+- README fixes: `--all` installs into all agents, so the per-agent example uses `--skill '*'`. The `skills` CLI installs only the skills you name, so the planning skills need `plan-review` installed beside them. Scorecard runs on pushes to `main` and weekly, not on pull requests. A major bump follows skill-writer's rule.
+- `docs/agents.md`: checked against the current vendor docs. OpenCode's depth setting is `experimental.subagent_depth`, Claude Code can also run a persona as the main session with `claude --agent`, and the Fable 5.2 and GPT-6.2 Sol rows follow the vendors' own descriptions.
+- README and `docs/agents.md`: OpenCode V2 switches agents with Shift+Tab or `/agents`, and starts a subagent when you ask the main agent. Tab and `@`-mention were OpenCode V1. `scripts/catalogue/bug-fix-docs.test.ts` now checks that the OpenCode row asks the main agent for both bug-fix children and keeps them out of the picker.
+- RELEASING.md: shorter steps, and step 8 checks every README badge. The planning benchmark record merges its summary into its results section.
+
 ## [1.3.0] - 2026-11-27
 
 ### Added
