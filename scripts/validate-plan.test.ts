@@ -2656,7 +2656,7 @@ describe("skeleton and grammar commands", () => {
   const DEMO = "2026-09-29-demo";
   const specRel = (stem: string) => `docs/plans/${stem}/${stem}.md`;
   const evidenceRel = (stem: string) => `docs/plans/${stem}/${stem}.evidence-index.md`;
-  const cli = (...args: string[]) => spawnSync("bun", [rootCli, ...args], { encoding: "utf8" });
+  const cli = (...args: string[]) => spawnSync("bun", [rootCli, ...args], { encoding: "utf8", env: { ...process.env, TZ: Intl.DateTimeFormat().resolvedOptions().timeZone } });
   const init = (root: string, ...args: string[]) => cli("--init", ...args, "--root", root);
   /** ARGS with the value after `flag` replaced, or without `flag` and its value. */
   const withValue = (flag: string, value: string) => ARGS.map((a, i) => (ARGS[i - 1] === flag ? value : a));
