@@ -1,9 +1,10 @@
 /**
- * The README's guidance for the bug-fix pair, checked against the shipped
- * files: the two engineering skill links, the suggested-model rows, the
- * install example, the start row, the two Launch rows, and the result lines.
- * Each comparison returns one line per difference, so a test can also run it
- * on an in-memory copy of the README with one thing broken.
+ * The docs' guidance for the bug-fix pair, checked against the shipped files:
+ * the two engineering skill links in README.md; the suggested-model rows, the
+ * start row, and the two Launch rows in docs/personas.md; and the install
+ * example and the result lines in docs/fix-bug.md. Each comparison returns
+ * one line per difference, so a test can also run it on an in-memory copy of
+ * a page with one thing broken.
  *
  * The installer runs only as a dry run from this clone: it reads the local
  * agents/ folder, installs nothing, and fetches nothing.
@@ -15,7 +16,10 @@ import { AGENT_WRAPPERS, CATEGORIES, parseFrontmatter } from "./validate.ts";
 
 const repo = join(import.meta.dir, "..", "..");
 const README = readFileSync(join(repo, "README.md"), "utf8");
-const USAGE = "### Fix a small bug";
+const PERSONAS = readFileSync(join(repo, "docs", "personas.md"), "utf8");
+const FIX_BUG = readFileSync(join(repo, "docs", "fix-bug.md"), "utf8");
+const USAGE = "# Fix a small bug";
+const START = "## Which agent to start";
 
 /** Each child persona and the skill its `skill` sidecar must name. */
 const PAIRS = [
@@ -158,10 +162,10 @@ function skillLinkDifferences(text: string): string[] {
  */
 function modelRowDifferences(text: string): string[] {
   const models = table(section(text, "## Running a skill on its suggested model"), "Skill");
-  if (models === null) return ["README: no suggested-model table"];
+  if (models === null) return ["docs/personas.md: no suggested-model table"];
   const modelAt = models.header.indexOf("Suggested model");
   const effortAt = models.header.indexOf("Effort");
-  if (modelAt === -1 || effortAt === -1) return [`README: the suggested-model table's columns are ${models.header.join(", ")}`];
+  if (modelAt === -1 || effortAt === -1) return [`docs/personas.md: the suggested-model table's columns are ${models.header.join(", ")}`];
   const differences: string[] = [];
   for (const { persona, skill } of PAIRS) {
     const path = skillPath(skill);
@@ -177,8 +181,8 @@ function modelRowDifferences(text: string): string[] {
       differences.push(`${skill}: no suggested-model row`);
       continue;
     }
-    if (plain(row[modelAt]) !== model) differences.push(`${skill}: the README model is ${plain(row[modelAt])}, not ${model}`);
-    if (plain(row[effortAt]) !== (effort ?? "none set")) differences.push(`${skill}: the README effort is ${plain(row[effortAt])}, not ${effort ?? "none set"}`);
+    if (plain(row[modelAt]) !== model) differences.push(`${skill}: the docs/personas.md model is ${plain(row[modelAt])}, not ${model}`);
+    if (plain(row[effortAt]) !== (effort ?? "none set")) differences.push(`${skill}: the docs/personas.md effort is ${plain(row[effortAt])}, not ${effort ?? "none set"}`);
     const pinned = openCode(persona).model;
     const expected = effort === undefined ? model : `${model}#${effort}`;
     if (pinned !== expected) differences.push(`${persona}: opencode.md pins ${pinned ?? "no model"}, not ${expected}`);
@@ -189,10 +193,10 @@ function modelRowDifferences(text: string): string[] {
 /** Compares the Launch rows of both children with `subagent`, `no`, `none`,
  * and their mode with each shipped OpenCode file. */
 function launchRowDifferences(text: string): string[] {
-  const agents = table(section(text, "### Which agent to start"), "Agent");
-  if (agents === null) return ["README: no Agent table under ### Which agent to start"];
+  const agents = table(section(text, START), "Agent");
+  if (agents === null) return ["docs/personas.md: no Agent table under ## Which agent to start"];
   const at = ["OpenCode mode", "In the picker", "May launch"].map((column) => agents.header.indexOf(column));
-  if (at.includes(-1)) return [`README: the Agent table's columns are ${agents.header.join(", ")}`];
+  if (at.includes(-1)) return [`docs/personas.md: the Agent table's columns are ${agents.header.join(", ")}`];
   const differences: string[] = [];
   for (const { persona } of PAIRS) {
     const row = agents.rows.find((r) => plain(r[0]) === persona);
@@ -261,10 +265,10 @@ function examplePairs(example: Example): { pairs: Pair[]; differences: string[] 
  * difference; a host with no column is a difference too.
  */
 function startRow(text: string): { hosts: string[]; differences: string[] } {
-  const start = table(section(text, "### Which agent to start"), "The owner wants to");
-  if (start === null) return { hosts: [], differences: ["README: no start table under ### Which agent to start"] };
+  const start = table(section(text, START), "The owner wants to");
+  if (start === null) return { hosts: [], differences: ["docs/personas.md: no start table under ## Which agent to start"] };
   const rows = start.rows.filter((r) => /\bbug\b/.test(r[0] ?? ""));
-  if (rows.length !== 1) return { hosts: [], differences: [`README: ${rows.length} start rows are about a bug, not 1`] };
+  if (rows.length !== 1) return { hosts: [], differences: [`docs/personas.md: ${rows.length} start rows are about a bug, not 1`] };
   const row = rows[0] as string[];
   const hosts: string[] = [];
   const differences: string[] = [];
@@ -295,7 +299,7 @@ function resultHeads(lines: string[]): string[] {
 const byPersona = (a: Pair, b: Pair): number => a.persona.localeCompare(b.persona);
 const expectedPairs = (): Pair[] => PAIRS.map(({ persona, skill }) => ({ persona, skill })).sort(byPersona);
 
-describe("bug-fix docs: the README against the shipped files", () => {
+describe("bug-fix docs: the README and guide pages against the shipped files", () => {
   test("the two engineering links open the skills their personas load", () => {
     expect(skillLinkDifferences(README)).toEqual([]);
     for (const { skill } of PAIRS) {
@@ -304,21 +308,21 @@ describe("bug-fix docs: the README against the shipped files", () => {
   });
 
   test("the suggested-model rows match the skill packages and the OpenCode pins", () => {
-    expect(modelRowDifferences(README)).toEqual([]);
+    expect(modelRowDifferences(PERSONAS)).toEqual([]);
     // The comparison sees a wrong row: a copy that gives fix-bug the
     // reviewer's model is reported against the package.
     const row = "| fix-bug | `anthropic/claude-sonnet-5-5` | high |";
-    expect(README).toContain(row);
-    const changed = README.replace(row, "| fix-bug | `openai/gpt-6.2-astra` | high |");
-    expect(modelRowDifferences(changed)).toEqual(["fix-bug: the README model is openai/gpt-6.2-astra, not anthropic/claude-sonnet-5-5"]);
+    expect(PERSONAS).toContain(row);
+    const changed = PERSONAS.replace(row, "| fix-bug | `openai/gpt-6.2-astra` | high |");
+    expect(modelRowDifferences(changed)).toEqual(["fix-bug: the docs/personas.md model is openai/gpt-6.2-astra, not anthropic/claude-sonnet-5-5"]);
   });
 
   test("both Launch rows say subagent, no, none, as the shipped OpenCode files do", () => {
-    expect(launchRowDifferences(README)).toEqual([]);
+    expect(launchRowDifferences(PERSONAS)).toEqual([]);
   });
 
   test("the installer resolves both documented personas to their shipped wrappers for every tool", () => {
-    const { personas, tools } = installExample(README);
+    const { personas, tools } = installExample(FIX_BUG);
     expect([...personas].sort()).toEqual(PAIRS.map((pair) => pair.persona).sort());
     // The example names one tool, and the prose swaps it for the others.
     expect({ tools, known: tools.length > 0 && tools.every((tool) => tool in TOOL_FILES) }).toEqual({ tools, known: true });
@@ -340,7 +344,7 @@ describe("bug-fix docs: the README against the shipped files", () => {
   });
 
   test("each child is started in OpenCode by asking the main agent, as its subagent mode says, and is no picker pick", () => {
-    const install = table(section(README, "## Running a skill on its suggested model"), "Tool");
+    const install = table(section(PERSONAS, "## Running a skill on its suggested model"), "Tool");
     const invokeAt = install?.header.indexOf("Invoke it") ?? -1;
     const row = install?.rows.find((r) => r[0] === "OpenCode");
     expect({ table: install !== null, invokeAt: invokeAt >= 0, row: row !== undefined }).toEqual({ table: true, invokeAt: true, row: true });
@@ -357,20 +361,20 @@ describe("bug-fix docs: the README against the shipped files", () => {
     const skill = readFileSync(join(repo, "skills", "engineering", "fix-bug", "SKILL.md"), "utf8");
     const shipped = resultHeads(section(skill, "## Output format"));
     expect(shipped).toEqual(["APPROVAL NEEDED", "CHANGES NEEDED", "FIXED", "INCOMPLETE", "STOPPED"]);
-    expect(resultHeads(section(README, USAGE))).toEqual(shipped);
+    expect(resultHeads(section(FIX_BUG, USAGE))).toEqual(shipped);
   });
 });
 
 describe("bug-fix docs: QA", () => {
   test("happy: the install example and the start table resolve as two distinct pairs, started from the main session on all three hosts", () => {
-    const example = installExample(README);
+    const example = installExample(FIX_BUG);
     expect([...example.skills].sort()).toEqual(PAIRS.map((pair) => pair.skill).sort());
     const { pairs, differences } = examplePairs(example);
     expect(differences).toEqual([]);
     expect([...pairs].sort(byPersona)).toEqual(expectedPairs());
     expect(new Set(pairs.map((pair) => pair.persona)).size).toBe(2);
     expect(new Set(pairs.map((pair) => pair.skill)).size).toBe(2);
-    const start = startRow(README);
+    const start = startRow(PERSONAS);
     expect(start.differences).toEqual([]);
     expect([...start.hosts].sort()).toEqual([...HOSTS].sort());
   });
@@ -386,7 +390,7 @@ describe("bug-fix docs: QA", () => {
   });
 
   test("failure: a start row that sends OpenCode to bug-fixer is reported", () => {
-    const lines = README.split("\n");
+    const lines = PERSONAS.split("\n");
     const at = lines.findIndex((line) => line.startsWith("| fix a small bug |"));
     expect(at).toBeGreaterThan(-1);
     const changed = cells(lines[at] as string);
