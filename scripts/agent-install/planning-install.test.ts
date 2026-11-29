@@ -8,11 +8,11 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validate } from "./validate.ts";
+import { validate } from "../catalogue/validate.ts";
 
 setDefaultTimeout(60_000);
 
-const repo = join(import.meta.dir, "..");
+const repo = join(import.meta.dir, "..", "..");
 const INSTALLER = join(repo, "scripts/agent-install.sh");
 const PERSONAS = ["plan-writer", "plan-reviewer", "plan-scout", "plan-builder", "plan-loop", "plan-result-reviewer"] as const;
 const TOOLS = ["claude-code", "opencode", "cursor"] as const;
@@ -119,12 +119,12 @@ describe("planning-install: detached installation, one persona per tool", () => 
 });
 
 describe("planning-install: catalogue regression check is meaningful", () => {
-  test("validate()'s skillCount equals the number of skill directories actually on disk", () => {
+  test("validate()'s skill and persona counts equal the directories actually on disk", () => {
     const result = validate(repo);
+    const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs");
     const categories = ["ai-health", "docs", "engineering", "planning", "review", "workflow"];
     let onDisk = 0;
     for (const category of categories) {
-      const { readdirSync } = require("node:fs") as typeof import("node:fs");
       const dir = join(repo, "skills", category);
       if (!existsSync(dir)) continue;
       for (const name of readdirSync(dir)) {
@@ -132,6 +132,9 @@ describe("planning-install: catalogue regression check is meaningful", () => {
       }
     }
     expect(result.skillCount).toBe(onDisk);
-    expect(result.skillCount).toBe(18);
+    expect(result.skillCount).toBe(20);
+    const personas = readdirSync(join(repo, "agents")).filter((name) => statSync(join(repo, "agents", name)).isDirectory());
+    expect(result.agentCount).toBe(personas.length);
+    expect(result.agentCount).toBe(10);
   });
 });

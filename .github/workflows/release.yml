@@ -161,6 +161,20 @@ jobs:
 
       # 5. A broken tree never becomes a release.
       - run: bun run validate
+      #    GitHub's Ubuntu images turn on AppArmor's user-namespace restriction,
+      #    which denies the mount the protected-view tests make. Lift it for
+      #    this VM only, then prove a namespace mount works before the tests.
+      - name: Allow user-namespace mounts
+        run: |
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -e "$f" ] && [ "$(cat "$f")" = 1 ]; then
+            # A failure here falls through to the probe, which names the setting.
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          if ! unshare -rnm sh -c 'mount -t tmpfs tmpfs /mnt'; then
+            echo "::error::A user namespace cannot mount here, so the protected-view tests cannot run. Ubuntu's AppArmor user-namespace restriction blocks it; set kernel.apparmor_restrict_unprivileged_userns to 0 to lift it."
+            exit 1
+          fi
       - run: bun test
 
       # 6. From here on every input reaches the shell through an `env:` mapping

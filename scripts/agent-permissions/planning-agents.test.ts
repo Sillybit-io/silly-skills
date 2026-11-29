@@ -7,14 +7,19 @@
  * checks every directory under `agents/`, planning or not, against the Launch
  * table: its OpenCode mode and the exact set of agents it may launch. It also
  * checks the README's copy of that table against the same rows.
+ *
+ * The OpenCode rules are read with `effect.ts`, beside this file, which
+ * matches the action and the resource of each rule in order. The first
+ * describe checks that matcher itself.
  */
 import { describe, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AGENT_WRAPPERS, type PermissionRule, parseFrontmatter } from "./validate.ts";
+import { AGENT_WRAPPERS, parseFrontmatter } from "../catalogue/validate.ts";
+import { effect, OPENCODE_BASE_POLICY, patternMatches, type Rule } from "./effect.ts";
 
-const repo = join(import.meta.dir, "..");
+const repo = join(import.meta.dir, "..", "..");
 
 const PERSONAS = ["plan-writer", "plan-reviewer", "plan-scout", "plan-builder", "plan-loop", "plan-result-reviewer"] as const;
 type Persona = (typeof PERSONAS)[number];
@@ -41,11 +46,14 @@ const EXPECTED_DELEGATES: Record<Persona, Persona[]> = {
 
 // The Launch table: for each directory under agents/, its OpenCode mode and
 // the exact set of agents it may launch. The six planning rows are the
-// fixtures above; tech-writer and ui-engineer launch no agent.
+// fixtures above; bug-fixer, bug-fix-reviewer, tech-writer, and ui-engineer
+// launch no agent.
 type LaunchRow = { mode: string; launches: readonly string[] };
 
 const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>([
   ...PERSONAS.map((persona): [string, LaunchRow] => [persona, { mode: EXPECTED_MODE[persona], launches: EXPECTED_DELEGATES[persona] }]),
+  ["bug-fixer", { mode: "subagent", launches: [] }],
+  ["bug-fix-reviewer", { mode: "subagent", launches: [] }],
   ["tech-writer", { mode: "subagent", launches: [] }],
   ["ui-engineer", { mode: "subagent", launches: [] }],
 ]);
@@ -59,30 +67,6 @@ function frontmatterOf(persona: string, file: string) {
   const fm = parseFrontmatter(text.split(/\r?\n/), { permissionList: file === "opencode.md" });
   expect({ persona, file, problems: fm.problems }).toEqual({ persona, file, problems: [] });
   return fm;
-}
-
-/** Evaluates the rules as OpenCode does (https://opencode.ai/docs/permissions/):
- * walk them in order and keep the effect of the last rule whose action equals
- * `action` and whose resource pattern matches `resource`. Order decides, so a
- * "*" rule after an exact one wins. With no matching rule the answer is
- * "allow", OpenCode's base policy. */
-function effect(rules: PermissionRule[], action: string, resource: string): string {
-  let result = "allow";
-  for (const r of rules) {
-    if (r.action === action && resourceMatches(r.resource, resource)) result = r.effect;
-  }
-  return result;
-}
-
-/** Matches a whole resource against an OpenCode pattern: "*" is any run of
- * characters, "/" included, "?" is one character, and every other character
- * stands for itself. */
-function resourceMatches(pattern: string, resource: string): boolean {
-  const source = pattern
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".");
-  return new RegExp(`^${source}$`, "s").test(resource);
 }
 
 /** Lists the agent directories under `agentsRoot`, sorted. Like validate.ts,
@@ -187,6 +171,56 @@ function readmeLaunchTableDifferences(readme: string): string[] {
   }
   return differences;
 }
+
+describe("permission matcher: action and resource, in order", () => {
+  const rule = (action: string, resource: string, effectName: string): Rule => ({ action, resource, effect: effectName });
+
+  test("a rule matches only when both patterns match the whole value", () => {
+    expect(patternMatches("plan-scout", "plan-scout")).toBe(true);
+    expect(patternMatches("plan", "plan-scout")).toBe(false);
+    expect(patternMatches("plan*", "plan-scout")).toBe(true);
+    expect(patternMatches("docs/plans/*", "docs/plans/a/b.md")).toBe(true);
+    expect(patternMatches("?dit", "edit")).toBe(true);
+    expect(patternMatches("?dit", "credit")).toBe(false);
+    expect(patternMatches("a.b", "axb")).toBe(false);
+    const rules = [rule("skill", "plan*", "deny")];
+    expect(effect(rules, "skill", "plan-writer")).toBe("deny");
+    // The action is matched as a whole value too: "skill" is not "skills".
+    expect(effect(rules, "skills", "plan-writer")).toBe("allow");
+  });
+
+  test("a wildcard action matches every action, and a later exact rule overrides it", () => {
+    const rules = [rule("*", "*", "deny"), rule("read", "*", "allow")];
+    for (const action of ["edit", "shell", "subagent", "webfetch", "execute", "linear_save_issue"]) {
+      expect({ action, effect: effect(rules, action, "anything") }).toEqual({ action, effect: "deny" });
+    }
+    expect(effect(rules, "read", "src/app.ts")).toBe("allow");
+    // Order decides: the same two rules the other way round deny the read.
+    expect(effect([...rules].reverse(), "read", "src/app.ts")).toBe("deny");
+  });
+
+  test("the agent's rules follow the base policy and any earlier grant", () => {
+    // With no rule of its own, an agent keeps the base policy, whose first
+    // rule allows every action on every resource.
+    expect(OPENCODE_BASE_POLICY[0]).toEqual(rule("*", "*", "allow"));
+    expect(effect([], "edit", "src/app.ts")).toBe("allow");
+    expect(effect([], "read", ".env")).toBe("ask");
+    expect(effect([], "read", "config/.env.example")).toBe("allow");
+    // A global grant comes before the agent's rules, so a later deny wins.
+    const grant = [rule("synthetic_ticket_update", "*", "allow")];
+    expect(effect([], "synthetic_ticket_update", "*", grant)).toBe("allow");
+    expect(effect([rule("*", "*", "deny")], "synthetic_ticket_update", "*", grant)).toBe("deny");
+  });
+
+  test('a shell pattern ending in " *" also matches the command without arguments', () => {
+    const rules = [rule("shell", "*", "ask"), rule("shell", "git status *", "allow")];
+    expect(effect(rules, "shell", "git status")).toBe("allow");
+    expect(effect(rules, "shell", "git status --short")).toBe("allow");
+    expect(effect(rules, "shell", "git statusx")).toBe("ask");
+    // Only shell has that rule.
+    expect(effect([rule("edit", "*", "deny"), rule("edit", "docs *", "allow")], "edit", "docs")).toBe("deny");
+  });
+});
 
 describe("planning agents: OpenCode mode and delegation", () => {
   for (const persona of PERSONAS) {

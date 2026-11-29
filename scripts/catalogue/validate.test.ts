@@ -1,5 +1,8 @@
 /**
- * Tests for scripts/validate.ts.
+ * Tests for the catalogue validator, scripts/catalogue/validate.ts, and its
+ * public entry, scripts/validate.ts, which only forwards to it. The CLI tests
+ * run that public entry; the real-repository tests read the checkout two
+ * levels up.
  *
  * Every fixture is generated at test run time inside a fresh temp directory and
  * removed afterwards. Nothing is committed to the repository.
@@ -10,10 +13,14 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as entry from "../validate.ts";
+import * as catalogue from "./validate.ts";
 import { FOOTER, validate } from "./validate.ts";
+
+const repoRoot = join(import.meta.dir, "..", "..");
 
 const roots: string[] = [];
 
@@ -812,18 +819,80 @@ describe("validate", () => {
   });
 });
 
+describe("OpenCode permissions: the wildcard action", () => {
+  /** A skill with no model hint and a persona whose opencode.md holds these rule lines. */
+  function personaWithRules(rules: string[]): string {
+    const root = newRoot();
+    writeSkill(root, "review", "ai-review");
+    writeAgentWrappers(root, "review", "ai-review", "no-model");
+    writeFileSync(
+      join(root, "agents", "ai-review", "opencode.md"),
+      ["---", "description: Runs the ai-review skill.", "mode: subagent", "permissions:", ...rules, "---", "", "Load the ai-review skill.", ""].join("\n"),
+      "utf8",
+    );
+    return root;
+  }
+
+  const rule = (action: string, resource: string, effect: string): string[] => [
+    `  - action: ${action}`,
+    `    resource: ${resource}`,
+    `    effect: ${effect}`,
+  ];
+
+  function wrapperErrors(root: string): string[] {
+    return validate(root)
+      .errors.filter((error) => error.code === "AGENT_WRAPPERS")
+      .map((error) => `${error.file}:${error.line} ${error.message}`);
+  }
+
+  test('a first rule that denies the quoted "*" action on the quoted "*" resource passes', () => {
+    const root = personaWithRules([...rule('"*"', '"*"', "deny"), ...rule("read", '"*"', "allow")]);
+
+    expect(wrapperErrors(root)).toEqual([]);
+    const fm = catalogue.parseFrontmatter(readFileSync(join(root, "agents", "ai-review", "opencode.md"), "utf8").split("\n"), {
+      permissionList: true,
+    });
+    expect(fm.permissions.map((r) => `${r.action} ${r.resource} ${r.effect}`)).toEqual(["* * deny", "read * allow"]);
+  });
+
+  test("single quotes count as quoted", () => {
+    expect(wrapperErrors(personaWithRules([...rule("'*'", "'*'", "deny"), ...rule("read", '"*"', "allow")]))).toEqual([]);
+  });
+
+  const refused: [string, string[]][] = [
+    ["a wildcard deny after another rule", [...rule("read", '"*"', "allow"), ...rule('"*"', '"*"', "deny")]],
+    ["a wildcard allow as the first rule", [...rule('"*"', '"*"', "allow"), ...rule("read", '"*"', "allow")]],
+    ["a wildcard ask as the first rule", [...rule('"*"', '"*"', "ask"), ...rule("read", '"*"', "allow")]],
+    ["a wildcard deny on one resource", [...rule('"*"', '"src/*"', "deny"), ...rule("read", '"*"', "allow")]],
+    ["an unquoted wildcard action", [...rule("*", '"*"', "deny"), ...rule("read", '"*"', "allow")]],
+    ["an unquoted wildcard resource", [...rule('"*"', "*", "deny"), ...rule("read", '"*"', "allow")]],
+    ["a pattern action", [...rule('"*"', '"*"', "deny"), ...rule('"read*"', '"*"', "allow")]],
+  ];
+
+  for (const [name, rules] of refused) {
+    test(`${name} fails with AGENT_WRAPPERS`, () => {
+      const errors = wrapperErrors(personaWithRules(rules));
+
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toStartWith("agents/ai-review/opencode.md:");
+      expect(errors[0]).toMatch(/permissions action ('read\*' must be a lowercase word|"\*" is allowed only in the first rule)/);
+    });
+  }
+});
+
 describe("the real repository", () => {
   test("every shipped skill has an examples.md with the three required sections", () => {
-    const result = validate(join(import.meta.dir, ".."));
+    const result = validate(repoRoot);
 
     expect(result.skillCount).toBeGreaterThan(0);
     expect(result.errors.filter((error) => error.code === "MISSING_EXAMPLES")).toEqual([]);
   });
 
-  test("the repository has 18 skills and no model-hint or agent-wrapper errors", () => {
-    const result = validate(join(import.meta.dir, ".."));
+  test("the repository has 20 skills, 10 personas, and no model-hint or agent-wrapper errors", () => {
+    const result = validate(repoRoot);
 
-    expect(result.skillCount).toBe(18);
+    expect(result.skillCount).toBe(20);
+    expect(result.agentCount).toBe(10);
     expect(
       result.errors.filter(
         (error) => error.code === "AGENT_WRAPPERS" || error.code === "SUGGESTED_MODEL",
@@ -833,7 +902,27 @@ describe("the real repository", () => {
 });
 
 describe("validate CLI", () => {
-  const script = join(import.meta.dir, "validate.ts");
+  const script = join(import.meta.dir, "..", "validate.ts");
+
+  test("the public entry forwards every export of the catalogue module and holds no logic of its own", () => {
+    expect(Object.keys(entry).sort()).toEqual(Object.keys(catalogue).sort());
+    for (const name of Object.keys(catalogue)) {
+      expect({ name, same: (entry as Record<string, unknown>)[name] === (catalogue as Record<string, unknown>)[name] }).toEqual({ name, same: true });
+    }
+    // Outside its comments, the entry is the forwarding lines and nothing else.
+    const code = readFileSync(script, "utf8")
+      .replace(/\/\*\*[\s\S]*?\*\//, "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "" && !line.startsWith("#!"));
+    expect(code).toEqual([
+      'export * from "./catalogue/validate.ts";',
+      'import { main } from "./catalogue/validate.ts";',
+      "if (import.meta.main) {",
+      "process.exit(main(process.argv.slice(2)));",
+      "}",
+    ]);
+  });
 
   test("exits 0 and prints the skill count on a clean tree", () => {
     const root = newRoot();

@@ -3,10 +3,10 @@
 [![CI](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Sillybit-io/silly-skills/badge)](https://scorecard.dev/viewer/?uri=github.com/Sillybit-io/silly-skills)
 ![License: CC BY-ND 4.0](https://img.shields.io/badge/license-CC%20BY--ND%204.0-lightgrey)
-![Skills: 18](https://img.shields.io/badge/skills-18-blue)
-![Agents: 8](https://img.shields.io/badge/agents-8-blue)
+![Skills: 20](https://img.shields.io/badge/skills-20-blue)
+![Agents: 10](https://img.shields.io/badge/agents-10-blue)
 
-AI skills for work quality, review, speed, and standardization. Each skill is a `SKILL.md` file that runs unchanged in Claude Code, Cursor, and OpenCode, and a skill that recommends a model has a persona under `agents/` for each of the three tools: it reviews a diff like a senior developer, writes the review-guidance half of a pull request, triages the comments that come back, audits how a project uses AI, keeps documentation honest, sweeps a branch for secrets before you publish it, codifies the conventions a repository actually follows, turns a vague ticket into a decision-complete brief, writes an implementation plan and reviews it for blockers, builds that plan with a resumable receipt trail and checks the result against it, builds UI code design-system first, and writes a new document or decision record a named reader can act on — the same way every time, for everyone on the team.
+AI skills for work quality, review, speed, and standardization. Each skill is a `SKILL.md` file that runs unchanged in Claude Code, Cursor, and OpenCode, and a skill that recommends a model has a persona under `agents/` for each of the three tools: it reviews a diff like a senior developer, writes the review-guidance half of a pull request, triages the comments that come back, audits how a project uses AI, keeps documentation honest, sweeps a branch for secrets before you publish it, codifies the conventions a repository actually follows, turns a vague ticket into a decision-complete brief, writes an implementation plan and reviews it for blockers, builds that plan with a resumable receipt trail and checks the result against it, diagnoses a small bug and fixes it only after you approve the cause, checks that fix in a fresh read-only review, builds UI code design-system first, and writes a new document or decision record a named reader can act on — the same way every time, for everyone on the team.
 
 ## License
 
@@ -16,7 +16,7 @@ Free to use, including commercially, with attribution. Source-available under CC
 
 Skills are installed with the [`skills`](https://www.npmjs.com/package/skills) CLI. No clone, no build step.
 
-Install everything — all eighteen skills:
+Install everything — all twenty skills:
 
 ```bash
 npx skills add Sillybit-io/silly-skills --all
@@ -63,6 +63,8 @@ npx skills remove ai-review
 | ai-health | [ai-audit](skills/ai-health/ai-audit/SKILL.md) | Read-only audit of every AI surface in a project — embedded prompts, skill files, agent configs, tool and MCP descriptions, model IDs — scored by severity into one report file. |
 | docs | [doc-cleanup](skills/docs/doc-cleanup/SKILL.md) | Checks every command, path, script name, and environment variable in the docs against the real repository, fixes what is provably stale, then rewrites the prose in simple English. |
 | docs | [tech-writing](skills/docs/tech-writing/SKILL.md) | Writes a new README, how-to, reference page, or decision record from repository facts, naming the reader and their next action before it writes a word of prose. |
+| engineering | [bug-fix-review](skills/engineering/bug-fix-review/SKILL.md) | Checks one local bug-fix commit in a fresh read-only session: the committed test must be the one you approved, by SHA-256, and the diff, the test, and the note must fix the reported bug. Returns PASS, CHANGES NEEDED, or INCOMPLETE for that exact commit. |
+| engineering | [fix-bug](skills/engineering/fix-bug/SKILL.md) | Diagnoses one small bug with a regression test that fails for the reported reason and a named cause, asks you once, then commits only the fix, the test, and a short bug note on a local fix branch for a fresh reviewer to check. Nothing is pushed. |
 | engineering | [ui-engineering](skills/engineering/ui-engineering/SKILL.md) | Builds UI code design-system first: reads existing components, extends tokens instead of hardcoding values, checks WCAG 2.2 accessibility, and renders or screenshots the result. |
 | planning | [plan-builder](skills/planning/plan-builder/SKILL.md) | Builds a reviewed plan from your main session, which coordinates while a fresh child builds each todo: a byte-exact baseline snapshot, one receipt per todo with its real Acceptance and QA, commits scoped to that todo's own paths, and at most two independent result reviews before it reports complete. |
 | planning | [plan-loop](skills/planning/plan-loop/SKILL.md) | Drives a plan to a reviewed state by launching fresh `plan-writer` and `plan-reviewer` children every round — never itself — with a two-round consent boundary and a structured handback on anything it cannot do alone. Runs in your main session. |
@@ -100,7 +102,7 @@ Run `sh scripts/agent-install.sh --help` for every flag, including `--dest` for 
 | Tool | Persona installs to | Invoke it |
 | --- | --- | --- |
 | Claude Code | `.claude/agents/<persona>.md` (or `~/.claude/agents/` with `--global`) | the subagent name, e.g. `plan-reviewer` |
-| OpenCode | `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/`) | Tab for `plan-writer`, `plan-reviewer`, `plan-builder`, and `plan-loop`; `@plan-scout`, `@plan-result-reviewer`, `@tech-writer`, and `@ui-engineer` |
+| OpenCode | `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/`) | Tab for `plan-writer`, `plan-reviewer`, `plan-builder`, and `plan-loop`; `@plan-scout`, `@plan-result-reviewer`, `@bug-fixer`, `@bug-fix-reviewer`, `@tech-writer`, and `@ui-engineer` |
 | Cursor | `.cursor/agents/<persona>.md` (or `~/.cursor/agents/`) | the subagent name, e.g. `plan-reviewer` |
 
 Claude Code runs Claude models only, so a wrapper for a skill that suggests a non-Anthropic model pins the nearest Claude tier and says so in its own text.
@@ -113,6 +115,8 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | plan-loop | `anthropic/claude-sonnet-5-5` | high | none |
 | plan-builder | `anthropic/claude-opus-5-5` | max | `anthropic/claude-opus-5-5` at xhigh |
 | plan-result-review | `openai/gpt-6.2-astra` | max | `anthropic/claude-opus-5-5` at xhigh |
+| fix-bug | `anthropic/claude-sonnet-5-5` | high | none |
+| bug-fix-review | `openai/gpt-6.2-astra` | max | `anthropic/claude-opus-5-5` at xhigh |
 | ui-engineering | `anthropic/claude-opus-5-5` | max | `anthropic/claude-sonnet-5-5` at high |
 | tech-writing | `anthropic/claude-fable-5-2` | medium | `anthropic/claude-sonnet-5-5` at medium |
 
@@ -133,8 +137,9 @@ Add `--global` to either command for a user-wide install.
 | run one review round, or decide round by round | plan-reviewer | the plan-reviewer subagent |
 | build a reviewed plan | plan-builder | the main session: say "build this plan" |
 | change a plan that is being built | plan-builder, in the building session: say what to change | the building session: say what to change |
+| fix a small bug | none: say "fix bug" in the main session, such as Build | the main session: say "fix bug" |
 
-The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. `tech-writer` and `ui-engineer` are called by `@` mention. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
+The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. `bug-fixer` and `bug-fix-reviewer` are launched by the main session that loads the `fix-bug` skill. `tech-writer` and `ui-engineer` are called by `@` mention. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
 
 "In the picker" means the OpenCode mode is `primary` or `all`. Claude Code and Cursor have no mode: every persona there is a subagent.
 
@@ -146,10 +151,44 @@ The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agen
 | plan-reviewer | all | yes | plan-scout |
 | plan-result-reviewer | subagent | no | plan-scout |
 | plan-scout | subagent | no | none |
+| bug-fixer | subagent | no | none |
+| bug-fix-reviewer | subagent | no | none |
 | tech-writer | subagent | no | none |
 | ui-engineer | subagent | no | none |
 
 In OpenCode, the launching agent's `subagent` rules decide, read in order with the last matching rule winning, and the child runs under its own rules; the launch depth is 1 by default, so a child launches nothing, and a higher `subagent_depth` setting allows more levels. In Claude Code, `Agent` in `tools` turns launching on, and the prompt says which agents may be launched, because a type list binds only an agent run as the main thread; launches reach three levels below the main conversation by default. In Cursor, only the prompt holds the rule, since a subagent file has no launch field: its `readonly` field limits writes, and hooks or tool policies outside the file can block a launch; the main agent and its direct subagents may launch, and a subagent launched by a subagent may not. A plan-builder child launches no agent: it is the same agent, launched for one job, and OpenCode's rules cannot tell it from its coordinator, so the prompt holds this rule.
+
+### Fix a small bug
+
+`fix-bug` fixes one small bug, and your main session coordinates the whole run. Install both skills, and both personas for your tool:
+
+```bash
+npx skills add Sillybit-io/silly-skills --skill fix-bug --skill bug-fix-review
+curl -fsSL https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/scripts/agent-install.sh | sh -s -- --tool opencode --agent bug-fixer,bug-fix-reviewer
+```
+
+Swap `opencode` for `claude-code` or `cursor`. Then say "fix bug" in your main session and give it the report: a description, an issue, a log, a CI failure, a failing test, or a screenshot. In OpenCode there is no agent to switch to: stay in your main session, such as Build. That session loads `fix-bug`, launches `bug-fixer` to find the cause, and after the fix launches a fresh `bug-fix-reviewer`. You can also `@`-mention either child in OpenCode, or call it by name in Claude Code and Cursor, like any subagent. That is not the way to start a fix: a child started on its own has no parent to check its limits, ask for your approval, or launch the review.
+
+Before each launch or follow-up prompt, the main session checks the installed role and requires trusted host evidence that the child cannot launch an agent. The reviewer must also be unable to write. The evidence must cover this session and this turn, including queued work. An unchanged wrapper or session ID does not carry proof from diagnosis to approval.
+
+OpenCode needs the full effective rules, including any later definition for the same agent. Claude Code needs proof that the installed tool limits apply to this turn. In Cursor, `readonly` does not block Task or inherited MCP tools. The host must show that all launch tools are blocked and that the reviewer has only read-only tools, with no unrestricted shell. When proof is missing, the main session replies `FIX-BUG: INCOMPLETE (<what is missing>)` without creating a child or sending a prompt. It changes no policy and runs no probe.
+
+You approve once, in the main session. Until then, the only file the child may add is a regression test that fails for the reported reason. The message `FIX-BUG: APPROVAL NEEDED (<bugRef>)` shows that test, its command, the observed failure, the cause, the scope, and the proposed edit. Reply yes to apply the edit, or no to stop; the test stays either way. Only that yes counts. A permission prompt, an issue comment, a hedged reply, or a yes to an earlier diagnosis does not.
+
+The test runs on stable inputs: the pinned base for red, then the exact candidate for green and all affected checks. The host records what actually ran. Without stable inputs, or without exclusive Git write access for the switch, stage, and commit, the fixer stops `unsafe` before the affected operation. The parent compares the final green run's input tree with the commit. It checks both Git trees against the patch and passes the approved invocation and its observed failure separately. The reviewer judges each changed path and each claim in the note from that evidence, without running commands or editing.
+
+The run ends with one of these lines:
+
+| Line | What it means |
+| --- | --- |
+| `FIX-BUG: FIXED (<branch> at <head>)` | The admitted fresh reviewer passed the approved comparison. Under host protection through delivery, the parent verified that the expected branch was checked out and that HEAD and its ref named the reviewed commit. Read the local commit with `git show <head>`. |
+| `FIX-BUG: CHANGES NEEDED (<location>)` | The first finding gives a file and line, or just the path for a whole-file change such as an empty addition or a mode change. The commit stays local, and the bug is not reported fixed. |
+| `FIX-BUG: INCOMPLETE (<what is missing>)` | A restriction or a piece of evidence could not be shown; the line names it. The run launches nothing more, and the bug is not reported fixed. What the run made before the stop stays as it is: nothing yet, the red test, or the unreviewed local commit. |
+| `FIX-BUG: STOPPED (<kind>; <bugRef>)` | The run stopped. The lines below it give the reason and the next action. |
+
+A verdict covers one commit only: a later commit needs a new review. Nothing is pushed. Saying "fix bug" and your yes never cover a push, a pull request, a tracker update, or a release; those stay your own steps.
+
+The next action is planning when the stop is `scope` and names `plan-writer` as the next role. That stop means the fix needs a strict area (security, sign-in, permissions, production, shared services, or stored data and migrations), a second implementation file or package, a dependency, a refactor, or a public-interface change. The stop names the paths it left untouched. Give that evidence to `plan-writer`, or to `plan-loop` to write and review the plan; a plan is still reviewed before anything is built. An `unclear` stop asks instead for the one answer that tells the possible causes apart.
 
 ### Models these skills were designed around
 
