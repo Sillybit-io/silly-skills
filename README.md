@@ -174,7 +174,7 @@ A `scope` stop names `plan-writer` as the next role. It means the fix needs a st
 Six skills take a change from a request to a checked build. Your main session coordinates, and fresh sessions do the parts that must be independent:
 
 ```mermaid
-flowchart LR
+flowchart TD
   subgraph cycle ["plan-loop can run this cycle for you"]
     writer["plan-writer"] -->|"plan"| review["plan-review"]
     review -->|"REJECT: fix"| writer
