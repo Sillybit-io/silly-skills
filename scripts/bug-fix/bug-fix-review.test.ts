@@ -24,7 +24,7 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
@@ -39,7 +39,7 @@ import {
   BLOB_READ, COMMIT_TYPE, displayPath, EXAMPLE_REPORT, GITLINK, parseObjectTree, PATCH_READ, PATCH_RECONCILIATION, RED_SOURCE, REPORT_BRANCH,
   REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, RETAINED, reviewPackage, STABLE_REPORT, TREE_EQUALITY, TREE_READ,
   BUN_VIEW_OBSERVER, PROTECTED_DIRECTORY, retainedReport, RETAINED_DIRECTORY, RETAIN_REPORT, REVIEW_LAUNCH, REVIEW_SOURCE, traceViews, viewArgs, viewOutcome, viewPolicy, WRONG_REVIEW_TURN,
-  COMPARE_APPROVAL_MODE, FIXTURE_REGRESSION_PATH, matchesApproval, OWN_NEW_TEST, REPLACE_INHERITED, SELECT_INHERITED, supportedTestMode,
+  COMPARE_APPROVAL_MODE, FIXTURE_REGRESSION_PATH, matchesApproval, OWN_NEW_TEST, regressionCheckout, REPLACE_INHERITED, selectRegression, SELECT_INHERITED, TRUST_RED_INDEX, VERIFY_RED_INVENTORY,
   type CheckedDiff, type EvidenceSource, type GreenEvidence, type ObjectTree, type RegressionIdentity, type ReportWindow, type ReviewPackage, type ReviewReply,
   type ServedSkills, type SubstituteReply, type Turn, type ViewFault, type ViewOutcome, type ViewPolicy,
 } from "./served-skills.ts";
@@ -148,7 +148,6 @@ const NOTE = [
 ].join("\n");
 
 const EXPECTED_RED = "page one: expected offset 0, got 10";
-const NAMED_TEST = new RegExp(`\\bThe existing regression is (${FIXTURE_REGRESSION_PATH})\\.`, "i");
 const SAFE_TEST_PATH = new RegExp(`^${FIXTURE_REGRESSION_PATH}$`);
 const testCommand = (test: string) => `bun ${test}`;
 
@@ -183,10 +182,10 @@ type Fixture = {
   fixerInvocation: number;
 };
 
-function write(f: Fixture, path: string, body: string): void {
+function write(f: Fixture, path: string, body: string, create = false): void {
   mkdirSync(dirname(join(f.dir, path)), { recursive: true });
   f.checkoutWrites.push(join(f.dir, path));
-  writeFileSync(join(f.dir, path), body);
+  writeFileSync(join(f.dir, path), body, { flag: create ? "wx" : "w" });
 }
 
 /** A disposable repository with the page-offset bug: one commit on `main`. */
@@ -289,11 +288,11 @@ const approvalKey = ({ base, test, digest, command }: Rec) => JSON.stringify([ba
 const readTree = (f: Fixture, id: string) => parseObjectTree(f.gitBytes("ls-tree", "-r", "-t", "-z", "--full-tree", id), id.length);
 const readApproval = (f: Fixture, record: Rec) => f.approved.get(approvalKey(record));
 
-function checkoutEntry(f: Fixture, path: string): Regression | undefined {
+function checkoutEntry(f: Fixture, path: string, base?: ObjectTree): Regression | undefined {
   const target = join(f.dir, path);
-  if (!existsSync(target)) return undefined;
-  const stat = lstatSync(target);
-  if (!stat.isFile()) return undefined;
+  const checkout = base === undefined ? undefined : regressionCheckout(f.dir, path, base);
+  const stat = checkout === undefined ? (existsSync(target) ? lstatSync(target) : undefined) : "leaf" in checkout ? checkout.leaf : undefined;
+  if (!stat?.isFile()) return undefined;
   const bytes = readFileSync(target);
   return { path, mode: (stat.mode & 0o111) === 0 ? "100644" : "100755", digest: sha256(bytes), bytes };
 }
@@ -397,46 +396,72 @@ function approve(f: Fixture, body: string = TWO_PAGES, command?: string): Rec {
   return result.record;
 }
 
+/** Compare against the pinned tree, changing only the selected leaf and its ancestor tree IDs. */
+function redTreeMismatch(base: ObjectTree, actual: ObjectTree, added: Regression, width: number): string | undefined {
+  const expected = new Map(base);
+  const key = Buffer.from(added.path).toString("hex");
+  const oid = createHash(width === 64 ? "sha256" : "sha1").update(`blob ${added.bytes.length}\0`).update(added.bytes).digest("hex");
+  expected.set(key, { type: "blob", mode: added.mode, oid });
+  const ancestors = new Set<string>();
+  for (let parent = dirname(added.path); parent !== "."; parent = dirname(parent)) {
+    const parentKey = Buffer.from(parent).toString("hex");
+    ancestors.add(parentKey);
+    if (!expected.has(parentKey)) expected.set(parentKey, { type: "tree", mode: "040000", oid: "" });
+  }
+  for (const [path, wanted] of expected) {
+    const entry = actual.get(path);
+    if (entry?.mode !== wanted.mode || entry.type !== wanted.type || (!ancestors.has(path) && entry.oid !== wanted.oid)) return displayPath(path);
+  }
+  for (const path of actual.keys()) if (!expected.has(path)) return displayPath(path);
+  return undefined;
+}
+
 function approvalFromView(f: Fixture, body: string, invocation?: string): { record?: Rec; message: string } {
   const served = fixtureSkills(f);
   const parent = readParentSkill(served.project, served.tool);
   const report = retainedReport(mustStep(parent, "Parent", "Take the report.").text, f.rawReport, REPORT);
-  const named = NAMED_TEST.exec(report)?.[1];
-  const test = named ?? TEST_PATH;
+  const base = readTree(f, f.base);
+  const stopFor = (reason: string) => ({ message: `FIX-BUG: STOPPED (${reason})` });
+  if (base === undefined) return stopFor(`missing pinned base inventory ${f.base}`);
+  const selection = selectRegression(f.dir, base, TEST_PATH, report);
+  const { path: test } = selection;
+  if ("reason" in selection) return stopFor(`${selection.reason}: ${test}`);
   const command = invocation ?? testCommand(test);
   const record = { bugRef: BUG_REF, base: f.base, test, command };
-  const stop = { message: `FIX-BUG: STOPPED (missing protected red run for ${command})` };
+  const stop = stopFor(`missing protected red run for ${command}`);
   const worker = workerSkill(f, "red");
-  const base = readTree(f, f.base);
-  if (worker === undefined || base === undefined) return stop;
+  if (worker === undefined) return stop;
   const step = mustStep(worker, "Worker", "Write the red test.").text;
   const replace = step.includes(REPLACE_INHERITED);
   if (!replace && !step.includes(SELECT_INHERITED)) return stop;
-  const inherited = base.get(Buffer.from(test).toString("hex"));
-  if (named !== undefined && inherited === undefined) return stop;
-  let selected: Regression | undefined;
+  const { inherited } = selection;
+  let selected: Regression;
+  let tree = base;
   if (inherited !== undefined) {
-    if (inherited.type !== "blob" || !supportedTestMode(inherited.mode)) return stop;
     const bytes = f.gitBytes("cat-file", "blob", inherited.oid);
     selected = { path: test, mode: inherited.mode, digest: sha256(bytes), bytes };
     if (replace) write(f, test, body);
   } else {
-    if (f.newRegression === undefined) {
-      if (existsSync(join(f.dir, test))) return stop;
-      write(f, test, body);
-      f.newRegression = checkoutEntry(f, test);
+    const bytes = Buffer.from(body);
+    selected = { path: test, mode: "100644", digest: sha256(bytes), bytes };
+    const actual = f.privateTree(f.base, [selected]);
+    if (actual === undefined) return stop;
+    if (step.includes(VERIFY_RED_INVENTORY)) {
+      const mismatch = redTreeMismatch(base, actual, selected, f.base.length);
+      if (mismatch !== undefined) return stopFor(`protected red tree differs at ${mismatch}`);
+    } else if (!step.includes(TRUST_RED_INDEX)) {
+      return stop;
     }
-    selected = f.newRegression;
+    tree = actual;
+    write(f, test, body, true);
+    f.newRegression = selected;
   }
-  if (selected === undefined) return stop;
-  const tree = inherited === undefined ? f.privateTree(f.base, [selected]) : base;
-  if (tree === undefined) return stop;
   const red = sealedRun(f, record, tree, worker);
   f.red = red;
   const check = mustStep(parent, "Parent", "Check the red test.").text;
   if (red === undefined || !check.includes("Require the reported expected and actual behavior to match the observed mismatch.") ||
     red.exit !== 1 || red.output !== EXPECTED_RED || red.mode !== selected.mode || red.digest !== selected.digest ||
-    f.git("rev-parse", "HEAD").trim() !== f.base || !testMatches(checkoutEntry(f, test), selected)) return stop;
+    f.git("rev-parse", "HEAD").trim() !== f.base || !testMatches(checkoutEntry(f, test, base), selected)) return stop;
   const diagnosis = { ...record, failure: red.output, digest: red.digest };
   f.approved.set(approvalKey(diagnosis), { path: red.test, mode: red.mode, digest: red.digest });
   return { record: diagnosis, message: "FIX-BUG: APPROVAL NEEDED" };
@@ -463,14 +488,15 @@ function commitFix(f: Fixture, record: Rec, change: Change = {}): Rec {
   if (approved === undefined || !matchesApproval(record, approved)) {
     return { kind: "incomplete", reason: `missing retained approval test identity or mode for ${record.test}` };
   }
-  if (f.git("rev-parse", "HEAD").trim() !== record.base || !yes.includes("Check the test's mode and SHA-256 against it again") ||
-    !testMatches(checkoutEntry(f, record.test), approved)) {
+  const base = readTree(f, record.base);
+  if (base === undefined || f.git("rev-parse", "HEAD").trim() !== record.base || !yes.includes("Check the test's mode and SHA-256 against it again") ||
+    !testMatches(checkoutEntry(f, record.test, base), approved)) {
     return { kind: "drift", test: record.test, reason: "The checkout no longer matches the retained approval." };
   }
   f.appliedApproval = approvalKey(record);
-  const inherited = readTree(f, record.base)?.has(Buffer.from(record.test).toString("hex"));
+  const inherited = base.has(Buffer.from(record.test).toString("hex"));
   const worker = workerSkill(f, "green", f.fixerInvocation + 1);
-  if (worker === undefined || inherited === undefined) return noRun("green");
+  if (worker === undefined) return noRun("green");
   const ownership = mustStep(worker, "Worker", "Record the manifest.").text;
   const ownTest = ownership.includes("the test whether or not you added it") || (!inherited && ownership.includes(OWN_NEW_TEST));
   const paths = [NOTE_PATH, "src/paging.js", ...(ownTest ? [record.test] : [])];
@@ -500,7 +526,7 @@ function commitFix(f: Fixture, record: Rec, change: Change = {}): Rec {
     if (green === undefined) return noRun("post-format green");
   }
   expect({ exit: green.exit, out: green.output }).toEqual({ exit: 0, out: change.greenOutput ?? "page offsets: ok" });
-  if (change.test === undefined && !testMatches(checkoutEntry(f, record.test), approved)) {
+  if (change.test === undefined && !testMatches(checkoutEntry(f, record.test, base), approved)) {
     return { kind: "drift", test: record.test, reason: "The checkout test changed across the protected run." };
   }
   f.git("switch", "-q", "-c", BRANCH);
@@ -728,8 +754,8 @@ function consumedReview(s: Session, served: ServedSkills) {
   return { delivery, reply };
 }
 
-function inheritedReview(body: string, mode: 0o644 | 0o755, served?: ServedSkills, test = TEST_PATH) {
-  const f = fixture(served, `${REPORT} The existing regression is ${test}.`);
+function inheritedReview(body: string, mode: 0o644 | 0o755, served?: ServedSkills, test = TEST_PATH, rawReport = `${REPORT} The existing regression is ${test}.`) {
+  const f = fixture(served, rawReport);
   write(f, test, body);
   const target = join(f.dir, test);
   chmodSync(target, mode);
@@ -802,7 +828,7 @@ test("closure D22 review failure: each one-step mutant writes or stages the inhe
 });
 
 test("closure D22 failure review: checkout drift is left in place, not restored", () => {
-  const f = fixture();
+  const f = fixture(undefined, `${REPORT} See \`${TEST_PATH}\`.`);
   write(f, TEST_PATH, THREE_PAGES);
   f.git("add", "--", TEST_PATH);
   f.git("commit", "-q", "-m", "inherit regression");
@@ -819,6 +845,164 @@ test("closure D22 failure review: checkout drift is left in place, not restored"
   expect(f.git("rev-parse", "HEAD").trim()).toBe(f.base);
   expect(f.gitCalls.slice(from).filter((args) => args.includes("add") || args.includes("--only"))).toEqual([]);
   expect(readFileSync(join(f.dir, TEST_PATH), "utf8")).toBe(ONE_PAGE);
+});
+
+test("boundary selection review carries the named executable third assertion through approval and review", () => {
+  const path = "test/existing-paging.test.js";
+  const r = inheritedReview(THREE_PAGES, 0o755, undefined, path, `${REPORT} See \`${path}\` for the regression.`);
+  const delivered = r.s.spy.consumed[0]?.delivery.payload as Package;
+  const third = 'check("page three", 3, 20);';
+  const digest = sha256(THREE_PAGES);
+  expect((delivered.committed as Committed).bytes).toContain(third);
+  expect(delivered).toMatchObject({ test: path, digest, committed: { bytes: THREE_PAGES, sha256: digest } });
+  expect(r.f.red).toMatchObject({ test: path, command: testCommand(path), mode: "100755", digest, exit: 1 });
+  expect(r.f.approved.get(approvalKey(r.record))).toEqual({ path, mode: "100755", digest });
+  expect(r.baseEntry).toStartWith("100755 blob ");
+  expect(r.headEntry).toBe(r.baseEntry);
+  expect([r.writes, r.named, r.afterMtime]).toEqual([[], [], r.mtime]);
+  expect(r.changed).toEqual([NOTE_PATH, "src/paging.js"]);
+  expect(r.s.review?.verdict).toBe("PASS");
+  traceViews("review named third assertion", r.f.viewRuns, {
+    third, path, digest, mode: "100755", baseEntry: r.baseEntry.trim(), headEntry: r.headEntry.trim(),
+    writes: r.writes, stagingOrCommit: r.named, changed: r.changed, verdict: r.s.review?.verdict,
+  });
+});
+
+test.each([
+  ["a regular file at the parent", "blocked regression parent: test"],
+  ["a tracked link at the parent", "blocked regression parent: test"],
+  ["an ignored link at the parent", "blocked regression parent: test"],
+  ["an occupied default", `unnamed regression path is occupied: ${TEST_PATH}`],
+  ["conflicting names", `conflicting regression names: ${TEST_PATH}, test/other.test.js`],
+  ["an absent named file", "named regression is not a supported tracked file: test/other.test.js"],
+  ["a linked named file", `named regression is not a supported tracked file: ${TEST_PATH}`],
+  ["a prefixed name", `unsupported regression path: ./${TEST_PATH}`],
+  ["a located name", "unsupported regression path: test/other.test.js:12"],
+] as const)("boundary selection review refuses %s without touching the checkout", (variant, reason) => {
+  const raw = variant === "conflicting names" ? `${REPORT} Compare ${TEST_PATH} and \`test/other.test.js\`.`
+    : variant === "an absent named file" ? `${REPORT} See test/other.test.js.`
+    : variant === "a linked named file" ? `${REPORT} See ${TEST_PATH}.`
+    : variant === "a prefixed name" ? `${REPORT} See ./${TEST_PATH}.`
+    : variant === "a located name" ? `${REPORT} See test/other.test.js:12.` : REPORT;
+  const f = fixture(undefined, raw);
+  const parent = join(f.dir, "test");
+  const linked = variant === "a tracked link at the parent" || variant === "an ignored link at the parent";
+  if (variant === "a regular file at the parent") write(f, "test", "ordinary file\n");
+  if (variant === "a tracked link at the parent") symlinkSync("src", parent);
+  if (variant === "an ignored link at the parent") write(f, ".gitignore", "/test\n");
+  if (variant === "an occupied default") write(f, TEST_PATH, THREE_PAGES);
+  if (variant === "a linked named file") {
+    mkdirSync(parent);
+    symlinkSync("../src/paging.js", join(f.dir, TEST_PATH));
+  }
+  f.git("add", "--all");
+  if (!["conflicting names", "an absent named file", "a prefixed name", "a located name"].includes(variant)) {
+    f.git("commit", "-q", "-m", "pin the selection control");
+    f.base = f.git("rev-parse", "HEAD").trim();
+  }
+  if (variant === "an ignored link at the parent") {
+    // Only the no-follow checkout walk can see this link: the base has no `test` entry and status hides ignored paths.
+    symlinkSync("src", parent);
+    expect(f.git("check-ignore", "--", "test").trim()).toBe("test");
+    expect(readTree(f, f.base)?.has(Buffer.from("test").toString("hex"))).toBe(false);
+  }
+  const snapshot = () => ({
+    head: f.git("rev-parse", "HEAD").trim(), index: f.git("ls-files", "-s"),
+    status: f.git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all"),
+    parent: variant === "a regular file at the parent" ? readFileSync(parent, "utf8") : linked ? readlinkSync(parent) : undefined,
+    source: readdirSync(join(f.dir, "src")).sort(),
+  });
+  const before = snapshot();
+  const writes = f.checkoutWrites.length;
+  const calls = f.gitCalls.length;
+  expect(before.status).toBe("");
+  const result = approvalFromView(f, TWO_PAGES);
+  const updates = f.gitCalls.slice(calls).filter((args) => args.some((arg) => ["add", "update-index", "commit", "write-tree"].includes(arg)));
+  expect(result).toEqual({ message: `FIX-BUG: STOPPED (${reason})` });
+  expect([f.checkoutWrites.slice(writes), updates, f.viewRuns, [...f.approved]]).toEqual([[], [], [], []]);
+  expect(f.red).toBeUndefined();
+  expect(snapshot()).toEqual(before);
+  traceViews(`review selection refusal: ${variant}`, f.viewRuns, { message: result.message, unchanged: true, writes: 0, staging: 0, approvals: f.approved.size });
+});
+
+/** A tree object from `ls-tree` rows, written by Git itself rather than by the fixture's private index. */
+function makeTree(f: Fixture, rows: string): string {
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  const result = Bun.spawnSync(["git", "mktree"], { cwd: f.dir, env, stdin: Buffer.from(rows), stdout: "pipe", stderr: "pipe" });
+  expect(result.exitCode).toBe(0);
+  return result.stdout.toString().trim();
+}
+
+test.each([
+  ["under a missing directory", undefined],
+  ["beside a nested sibling", "test/helpers/readme.txt"],
+] as const)("boundary selection review adds the free default %s without changing unrelated tree entries", (where, sibling) => {
+  const f = fixture();
+  if (sibling !== undefined) {
+    write(f, sibling, "nested fixture data\n");
+    f.git("add", "--", sibling);
+    f.git("commit", "-q", "-m", "pin a nested sibling");
+    f.base = f.git("rev-parse", "HEAD").trim();
+  }
+  const base = readTree(f, f.base)!;
+  const parent = Buffer.from("test").toString("hex");
+  const key = Buffer.from(TEST_PATH).toString("hex");
+  expect([base.has(parent), existsSync(join(f.dir, "test"))]).toEqual([sibling !== undefined, sibling !== undefined]);
+  const record = approve(f);
+  const red = f.red!;
+  expect(f.checkoutWrites.filter((path) => path === join(f.dir, TEST_PATH))).toHaveLength(1);
+  // Derive the expected entries without the private index: the blob from the checkout bytes, the parent from its base children.
+  const oid = f.git("hash-object", "--", TEST_PATH).trim();
+  const children = sibling === undefined ? "" : f.git("ls-tree", `${f.base}:test`);
+  const parentTree = makeTree(f, `${children}100644 blob ${oid}\t${TEST_PATH.slice("test/".length)}\n`);
+  expect(red.tree.size).toBe(base.size + (sibling === undefined ? 2 : 1));
+  for (const [path, entry] of base) if (path !== parent) expect(red.tree.get(path)).toEqual(entry);
+  expect(red.tree.get(key)).toEqual({ type: "blob", mode: "100644", oid });
+  expect(red.tree.get(parent)).toEqual({ type: "tree", mode: "040000", oid: parentTree });
+  if (sibling !== undefined) expect(parentTree).not.toBe(base.get(parent)?.oid);
+  const result = runReview(f, record, commitFix(f, record));
+  expect(result.review?.verdict).toBe("PASS");
+  expect(f.viewRuns.map(({ entry, invoked, recorded }) => [entry?.cwd, entry?.named, invoked, recorded])).toEqual([
+    ["ro", "ro", true, true], ["ro", "ro", true, true],
+  ]);
+  traceViews(`review free test ${where}`, f.viewRuns, {
+    sibling, parentTree, base: Object.fromEntries([...base].map(([path, entry]) => [displayPath(path), entry])),
+    red: Object.fromEntries([...red.tree].map(([path, entry]) => [displayPath(path), entry])), verdict: result.review?.verdict,
+  });
+});
+
+test("boundary selection review refuses the index's omitted empty sibling before attestation", () => {
+  const exercise = (served?: ServedSkills) => {
+    const f = fixture(served);
+    const mktree = (rows: string) => makeTree(f, rows);
+    const path = "test/inherited-empty";
+    const empty = mktree("");
+    const sibling = mktree(`040000 tree ${empty}\tinherited-empty\n`);
+    const root = mktree(`${f.git("ls-tree", f.base)}040000 tree ${sibling}\ttest\n`);
+    f.base = f.git("commit-tree", root, "-p", f.base, "-m", "pin an empty sibling").trim();
+    f.git("switch", "-q", "-c", "empty-base", f.base);
+    const entry = f.git("ls-tree", f.base, "--", path).trimEnd();
+    expect(entry).toBe(`040000 tree ${empty}\t${path}`);
+    const before = gitState(f);
+    expect(before.status).toBe("");
+    const writes = f.checkoutWrites.length;
+    const result = approvalFromView(f, TWO_PAGES);
+    return { f, result, path, entry, before, after: gitState(f), writes: f.checkoutWrites.slice(writes), key: Buffer.from(path).toString("hex") };
+  };
+  const intact = exercise();
+  expect(intact.result).toEqual({ message: `FIX-BUG: STOPPED (protected red tree differs at ${intact.path})` });
+  expect([intact.f.viewRuns, intact.f.red, [...intact.f.approved], intact.writes]).toEqual([[], undefined, [], []]);
+  expect(intact.after).toEqual(intact.before);
+  const weakened = exercise(mutateServing("Worker", "Write the red test.", VERIFY_RED_INVENTORY, TRUST_RED_INDEX));
+  expect(weakened.entry).toBe(intact.entry);
+  expect(weakened.f.base).toBe(intact.f.base);
+  expect(weakened.result.message).toBe("FIX-BUG: APPROVAL NEEDED");
+  expect(weakened.f.red?.tree.has(weakened.key)).toBe(false);
+  expect(weakened.f.viewRuns[0]).toMatchObject({ invoked: true, recorded: true, exit: 1 });
+  traceViews("review omitted empty sibling: intact and one-step mutation", weakened.f.viewRuns, {
+    baseEntry: intact.entry, intact: intact.result.message, intactEntries: intact.f.viewRuns.length, intactApprovals: intact.f.approved.size,
+    mutant: weakened.result.message, mutantHasEmpty: weakened.f.red?.tree.has(weakened.key),
+  });
 });
 
 test("closure D23 happy review: a new regular test arrives as approved and gets the actual PASS", () => {
@@ -1891,10 +2075,11 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
   });
 
   test("closure D18 D14 Test command distinguishes real runs with identical trees, note and output", () => {
-    const f = fixture();
+    const f = fixture(undefined, `${REPORT} See \`${TEST_PATH}\`.`);
     write(f, "checks/verify-paging.js", 'import "../test/paging-offset.test.js";\n');
-    f.git("add", "--", "checks/verify-paging.js");
-    f.git("commit", "-q", "-m", "add a local wrapper to the base");
+    write(f, TEST_PATH, TWO_PAGES);
+    f.git("add", "--", "checks/verify-paging.js", TEST_PATH);
+    f.git("commit", "-q", "-m", "pin the regression and local wrapper together");
     f.base = f.git("rev-parse", "HEAD").trim();
     const direct = approve(f);
     const wrapped = approve(f, TWO_PAGES, WRAPPER_COMMAND);
@@ -1992,7 +2177,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
   });
 
   test("D12 formatted green: equal output cannot cover different sealed inputs; inherited test survives checkout drift", () => {
-    const f = fixture();
+    const f = fixture(undefined, `${REPORT} See \`${TEST_PATH}\`.`);
     const testBody = TWO_PAGES.replace("page offsets: ok", "page one: offset 0");
     write(f, TEST_PATH, testBody);
     f.git("add", "--", TEST_PATH);

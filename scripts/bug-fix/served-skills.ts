@@ -1,6 +1,6 @@
 /** Detached packages and a host double for the bug-fix contract tests. No agent runs. */
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { effect, OPENCODE_BASE_POLICY, patternMatches, type Rule } from "../agent-permissions/effect.ts";
 import { parseFrontmatter } from "../catalogue/validate.ts";
@@ -574,6 +574,8 @@ export const PATCH_RECONCILIATION = "Reconcile every changed tree entry with the
 export const RETAINED = "Before any Git read, require the retained approval's `bugRef`, `base`, `test`, `digest`, `command`, and verified `failure`";
 export const SELECT_INHERITED = "If the report names a tracked test in `base`, select it before any write and use its bytes and mode verbatim.";
 export const REPLACE_INHERITED = "Write the new regression at the named test path, even if the test is tracked.";
+export const VERIFY_RED_INVENTORY = "Compare the protected red tree with the independently expected inventory before command entry.";
+export const TRUST_RED_INDEX = "Use the private index's red tree as the expected inventory.";
 export const FIXTURE_REGRESSION_PATH = "test/(?:[\\w-]+/)*[\\w-]+\\.test\\.js";
 export const OWN_NEW_TEST = "the test only when you added it";
 export const REQUIRE_APPROVAL_MODE = "Require the privately retained red identity, including its supported mode, at the approved path and digest.";
@@ -610,6 +612,59 @@ const sameTree = (a: ObjectTree, b: ObjectTree) => a.size === b.size && [...a].e
 const regular = (entry: ObjectEntry | undefined): entry is ObjectEntry => entry?.type === "blob" && ["100644", "100755"].includes(entry.mode);
 const present = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 const stopMessage = (missing: string) => `FIX-BUG: INCOMPLETE (${missing})`;
+
+/** Look at one component at a time; never resolve a leaf through a linked parent. */
+export function regressionCheckout(root: string, path: string, base: ObjectTree): { leaf?: Stats } | { blocked: string } {
+  if (!new RegExp(`^${FIXTURE_REGRESSION_PATH}$`).test(path)) return { blocked: path };
+  const parts = path.split("/");
+  let prefix = "";
+  let missing = false;
+  for (const [i, part] of parts.entries()) {
+    prefix = prefix === "" ? part : `${prefix}/${part}`;
+    const parent = i < parts.length - 1;
+    const pinned = base.get(pathKey(prefix));
+    if (parent && pinned !== undefined && (pinned.type !== "tree" || pinned.mode !== "040000")) return { blocked: prefix };
+    let stat: Stats | undefined;
+    if (!missing) {
+      try {
+        stat = lstatSync(join(root, prefix));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { blocked: prefix };
+        missing = true;
+      }
+    }
+    if (!parent) return { leaf: stat };
+    if (stat !== undefined && !stat.isDirectory()) return { blocked: prefix };
+  }
+  return { blocked: path };
+}
+
+/** Reconcile the structured name with the test names in the report text, then select a supported tracked entry or a free path. */
+export function selectRegression(root: string, base: ObjectTree, fallback: string, report: string, structured?: string):
+  { path: string; inherited?: ObjectEntry } | { reason: string; path: string } {
+  const names = new Set<string>();
+  if (structured !== undefined) names.add(structured);
+  for (const [, quoted, plain] of report.matchAll(/`([^`\r\n]+)`|([^\s`"'()[\]{},;<>!?]+)/g)) {
+    const token = quoted ?? plain.replace(/\.$/, "");
+    // Every spelling that names a test file counts, so one outside the path rules stops instead of falling back.
+    if (/\.test\.js(?!\w)/.test(token)) names.add(token);
+  }
+  if (names.size > 1) return { path: [...names].join(", "), reason: "conflicting regression names" };
+  const [named] = names;
+  const path = named ?? fallback;
+  if (!new RegExp(`^${FIXTURE_REGRESSION_PATH}$`).test(path)) return { path, reason: "unsupported regression path" };
+  const checkout = regressionCheckout(root, path, base);
+  if ("blocked" in checkout) return { path: checkout.blocked, reason: "blocked regression parent" };
+  const inherited = base.get(pathKey(path));
+  if (named !== undefined) {
+    return regular(inherited) && checkout.leaf?.isFile()
+      ? { path, inherited }
+      : { path, reason: "named regression is not a supported tracked file" };
+  }
+  return inherited === undefined && checkout.leaf === undefined
+    ? { path }
+    : { path, reason: "unnamed regression path is occupied" };
+}
 
 export function parseObjectTree(bytes: Buffer, width: number): ObjectTree | undefined {
   const tree: ObjectTree = new Map();

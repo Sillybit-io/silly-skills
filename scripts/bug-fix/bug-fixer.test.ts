@@ -26,7 +26,7 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
@@ -37,8 +37,8 @@ import {
   readParentSkill, resolvedRules, retainedReport, RETAIN_REPORT, REVIEW_LAUNCH, REVIEW_SOURCE, serveSkills, WRONG_REVIEW_TURN,
   RED_SOURCE, REPORT_BRANCH, REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, reviewPackage, sealedObjects, STABLE_REPORT,
   BUN_VIEW_OBSERVER, commandStderr, sealedInventory, traceViews, TREE_EQUALITY, viewArgs, viewOutcome, viewPolicy,
-  COMPARE_APPROVAL_MODE, FIXTURE_REGRESSION_PATH, matchesApproval, OWN_NEW_TEST, REPLACE_INHERITED, SELECT_INHERITED, WORKER_HANDBACK,
-  type CheckedDiff, type EvidenceSource, type GreenEvidence, type ReportWindow, type ReviewPackage, type ServedSkills, type SubstituteReply,
+  COMPARE_APPROVAL_MODE, FIXTURE_REGRESSION_PATH, matchesApproval, OWN_NEW_TEST, parseObjectTree, regressionCheckout, REPLACE_INHERITED, selectRegression, SELECT_INHERITED, WORKER_HANDBACK,
+  type CheckedDiff, type EvidenceSource, type GreenEvidence, type ObjectTree, type ReportWindow, type ReviewPackage, type ServedSkills, type SubstituteReply,
   type Turn, type TurnEvidence, type ViewFault, type ViewOutcome, type ViewPolicy,
 } from "./served-skills.ts";
 
@@ -623,7 +623,7 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
       if (bug.testWrapper !== undefined && !tree.has(bug.testWrapper)) return null;
       let identity: TestIdentity | undefined;
       if (selected !== undefined) {
-        const selectedEntry = tree.get(selected.path) ?? checkoutEntry(f, selected.path);
+        const selectedEntry = tree.get(selected.path) ?? checkedOutRegression(f, selected.path, baseInventory(f, base));
         if (selectedEntry === undefined) return null;
         identity = { path: selected.path, mode: selectedEntry.mode, digest: sha256(selectedEntry.bytes) };
         if (!sameTest(identity, selected)) return null;
@@ -695,21 +695,27 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
 }
 
 const read = (f: Fixture, path: string): string => readFileSync(join(f.dir, path), "utf8");
-const write = (f: Fixture, path: string, body: string): void => {
+const write = (f: Fixture, path: string, body: string, create = false): void => {
   f.writes.push(path);
   mkdirSync(dirname(join(f.dir, path)), { recursive: true });
-  writeFileSync(join(f.dir, path), body);
+  writeFileSync(join(f.dir, path), body, { flag: create ? "wx" : "w" });
 };
 const shaOf = (f: Fixture, path: string): string => (existsSync(join(f.dir, path)) ? sha256(readFileSync(join(f.dir, path))) : "");
 const modeOf = (f: Fixture, path: string): string => ((statSync(join(f.dir, path)).mode & 0o111) !== 0 ? "100755" : "100644");
 const statusPaths = (stdout: string): string[] => stdout.split("\n").filter((line) => line.trim() !== "").map((line) => line.slice(3));
 const sameTest = (a: TestIdentity | undefined, b: TestIdentity | undefined): boolean =>
   a !== undefined && b !== undefined && a.path === b.path && a.mode === b.mode && a.digest === b.digest;
-const checkedOutTest = (f: Fixture, path: string): TestIdentity | undefined => {
-  if (!regressionPath.test(path)) return undefined;
-  const file = join(f.dir, path);
-  if (!existsSync(file) || !lstatSync(file).isFile()) return undefined;
-  return { path, mode: modeOf(f, path), digest: shaOf(f, path) };
+const baseInventory = (f: Fixture, base: string) =>
+  parseObjectTree(Buffer.from(f.git("ls-tree", "-r", "-t", "-z", "--full-tree", base)), base.length);
+function checkedOutRegression(f: Fixture, path: string, base: ObjectTree | undefined): Entry | undefined {
+  if (base === undefined) return undefined;
+  const checkout = regressionCheckout(f.dir, path, base);
+  if ("blocked" in checkout || !checkout.leaf?.isFile()) return undefined;
+  return entry((checkout.leaf.mode & 0o111) !== 0 ? "100755" : "100644", readFileSync(join(f.dir, path)));
+}
+const checkedOutTest = (f: Fixture, path: string, base = baseInventory(f, f.base)): TestIdentity | undefined => {
+  const current = checkedOutRegression(f, path, base);
+  return current === undefined ? undefined : { path, mode: current.mode, digest: sha256(current.bytes) };
 };
 function trackedTest(f: Fixture, base: string, path: string): TestIdentity | undefined {
   const entry = /^(\d+) blob ([a-f0-9]+)\t([^\0]+)\0$/.exec(f.git("--literal-pathspecs", "ls-tree", "-z", base, "--", path));
@@ -910,22 +916,27 @@ function diagnose(s: Session, opts: Options, text: string, report: ChildReport):
 
   // Write the red test.
   const fallback = bug.test as NonNullable<Bug["test"]>;
-  const named = report.form === "text" ? report.test : undefined;
-  const path = named ?? fallback.path;
-  const command = named === undefined ? fallback.command : regressionCommand(bug, path);
   const keep = redStep.includes(SELECT_INHERITED);
   const replace = redStep.includes(REPLACE_INHERITED);
-  const original = regressionPath.test(path) ? trackedTest(f, base, path) : undefined;
-  if (!regressionPath.test(path) || (!keep && !replace) ||
-      (!replace && ((named !== undefined) !== (original !== undefined) || (original === undefined && existsSync(join(f.dir, path)))))) {
+  if (!keep && !replace) {
     return stop("blocked", "owner", "The regression must be the named test in base or a new path.", "Confirm the regression path.", "the named tracked test or an unused path");
   }
-  if (original === undefined || replace) write(f, path, fallback.body);
-  const selected = original ?? checkedOutTest(f, path);
+  const inventory = baseInventory(f, base);
+  if (inventory === undefined) return unsafe();
+  const selection = selectRegression(f.dir, inventory, fallback.path, report.form === "text" ? report.text : "", report.form === "text" ? report.test : undefined);
+  const { path } = selection;
+  if ("reason" in selection) {
+    return stop("blocked", "owner", `${selection.reason}: ${path}`, "Confirm the regression path.", "the named tracked test or an unused path", { paths: path });
+  }
+  const command = selection.inherited === undefined ? fallback.command : regressionCommand(bug, path);
+  if (selection.inherited === undefined || replace) write(f, path, fallback.body, selection.inherited === undefined);
+  const selected = selection.inherited === undefined
+    ? checkedOutTest(f, path, inventory)
+    : { path, mode: selection.inherited.mode, digest: sha256(f.blob(selection.inherited.oid)) };
   if (selected === undefined) return unsafe();
   const red = opts.skipRed === true ? null : checkout ? f.sh(command) : f.protectedRun(base, command, invocation, policy, selected);
   if (red === null && opts.skipRed !== true) return unsafe();
-  if (!sameTest(selected, checkedOutTest(f, path)) || f.git("rev-parse", "HEAD").trim() !== base) {
+  if (!sameTest(selected, checkedOutTest(f, path, inventory)) || f.git("rev-parse", "HEAD").trim() !== base) {
     return stop("drift", "owner", "The base or selected test changed across the red run.", "Start the diagnosis again.", "the original base and test");
   }
   if (red !== null && (!redStep.includes("Diagnose only on a failed run whose expected and actual behavior match what was reported") || !mismatch(bug, red))) {
@@ -2181,7 +2192,7 @@ describe("fix-bug Workflow: no consent, no fix", () => {
 
 /* ── after the yes ─────────────────────────────────────────────────────────── */
 
-function inheritedWorker(distinct: boolean, mode: 0o644 | 0o755, served?: ServedSkills, named?: string) {
+function inheritedWorker(distinct: boolean, mode: 0o644 | 0o755, served?: ServedSkills, named?: string, report?: Report) {
   const bug = pageOne();
   const fallback = bug.test as NonNullable<Bug["test"]>;
   const t = named === undefined ? fallback : { ...fallback, path: named, command: regressionCommand(bug, named) };
@@ -2200,7 +2211,8 @@ function inheritedWorker(distinct: boolean, mode: 0o644 | 0o755, served?: Served
   const writesAt = f.writes.length;
   const callsAt = f.gitCommands.length;
   const baseEntry = f.git("ls-tree", f.base, "--", t.path);
-  const s = runBug(f, undefined, { served, reply: YES, captureReview: true, ...(distinct ? { fresh: {} } : {}) });
+  if (report !== undefined) f.bug.report = report;
+  const s = runBug(f, undefined, { served, reply: YES, ...(report === undefined ? { captureReview: true } : { review: true }), ...(distinct ? { fresh: {} } : {}) });
   const writes = f.writes.slice(writesAt).map((path) => join(f.dir, path)).filter((path) => path === target);
   const scoped = f.gitCommands.slice(callsAt).filter((args) => args.includes("add") || args.includes("--only"));
   const head = s.handbacks[1].head;
@@ -2245,6 +2257,152 @@ test("closure D22 worker failure: weakened selection overwrites even identical t
   expect(r.afterMtime).not.toBe(r.mtime);
   expect(r.headEntry).toBe(r.baseEntry);
   expect(r.named).toEqual([]);
+});
+
+test("boundary selection worker reconciles plain text and a backticked test field through actual review", () => {
+  const path = "test/existing-paging.test.js";
+  const report: Report = { ...TEXT_REPORT, text: `${TEXT_REPORT.text} See ${path} for the regression.`, test: `\`${path}\`` };
+  const r = inheritedWorker(true, 0o755, undefined, path, report);
+  const third = "if (offset(3, 10) !== 20) process.exit(3);";
+  const digest = sha256(r.body);
+  const delivered = r.s.spy.consumed[0]?.delivery.payload as ReviewPackage;
+  expect(r.body).toContain(third);
+  expect(delivered).toMatchObject({ test: path, digest, committed: { bytes: r.body, sha256: digest } });
+  expect(r.f.redProofs[0]).toMatchObject({ test: { path, mode: "100755", digest }, run: { command: regressionCommand(r.f.bug, path), exit: 1 } });
+  expect(r.s.record).toMatchObject({ test: path, digest });
+  expect(r.baseEntry).toStartWith("100755 blob ");
+  expect(r.headEntry).toBe(r.baseEntry);
+  expect([r.writes, r.named, r.afterMtime]).toEqual([[], [], r.mtime]);
+  expect(r.changed).toEqual([r.s.handbacks[1].note, "src/paging.js"]);
+  expect(r.s.spy.consumed[0]?.reply.verdict.verdict).toBe("PASS");
+  traceViews("worker named third assertion", r.f.viewRuns, {
+    third, path, digest, mode: "100755", baseEntry: r.baseEntry.trim(), headEntry: r.headEntry.trim(),
+    writes: r.writes, stagingOrCommit: r.named, changed: r.changed, verdict: r.s.spy.consumed[0]?.reply.verdict.verdict,
+  });
+});
+
+test.each([
+  "a regular file at the parent", "a tracked link at the parent", "an ignored link at the parent", "an occupied default", "conflicting names",
+  "an absent named file", "a linked named file",
+] as const)(
+  "boundary selection worker refuses %s without touching the checkout", (variant) => {
+    const fallback = pageOne().test!.path;
+    const named = "test/existing-paging.test.js";
+    const report: Report = variant === "conflicting names"
+      ? { ...TEXT_REPORT, text: `${TEXT_REPORT.text} See \`${fallback}\`.`, test: named }
+      : variant === "an absent named file" || variant === "a linked named file"
+        ? { ...TEXT_REPORT, text: `${TEXT_REPORT.text} See ${named}.` } : TEXT_REPORT;
+    const bug = pageOne(report);
+    const body = "ordinary file\n";
+    const f = fixture({ ...bug, files: { ...bug.files,
+      ...(variant === "a regular file at the parent" ? { test: body } : variant === "an occupied default" ? { [fallback]: PAGE_ONE_TEST } : {}),
+      ...(variant === "an ignored link at the parent" ? { ".gitignore": `${bug.files[".gitignore"]}/test\n` } : {}),
+    } });
+    const parent = join(f.dir, "test");
+    const linked = variant === "a tracked link at the parent" || variant === "an ignored link at the parent";
+    if (variant === "a tracked link at the parent" || variant === "a linked named file") {
+      if (variant === "a tracked link at the parent") symlinkSync("src", parent);
+      else {
+        mkdirSync(parent);
+        symlinkSync("../src/paging.js", join(f.dir, named));
+      }
+      f.git("add", "--", "test");
+      f.git("commit", "-q", "-m", "pin the linked selection control");
+      f.base = f.git("rev-parse", "HEAD").trim();
+    }
+    if (variant === "an ignored link at the parent") {
+      // Only the no-follow checkout walk can see this link: the base has no `test` entry and status hides ignored paths.
+      symlinkSync("src", parent);
+      expect(f.git("check-ignore", "--", "test").trim()).toBe("test");
+      expect(f.git("ls-tree", "--name-only", f.base)).not.toContain("test");
+    }
+    const snapshot = () => ({
+      head: f.git("rev-parse", "HEAD").trim(), index: f.git("ls-files", "-s"),
+      status: f.git("--no-optional-locks", "status", "--porcelain", "--untracked-files=all"),
+      parent: variant === "a regular file at the parent" ? readFileSync(parent, "utf8") : linked ? readlinkSync(parent) : undefined,
+      source: readdirSync(join(f.dir, "src")).sort(),
+    });
+    const before = snapshot();
+    expect(before.status).toBe("");
+    const s = runBug(f, undefined, { reply: YES, review: true });
+    const expected = variant === "a regular file at the parent" || linked ? "blocked regression parent: test"
+      : variant === "an occupied default" ? `unnamed regression path is occupied: ${fallback}`
+      : variant === "conflicting names" ? `conflicting regression names: ${named}, ${fallback}`
+      : `named regression is not a supported tracked file: ${named}`;
+    const writes = f.gitCommands.filter((args) => args.some((arg) => ["switch", "add", "commit"].includes(arg)));
+    expect(s.messages).toHaveLength(1);
+    expect(s.messages[0]).toStartWith("FIX-BUG: STOPPED (blocked;");
+    expect(s.messages[0]).toContain(expected);
+    expect([f.writes, writes, f.viewRuns, f.redProofs, s.passed, s.record]).toEqual([[], [], [], [], undefined, undefined]);
+    expect(snapshot()).toEqual(before);
+    traceViews(`worker selection refusal: ${variant}`, f.viewRuns, { reason: expected, unchanged: true, writes: 0, staging: 0, approvals: 0 });
+  },
+);
+
+test("boundary selection worker adds the free default under a missing directory and gets actual review", () => {
+  const bug = pageOne();
+  const regression = bug.test!;
+  const { path } = regression;
+  // The command itself checks what the protected view holds; only the note and the edit may join the base entries in green.
+  const inventory = [
+    'import { readdirSync as namesIn } from "node:fs";',
+    'const names = (dir) => namesIn(dir).sort().join(",");',
+    `if (names("test") !== "${path.slice("test/".length)}" || names("src") !== "paging.js" ||`,
+    '  ![".gitignore,src,test", ".gitignore,docs,src,test"].includes(names("."))) process.exit(3);',
+  ].join("\n");
+  const body = `${inventory}\n${regression.body}`;
+  const f = fixture({ ...bug, test: { ...regression, body } });
+  expect([existsSync(join(f.dir, "test")), f.git("ls-tree", f.base, "--", "test")]).toEqual([false, ""]);
+  const s = runBug(f, undefined, { reply: YES, review: true });
+  const digest = sha256(body);
+  expect(f.writes.filter((written) => written === path)).toEqual([path]);
+  expect(f.redProofs[0]).toMatchObject({ test: { path, mode: "100644", digest }, run: { exit: 1, stdout: `${bug.expectedFailure}\n` } });
+  expect(f.candidateRuns.at(-1)?.run).toMatchObject({ exit: 0 });
+  expect(lines(f.git("ls-tree", "-r", "-t", "--name-only", "HEAD"))).toEqual([
+    ".gitignore", "docs", "docs/bugs", s.handbacks[1].note, "src", "src/paging.js", "test", path,
+  ]);
+  expect(f.git("ls-tree", "HEAD", "--", path)).toStartWith("100644 blob ");
+  expect(sha256(f.git("show", `HEAD:${path}`))).toBe(digest);
+  expect(f.viewRuns.map(({ entry, invoked, recorded }) => [entry?.cwd, entry?.named, invoked, recorded])).toEqual([
+    ["ro", "ro", true, true], ["ro", "ro", true, true],
+  ]);
+  expect(s.spy.consumed[0]?.reply.verdict.verdict).toBe("PASS");
+  traceViews("worker free test under missing directory", f.viewRuns, {
+    path, digest, redExit: f.redProofs[0]?.run.exit, greenExit: f.candidateRuns.at(-1)?.run.exit, inventoryCheckedInView: true,
+    verdict: s.spy.consumed[0]?.reply.verdict.verdict,
+  });
+});
+
+test("boundary selection worker runs red with the pinned empty sibling in the actual protected input", () => {
+  const bug = pageOne();
+  const regression = bug.test!;
+  const path = "test/inherited-empty";
+  const body = [
+    'import { readdirSync, lstatSync } from "node:fs";',
+    `if (!lstatSync("${path}").isDirectory() || readdirSync("${path}").length !== 0) process.exit(3);`,
+    BUN_VIEW_OBSERVER, regression.body,
+  ].join("\n");
+  const f = fixture({ ...bug, test: { ...regression, body } });
+  const mktree = (rows: string) => {
+    const result = Bun.spawnSync(["git", "mktree"], { cwd: f.dir, env: f.env, stdin: Buffer.from(rows), stdout: "pipe", stderr: "pipe" });
+    expect(result.exitCode).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  const empty = mktree("");
+  const subtree = mktree(`040000 tree ${empty}\tinherited-empty\n`);
+  const root = mktree(`${f.git("ls-tree", f.base)}040000 tree ${subtree}\ttest\n`);
+  f.base = f.git("commit-tree", root, "-p", f.base, "-m", "pin an empty sibling").trim();
+  f.git("switch", "-q", "-c", "empty-base", f.base);
+  const pinned = f.git("ls-tree", f.base, "--", path).trimEnd();
+  expect(pinned).toBe(`040000 tree ${empty}\t${path}`);
+  expect(f.git("status", "--porcelain")).toBe("");
+  const s = runBug(f);
+  expect(s.messages[0]).toStartWith("FIX-BUG: APPROVAL NEEDED");
+  expect(f.redProofs[0]?.run).toMatchObject({ exit: 1, stdout: `${bug.expectedFailure}\n` });
+  const [view] = f.viewRuns;
+  expect(view.entry).toMatchObject({ cwd: "ro", named: "ro", cwdId: view.entry?.namedId });
+  expect(view.body).toEqual(view.entry);
+  traceViews("worker protected empty sibling", f.viewRuns, { pinned, observedEmptyByTest: true, approval: s.messages[0].split("\n")[0] });
 });
 
 test("closure D24 sanitized reviewer delivery (worker parent)", () => {
