@@ -36,7 +36,7 @@ import {
   boundEvidence, BYPASS_INPUTS, BYPASS_REVIEW_SOURCE, BYPASS_WORKER_HANDBACK, dispatchSpy, effectiveRestrictionMissing, EXAMPLE_REPORT, fixtureReviewGitArgs, fixtureTurns, handbackFields, INSTALLED_INPUTS, installedInputs,
   readParentSkill, resolvedRules, retainedReport, RETAIN_REPORT, REVIEW_LAUNCH, REVIEW_SOURCE, serveSkills, WRONG_REVIEW_TURN,
   RED_SOURCE, REPORT_BRANCH, REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, reviewPackage, sealedObjects, STABLE_REPORT,
-  BUN_VIEW_OBSERVER, commandStderr, sealedInventory, traceViews, TREE_EQUALITY, viewArgs, viewOutcome, viewPolicy,
+  BUN_VIEW_OBSERVER, commandStderr, sealedInventory, traceViews, TREE_EQUALITY, viewArchiveArgs, viewArgs, viewOutcome, viewPolicy,
   COMPARE_APPROVAL_MODE, FIXTURE_REGRESSION_PATH, matchesApproval, OWN_NEW_TEST, parseObjectTree, regressionCheckout, REPLACE_INHERITED, selectRegression, SELECT_INHERITED, WORKER_HANDBACK,
   type CheckedDiff, type EvidenceSource, type GreenEvidence, type ObjectTree, type ReportWindow, type ReviewPackage, type ServedSkills, type SubstituteReply,
   type Turn, type TurnEvidence, type ViewFault, type ViewOutcome, type ViewPolicy,
@@ -577,7 +577,7 @@ function fixture(bug: Bug, hooks: Record<string, string> = {}, host: { withoutEx
       const mode = (actual.mode & 0o111) !== 0 ? "100755" : "100644";
       if (!actual.isFile() || mode !== value.mode || entry(mode, readFileSync(dest)).oid !== value.oid) return null;
     }
-    if (spawn(["tar", "-cf", tar, "-C", staged, "."], home).exit !== 0) return null;
+    if (spawn(viewArchiveArgs(tar, staged), home).exit !== 0) return null;
     const raw = withSave(viewArgs(view, tar, args, policy, f.viewFault?.(command, phase), formatterPath, output), home, command, phase);
     const observed = viewOutcome(raw);
     f.viewRuns.push(observed);

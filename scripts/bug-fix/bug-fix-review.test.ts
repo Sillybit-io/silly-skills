@@ -39,7 +39,7 @@ import {
   readParentSkill, resolvedRules, serveSkills, workflowOpenCodeRoleMissing,
   BLOB_READ, COMMIT_TYPE, displayPath, EXAMPLE_REPORT, GITLINK, parseObjectTree, PATCH_READ, PATCH_RECONCILIATION, RED_SOURCE, REPORT_BRANCH,
   REPORT_HEAD, REPORT_READS, REPORT_SOURCE, reportPass, reportRace, reportWindow, RETAINED, reviewPackage, STABLE_REPORT, TREE_EQUALITY, TREE_READ,
-  BUN_VIEW_OBSERVER, PROTECTED_DIRECTORY, retainedReport, RETAINED_DIRECTORY, RETAIN_REPORT, REVIEW_LAUNCH, REVIEW_SOURCE, traceViews, viewArgs, viewOutcome, viewPolicy, WRONG_REVIEW_TURN,
+  BUN_VIEW_OBSERVER, PROTECTED_DIRECTORY, retainedReport, RETAINED_DIRECTORY, RETAIN_REPORT, REVIEW_LAUNCH, REVIEW_SOURCE, traceViews, viewArchiveArgs, viewArgs, viewOutcome, viewPolicy, WRONG_REVIEW_TURN,
   COMPARE_APPROVAL_MODE, FIXTURE_REGRESSION_PATH, matchesApproval, OWN_NEW_TEST, regressionCheckout, REPLACE_INHERITED, selectRegression, SELECT_INHERITED, TRUST_RED_INDEX, VERIFY_RED_INVENTORY,
   type CheckedDiff, type EvidenceSource, type GreenEvidence, type ObjectTree, type RegressionIdentity, type ReportWindow, type ReviewPackage, type ReviewReply,
   type ServedSkills, type SubstituteReply, type Turn, type ViewFault, type ViewOutcome, type ViewPolicy,
@@ -363,7 +363,7 @@ function runInView(f: Fixture, command: string, test: string, dir: string, polic
   const view = join(bundle, "view");
   const archive = join(bundle, "tree.tar");
   mkdirSync(view);
-  if (f.exec(["tar", "-cf", archive, "-C", dir, "."], bundle).exit !== 0) return undefined;
+  if (f.exec(viewArchiveArgs(archive, dir), bundle).exit !== 0) return undefined;
   const run = { ...f.exec(viewArgs(view, archive, [process.execPath, path], policy, f.viewFault), bundle), command };
   const observed = viewOutcome(run);
   f.viewRuns.push(observed);

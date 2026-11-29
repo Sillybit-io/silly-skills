@@ -160,6 +160,11 @@ export function viewArgs(view: string, archive: string, args: string[], policy: 
   return ["unshare", "-rnm", "sh", "-c", SEALED_VIEW, "fixture", view, archive, target, result, policy, fault ?? "-", ...args];
 }
 
+/** Archive a view input as uid and gid 0, the only owner the view's `unshare -r` map holds, so extraction and `tar --compare` keep the owner. */
+export function viewArchiveArgs(archive: string, dir: string): string[] {
+  return ["tar", "-cf", archive, "--owner=0", "--group=0", "--numeric-owner", "-C", dir, "."];
+}
+
 function viewObservation(stderr: string, source: "entry" | "body") {
   const match = new RegExp(`^D17 ${source} (\\d+) (ro|rw) (\\d+) (ro|rw)$`, "m").exec(stderr);
   return match ? { cwdId: Number(match[1]), cwd: match[2], namedId: Number(match[3]), named: match[4] } : undefined;
