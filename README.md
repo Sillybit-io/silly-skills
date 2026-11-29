@@ -94,18 +94,18 @@ sh scripts/agent-install.sh --tool cursor --agent ui-engineer --model claude-opu
 
 Claude Code runs Claude models only, so a wrapper for a skill that suggests a non-Anthropic model pins the nearest Claude tier and says so in its own text.
 
-| Skill | Suggested model | Effort | Cheaper alternative |
-| --- | --- | --- | --- |
-| plan-writer | `anthropic/claude-fable-5-2` | xhigh | `anthropic/claude-opus-5-5` at xhigh |
-| plan-review | `openai/gpt-6.2-astra` | max | `anthropic/claude-opus-5-5` at xhigh |
-| plan-scout | `anthropic/claude-sonnet-5-5` | none set | none |
-| plan-loop | `anthropic/claude-sonnet-5-5` | high | none |
-| plan-builder | `anthropic/claude-opus-5-5` | max | `anthropic/claude-opus-5-5` at xhigh |
-| plan-result-review | `openai/gpt-6.2-astra` | max | `anthropic/claude-opus-5-5` at xhigh |
-| fix-bug | `anthropic/claude-sonnet-5-5` | high | none |
-| bug-fix-review | `openai/gpt-6.2-astra` | max | `anthropic/claude-opus-5-5` at xhigh |
-| ui-engineering | `anthropic/claude-opus-5-5` | max | `anthropic/claude-sonnet-5-5` at high |
-| tech-writing | `anthropic/claude-fable-5-2` | medium | `anthropic/claude-sonnet-5-5` at medium |
+| Skill | Suggested model | Effort |
+| --- | --- | --- |
+| plan-writer | `anthropic/claude-fable-5-2` | xhigh |
+| plan-review | `openai/gpt-6.2-astra` | max |
+| plan-scout | `anthropic/claude-sonnet-5-5` | none set |
+| plan-loop | `anthropic/claude-sonnet-5-5` | high |
+| plan-builder | `anthropic/claude-opus-5-5` | max |
+| plan-result-review | `openai/gpt-6.2-astra` | max |
+| fix-bug | `anthropic/claude-sonnet-5-5` | high |
+| bug-fix-review | `openai/gpt-6.2-astra` | max |
+| ui-engineering | `anthropic/claude-opus-5-5` | max |
+| tech-writing | `anthropic/claude-fable-5-2` | medium |
 
 [docs/agents.md](docs/agents.md) covers the rest: the agent file format in each tool, which agents may launch others, how to run `plan-scout` on an OpenAI model, and the models these skills were designed around.
 
@@ -122,7 +122,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 
 The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. The main session that loads the `fix-bug` skill launches `bug-fixer` and `bug-fix-reviewer`. `tech-writer` and `ui-engineer` are called by `@` mention. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
 
-"In the picker" means the OpenCode mode is `primary` or `all`. Claude Code and Cursor have no mode: every persona there is a subagent.
+"In the picker" means the OpenCode mode is `primary` or `all`. Claude Code and Cursor have no mode field: a persona there runs as a subagent. Claude Code can also start one as the main session with `claude --agent <persona>`.
 
 | Agent | OpenCode mode | In the picker | May launch |
 | --- | --- | --- | --- |
@@ -199,7 +199,7 @@ flowchart TD
 
 **Change a plan during a build.** Say what to change in the building session. The coordinator hands the change to a fresh `plan-writer`, then to a `plan-reviewer` for one round. After an `OKAY`, the build goes on from the next open todo and keeps the todos already done.
 
-**Install them together.** `plan-builder`, `plan-loop`, and `plan-result-review` all use the validator bundled inside `plan-review`, so installing any of them pulls in `plan-review` too; `plan-loop` also needs `plan-writer`, and `plan-builder` needs `plan-result-review`. `plan-scout` is optional everywhere it is offered — every skill that can delegate to it also works without it, searching the codebase itself instead. A coordinating skill always runs in your main session, because a child session may not be allowed to launch children.
+**Install them together.** `plan-builder`, `plan-loop`, and `plan-result-review` all use the validator bundled inside `plan-review`, so each one needs `plan-review` installed beside it; `plan-loop` also needs `plan-writer`, and `plan-builder` needs `plan-result-review`. The `skills` CLI installs only the skills you name, so install the whole category to get all six: `npx skills add https://github.com/Sillybit-io/silly-skills/tree/main/skills/planning`. `plan-scout` is optional everywhere it is offered — every skill that can delegate to it also works without it, searching the codebase itself instead. A coordinating skill always runs in your main session, because a child session may not be allowed to launch children.
 
 Version 2.0.0 of the planning skills writes plan format 2; a plan written before it finishes on the version that wrote it. The planning skills also work inside Claude Code's Plan Mode and Cursor's Plan mode, as [docs/agents.md](docs/agents.md#plan-modes-in-each-tool) explains.
 

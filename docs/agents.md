@@ -4,11 +4,11 @@ This page holds the details behind the [README](../README.md)'s agent sections: 
 
 ## Agent files in each tool
 
-An agent file is markdown. The YAML header is configuration. The body is the system prompt, and it loads the skill instead of copying it. OpenCode reads `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/` with `--global`); `mode: primary` is a session you switch to with Tab, and `mode: subagent` is an `@mention`. Claude Code reads `.claude/agents/<persona>.md` and Cursor reads `.cursor/agents/<persona>.md`. Those two tools only have subagents, so the file returns its result to the parent. Cursor cannot list tools; `readonly: false` is the write switch.
+An agent file is markdown. The YAML header is configuration. The body is the system prompt, and it loads the skill instead of copying it. OpenCode reads `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/` with `--global`); `mode: primary` is a session you switch to with Tab, and `mode: subagent` is an `@mention`. Claude Code reads `.claude/agents/<persona>.md` and Cursor reads `.cursor/agents/<persona>.md`. Both run the file as a subagent, so it returns its result to the parent. Claude Code can also run it as the main session with `claude --agent <persona>`. Cursor cannot list tools; `readonly: false` is the write switch.
 
 ## Launch rules in each tool
 
-In OpenCode, the launching agent's `subagent` rules decide, read in order with the last matching rule winning, and the child runs under its own rules; the launch depth is 1 by default, so a child launches nothing, and a higher `subagent_depth` setting allows more levels. In Claude Code, `Agent` in `tools` turns launching on, and the prompt says which agents may be launched, because a type list binds only an agent run as the main thread; launches reach three levels below the main conversation by default. In Cursor, only the prompt holds the rule, since a subagent file has no launch field: its `readonly` field limits writes, and hooks or tool policies outside the file can block a launch; the main agent and its direct subagents may launch, and a subagent launched by a subagent may not. A plan-builder child launches no agent: it is the same agent, launched for one job, and OpenCode's rules cannot tell it from its coordinator, so the prompt holds this rule.
+In OpenCode, the launching agent's `subagent` rules decide, read in order with the last matching rule winning, and the child runs under its own rules; the launch depth is 1 by default, so a child launches nothing, and a higher `experimental.subagent_depth` setting allows more levels. In Claude Code, `Agent` in `tools` turns launching on, and the prompt says which agents may be launched, because a type list binds only an agent run as the main thread; launches reach three levels below the main conversation by default, and `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` changes that limit. In Cursor, only the prompt holds the rule, since a subagent file has no launch field: its `readonly` field limits writes, and hooks or tool policies outside the file can block a launch; the main agent and its direct subagents may launch, and a subagent launched by a subagent may not. A plan-builder child launches no agent: it is the same agent, launched for one job, and OpenCode's rules cannot tell it from its coordinator, so the prompt holds this rule.
 
 ## Plan modes in each tool
 
@@ -29,10 +29,10 @@ Add `--global` to either command for a user-wide install.
 | Model | Tier | Effort levels | Best for |
 | --- | --- | --- | --- |
 | `anthropic/claude-opus-5-5` | Flagship, long-running agentic work | low – max | Coding and agentic work |
-| `anthropic/claude-fable-5-2` | Deepest reasoning, slowest | low – max | Long-horizon reasoning and research |
+| `anthropic/claude-fable-5-2` | Deepest reasoning | low – max | Demanding reasoning and long-horizon agentic work |
 | `anthropic/claude-sonnet-5-5` | Speed and intelligence balance | low – max | Everyday coding and writing |
 | `openai/gpt-6.2-astra` | Flagship | low – max | Complex reasoning and coding |
-| `openai/gpt-6.2-sol` | Everyday coding and agentic work | low – max | Coding, agentic workflows, and pull request review |
+| `openai/gpt-6.2-sol` | Everyday coding and agentic work | low – max | Everyday work, from coding to agents at scale |
 | `openai/gpt-6.1-terra` | Fast and efficient | none – max | Visual reasoning, computer use, and writing |
 | `openai/gpt-6-luna` | Cheapest, most efficient | none – max | Fast, high-volume tasks |
 
