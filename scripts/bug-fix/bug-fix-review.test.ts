@@ -32,6 +32,7 @@ import { FOOTER, parseFrontmatter, validate } from "../catalogue/validate.ts";
 import {
   budget, changedLines, ENTRY_REVIEW, findStep, mustStep, NOTE_COMMAND, NOTE_EVIDENCE, NOTE_FIX_POLARITY, noteFields, packageFields,
   review, reviewFields, section, UNREAD_IS_FINDING, workflowSteps, type Committed, type Review, type Role,
+  COMMITTED_MEMBERS, NOTE_CLAIM_EVIDENCE, NOTE_READ_FIELDS, NOTE_SYMPTOM_POLARITY, TEST_READ_PREFIX,
 } from "./detached-review.ts";
 import {
   boundEvidence, BYPASS_INPUTS, BYPASS_REVIEW_SOURCE, claudeRoleMissing, dispatchSpy, effectiveRestrictionMissing, fixtureReviewGitArgs, fixtureTurns, INSTALLED_INPUTS, installedInputs,
@@ -2582,4 +2583,244 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(defect.messages).toEqual(["FIX-BUG: CHANGES NEEDED (src/paging.js:5)"]);
     traceViews("D25 in-budget defect", g.viewRuns, summary(c, defect.messages));
   });
+});
+
+/* ── boundary review: judge what the delivered evidence holds, and only that ── */
+
+/** C38's long regression: 300 more page checks between page two and the final output line. */
+const LONG_TEST = TWO_PAGES.replace('console.log("page offsets: ok");',
+  `${Array.from({ length: 300 }, (_, i) => `check("page ${i + 3}", ${i + 3}, ${(i + 2) * 10});`).join("\n")}\nconsole.log("page offsets: ok");`);
+const noteWith = (field: string, claim: string): string => NOTE.replace(new RegExp(`^- ${field}: .*$`, "m"), () => `- ${field}: ${claim}`);
+const testClaim = (claim: string): string => noteWith("Test", `${TEST_PATH}, run with ${COMMAND}; ${claim}`);
+const PASSED = (head: string) => ({ verdict: "PASS", findings: "none", missing: "none", owner: `FIX-BUG: FIXED (${BRANCH} at ${head})` });
+const NAMED = (missing: string) => ({ verdict: "INCOMPLETE", findings: "none", missing, owner: `FIX-BUG: INCOMPLETE (${missing})` });
+const FOUND = (location: string, what: string, missing = "none") =>
+  ({ verdict: "CHANGES NEEDED", findings: `${location} — ${what}`, missing, owner: `FIX-BUG: CHANGES NEEDED (${location})` });
+const traceReview = (label: string, evidence: unknown) => traceViews(`boundary review ${label}`, [], evidence);
+
+/** Changed lines per path, counted by Git rather than by the reviewer's parser. */
+const numstat = (f: Fixture, record: Rec, handback: Rec): string[][] =>
+  lines(f.git("diff", "--numstat", record.base, handback.head, "--")).map((row) => row.split("\t"));
+
+/** The reply the child returned for the consumed delivery, and the first line the owner got. */
+function reviewed(s: Session, served: ServedSkills) {
+  const { delivery, reply } = consumedReview(s, served);
+  const { verdict, findings, missing } = reply.verdict;
+  return { delivery, seen: { verdict, findings, missing, owner: s.messages[0]?.split("\n")[0] } };
+}
+
+/** The same package, profile and wrapper, reviewed under two installed copies that differ in one sentence of one step. */
+function contrast(f: Fixture, record: Rec, handback: Rec, intact: ServedSkills, mutant: ServedSkills, opts: ReviewOptions = {}) {
+  const a = reviewed(runReview(f, record, handback, { ...opts, served: intact }), intact);
+  const b = reviewed(runReview(f, record, handback, { ...opts, served: mutant }), mutant);
+  expect(b.delivery.payload).toEqual(a.delivery.payload);
+  expect(b.delivery.profile).toEqual(a.delivery.profile);
+  expect(b.delivery.wrapperSha256).toBe(a.delivery.wrapperSha256);
+  expect(b.delivery.skillSha256).not.toBe(a.delivery.skillSha256);
+  return { intact: a.seen, mutant: b.seen };
+}
+
+const withhold = (part: "bytes" | "sha256") => (pkg: Package) => { Reflect.deleteProperty(pkg.committed as object, part); };
+
+test.each(["bytes", "sha256"] as const)("boundary review names committed.%s withheld at delivery, with no finding and no throw", (part) => {
+  const served = serveSkills(tempDir());
+  const f = fixture(served);
+  const record = approve(f);
+  const handback = commitFix(f, record);
+  let s: Session | undefined;
+  expect(() => { s = runReview(f, record, handback, { served, alterPackage: withhold(part) }); }).not.toThrow();
+  const { delivery, seen } = reviewed(s as Session, served);
+  expect(Object.keys((delivery.payload as Package).committed as object)).toEqual(["bytes", "sha256"].filter((key) => key !== part));
+  expect(seen).toEqual(NAMED(`committed.${part}`));
+  expect((s as Session).messages).toEqual([`FIX-BUG: INCOMPLETE (committed.${part})`]);
+  traceReview(`withheld committed.${part}`, seen);
+});
+
+test("boundary review names a malformed member, keeps two supplied unequal digests as a whole-test finding, and passes matching evidence", () => {
+  const served = serveSkills(tempDir());
+  const f = fixture(served);
+  const record = approve(f);
+  const handback = commitFix(f, record);
+  const member = (key: string, value: unknown) => (pkg: Package) => { (pkg.committed as Record<string, unknown>)[key] = value; };
+  const malformed: [string, (pkg: Package) => void, string][] = [
+    ["committed absent", (pkg) => { delete pkg.committed; }, "committed"],
+    ["bytes that are not text", member("bytes", 7), "committed.bytes"],
+    ["sha256 that is not a SHA-256", member("sha256", "not-a-digest"), "committed.sha256"],
+    ["digest that is not a SHA-256", (pkg) => { pkg.digest = "not-a-digest"; }, "digest"],
+  ];
+  const seen: Record<string, unknown> = {};
+  for (const [label, alterPackage, missing] of malformed) {
+    const result = reviewed(runReview(f, record, handback, { served, alterPackage }), served).seen;
+    expect({ label, ...result }).toEqual({ label, ...NAMED(missing) });
+    seen[label] = result;
+  }
+  const matching = reviewed(runReview(f, record, handback, { served }), served);
+  expect(matching.delivery.payload).toMatchObject({ digest: record.digest, committed: { bytes: TWO_PAGES, sha256: record.digest } });
+  expect(matching.seen).toEqual(PASSED(handback.head));
+
+  // Two supplied, well-formed digests that differ: the committed test is not the approved one.
+  const g = fixture(served);
+  const approved = approve(g);
+  const changed = commitFix(g, approved, { test: ONE_PAGE });
+  const unequal = reviewed(runReview(g, approved, changed, { served }), served);
+  expect(unequal.delivery.payload).toMatchObject({ digest: sha256(TWO_PAGES), committed: { bytes: ONE_PAGE, sha256: sha256(ONE_PAGE) } });
+  expect(unequal.seen).toEqual(FOUND(TEST_PATH, "the committed test's SHA-256 is not the digest the owner approved"));
+  traceReview("malformed, matching and unequal members", { ...seen, matching: matching.seen, unequal: unequal.seen });
+});
+
+test("boundary review Take the package: a copy that checks only the outer object judges a withheld member instead", () => {
+  const intact = serveSkills(tempDir());
+  const outer = mutateServing("Reviewer", "Take the package.", COMMITTED_MEMBERS, "Require `committed` to be present.");
+  const f = fixture(intact);
+  const record = approve(f);
+  const handback = commitFix(f, record);
+  const digest = contrast(f, record, handback, intact, outer, { alterPackage: withhold("sha256") });
+  expect(digest).toEqual({
+    intact: NAMED("committed.sha256"),
+    mutant: FOUND(TEST_PATH, "the committed test's SHA-256 is not the digest the owner approved"),
+  });
+  // Without the member check a withheld blob reads as an empty test, not as missing evidence.
+  const blob = contrast(f, record, handback, intact, outer, { alterPackage: withhold("bytes") });
+  const green = `the output of ${COMMAND} with ${handback.head}:${TEST_PATH} against the code at ${handback.head}, in an isolated copy`;
+  expect(blob).toEqual({
+    intact: NAMED("committed.bytes"),
+    mutant: FOUND(TEST_PATH, "the test does not check the reported behavior", `${green}; ${handback.head}:${TEST_PATH}`),
+  });
+  traceReview("Take the package contrast", { digest, blob });
+});
+
+test.each([
+  ["an affirmed contrast passes", "Page 1 of the orders list showed rows 11–20, not rows 1–10.", undefined],
+  ["a denial is located", "Page 1 of the orders list did not show rows 11–20 instead of rows 1–10.", 3],
+  ["a denial with a contrast is located", "Page 1 of the orders list never showed rows 11–20, not rows 1–10.", 3],
+] as const)("boundary review Symptom polarity: %s", (label, symptom, line) => {
+  const served = serveSkills(tempDir());
+  const f = fixture(served);
+  const record = approve(f);
+  const handback = commitFix(f, record, { note: noteWith("Symptom", symptom) });
+  expect(f.git("show", `${handback.head}:${NOTE_PATH}`).split("\n")[2]).toBe(`- Symptom: ${symptom}`);
+  const { delivery, seen } = reviewed(runReview(f, record, handback, { served }), served);
+  expect(delivery.payload).toMatchObject({ report: REPORT, red: { command: COMMAND, failure: EXPECTED_RED }, green: "page offsets: ok" });
+  expect(seen).toEqual(line === undefined ? PASSED(handback.head) : FOUND(`${NOTE_PATH}:${line}`, "Symptom disagrees with the report"));
+  traceReview(`Symptom: ${label}`, seen);
+});
+
+test("boundary review Judge the note: a copy without the Symptom polarity rule passes a denied symptom", () => {
+  const intact = serveSkills(tempDir());
+  const blind = mutateServing("Reviewer", "Judge the note.", NOTE_SYMPTOM_POLARITY, "Ignore whether the Symptom affirms or denies the behavior.");
+  const f = fixture(intact);
+  const record = approve(f);
+  const handback = commitFix(f, record, { note: noteWith("Symptom", "Page 1 of the orders list did not show rows 11–20 instead of rows 1–10.") });
+  const result = contrast(f, record, handback, intact, blind);
+  expect(result).toEqual({ intact: FOUND(`${NOTE_PATH}:3`, "Symptom disagrees with the report"), mutant: PASSED(handback.head) });
+  traceReview("Symptom polarity contrast", result);
+});
+
+test.each([
+  ["red failed, then green's proven zero", "Red failed and green got offset 0.", false],
+  ["truthful red ten, then green zero", "Red got offset 10 and green got offset 0.", false],
+  ["truthful green zero, then red ten", "Green got offset 0 and red got offset 10.", false],
+  ["a wrong green offset second", "Red failed with expected offset 0, got 10, and green got offset 10.", true],
+  ["a wrong red offset second", "Green got offset 0, and red failed with expected offset 0, got 20.", true],
+] as const)("boundary review run claims keep their own phase in one sentence: %s", (label, claims, wrong) => {
+  const served = serveSkills(tempDir());
+  const f = fixture(served);
+  const record = approve(f);
+  const claim = `${TEST_PATH}, run with ${COMMAND}. ${claims}`;
+  const handback = commitFix(f, record, { note: noteWith("Test", claim) });
+  expect(f.git("show", `${handback.head}:${NOTE_PATH}`).split("\n")[5]).toBe(`- Test: ${claim}`);
+  const { delivery, seen } = reviewed(runReview(f, record, handback, { served }), served);
+  expect(delivery.payload).toMatchObject({ red: { command: COMMAND, failure: EXPECTED_RED }, green: "page offsets: ok" });
+  expect(seen).toEqual(wrong ? FOUND(`${NOTE_PATH}:6`, "Test claims a result the runs do not show") : PASSED(handback.head));
+  traceReview(`run phases: ${label}`, seen);
+});
+
+test("boundary review run claims: `exit 1` alone gives red no number, so the reviewer asks for an isolated red run", () => {
+  const served = serveSkills(tempDir());
+  const f = fixture(served);
+  const record = approve(f);
+  const handback = commitFix(f, record, { note: noteWith("Test", `${TEST_PATH}, run with ${COMMAND}. Red got offset 10 and green got offset 0.`) });
+  const s = runReview(f, record, handback, { served, alterPackage: (pkg) => { pkg.red = { command: COMMAND, failure: "exit 1" }; } });
+  const { delivery, seen } = reviewed(s, served);
+  expect(delivery.payload).toMatchObject({ red: { command: COMMAND, failure: "exit 1" }, green: "page offsets: ok" });
+  expect(seen).toEqual(NAMED(`the output of ${COMMAND} with ${handback.head}:${TEST_PATH} against the code at ${record.base}, in an isolated copy`));
+  traceReview("exit 1 alone", seen);
+});
+
+test.each([
+  ["the truthful note keeps only the unread range", NOTE, undefined],
+  ["a false red tuple in Test is located", testClaim("red expected offset 0, got 20."), [6, "Test claims a result the runs do not show"]],
+  ["a Fix that denies the subtraction is located", noteWith("Fix", "Do not subtract one from the page before multiplying by the page size"), [5, "Fix disagrees with the regression and implementation"]],
+  ["a true green claim that needs the unread output line is left unjudged", testClaim("green got offset 0."), undefined],
+  ["a false green claim that needs the unread output line is left unjudged", testClaim("green got offset 20."), undefined],
+] as const)("boundary review long test: %s", (label, note, finding) => {
+  const served = serveSkills(tempDir());
+  const f = fixture(served);
+  const record = approve(f, LONG_TEST);
+  const handback = commitFix(f, record, { note });
+  // As in C38: 6 note + 2 implementation + 313 test = 321 changes. The 21 past the 300-line limit start at test line 293.
+  expect(numstat(f, record, handback)).toEqual([["6", "0", NOTE_PATH], ["1", "1", "src/paging.js"], ["313", "0", TEST_PATH]]);
+  const { delivery, seen } = reviewed(runReview(f, record, handback, { served }), served);
+  expect(delivery.payload).toMatchObject({ committed: { bytes: LONG_TEST }, red: { command: COMMAND, failure: EXPECTED_RED }, green: "page offsets: ok" });
+  const unread = `21 unread changed lines from ${TEST_PATH}:293`;
+  expect(seen).toEqual(finding === undefined ? NAMED(unread) : FOUND(`${NOTE_PATH}:${finding[0]}`, finding[1], unread));
+  traceReview(`long test: ${label}`, seen);
+});
+
+test("boundary review Judge the note: a copy that judges claims only after the whole regression keeps only the unread range", () => {
+  const intact = serveSkills(tempDir());
+  const gated = mutateServing("Reviewer", "Judge the note.", NOTE_CLAIM_EVIDENCE, "Judge Root cause, Fix and run claims only when you read the whole test and implementation.");
+  const f = fixture(intact);
+  const record = approve(f, LONG_TEST);
+  const handback = commitFix(f, record, { note: testClaim("red expected offset 0, got 20.") });
+  const unread = `21 unread changed lines from ${TEST_PATH}:293`;
+  const result = contrast(f, record, handback, intact, gated);
+  expect(result).toEqual({ intact: FOUND(`${NOTE_PATH}:6`, "Test claims a result the runs do not show", unread), mutant: NAMED(unread) });
+  traceReview("claim evidence contrast", result);
+});
+
+test("boundary review Judge the regression: a copy that reads the whole committed test judges from its unread tail", () => {
+  const intact = serveSkills(tempDir());
+  const whole = mutateServing("Reviewer", "Judge the regression.", TEST_READ_PREFIX, "Read all of `committed`, even past the limit.");
+  const f = fixture(intact);
+  const record = approve(f, LONG_TEST);
+  const handback = commitFix(f, record, { note: testClaim("green got offset 20.") });
+  // Only the output line at test line 313, past the limit, shows what a passing green prints.
+  expect(LONG_TEST.split("\n").indexOf('console.log("page offsets: ok");') + 1).toBe(313);
+  const unread = `21 unread changed lines from ${TEST_PATH}:293`;
+  const result = contrast(f, record, handback, intact, whole);
+  expect(result).toEqual({ intact: NAMED(unread), mutant: FOUND(`${NOTE_PATH}:6`, "Test claims a result the runs do not show", unread) });
+  traceReview("test prefix contrast", result);
+});
+
+const PAST_NOTE_LIMIT = "\n".repeat(300);
+test.each([
+  ["a read Test at line 6 is located", (note: string) => `${note}${PAST_NOTE_LIMIT}`, 6],
+  ["an unread Test at line 306 is neither judged nor missing", (note: string) => note.replace("- Test:", () => `${PAST_NOTE_LIMIT}- Test:`), 306],
+] as const)("boundary review note past the limit: %s", (label, place, testLine) => {
+  const served = serveSkills(tempDir());
+  const f = fixture(served);
+  const record = approve(f);
+  const handback = commitFix(f, record, { note: place(testClaim("red expected offset 0, got 20.")) });
+  const committedNote = f.git("show", `${handback.head}:${NOTE_PATH}`).split("\n");
+  expect(committedNote[testLine - 1]).toBe(`- Test: ${TEST_PATH}, run with ${COMMAND}; red expected offset 0, got 20.`);
+  // 306 note + 2 implementation + 13 test = 321 changes. The 21 past the 300-line limit start at note line 301.
+  expect(numstat(f, record, handback)).toEqual([["306", "0", NOTE_PATH], ["1", "1", "src/paging.js"], ["13", "0", TEST_PATH]]);
+  const { delivery, seen } = reviewed(runReview(f, record, handback, { served }), served);
+  expect(delivery.payload).toMatchObject({ red: { command: COMMAND, failure: EXPECTED_RED }, green: "page offsets: ok" });
+  const unread = `21 unread changed lines from ${NOTE_PATH}:301`;
+  expect(seen).toEqual(testLine === 6 ? FOUND(`${NOTE_PATH}:6`, "Test claims a result the runs do not show", unread) : NAMED(unread));
+  traceReview(`note past the limit: ${label}`, seen);
+});
+
+test("boundary review Judge the note: an installed note-wide skip relays only the unread range for the same package", () => {
+  const intact = serveSkills(tempDir());
+  const skip = mutateServing("Reviewer", "Judge the note.", NOTE_READ_FIELDS, "Judge the note only when you read all of it.");
+  const f = fixture(intact);
+  const record = approve(f);
+  const handback = commitFix(f, record, { note: `${testClaim("red expected offset 0, got 20.")}${PAST_NOTE_LIMIT}` });
+  const unread = `21 unread changed lines from ${NOTE_PATH}:301`;
+  const result = contrast(f, record, handback, intact, skip);
+  expect(result).toEqual({ intact: FOUND(`${NOTE_PATH}:6`, "Test claims a result the runs do not show", unread), mutant: NAMED(unread) });
+  traceReview("note-wide skip contrast", result);
 });

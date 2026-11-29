@@ -31,7 +31,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
 import { FOOTER, parseFrontmatter, validate } from "../catalogue/validate.ts";
-import type { Review } from "./detached-review.ts";
+import { NOTE_RUN_PHASE, workflowSteps as reviewerSteps, type Review } from "./detached-review.ts";
 import {
   boundEvidence, BYPASS_INPUTS, BYPASS_REVIEW_SOURCE, BYPASS_WORKER_HANDBACK, dispatchSpy, effectiveRestrictionMissing, EXAMPLE_REPORT, fixtureReviewGitArgs, fixtureTurns, handbackFields, INSTALLED_INPUTS, installedInputs,
   readParentSkill, resolvedRules, retainedReport, RETAIN_REPORT, REVIEW_LAUNCH, REVIEW_SOURCE, serveSkills, WRONG_REVIEW_TURN,
@@ -2558,6 +2558,130 @@ test.each([
     expect(reply.verdict).toMatchObject({ verdict: "CHANGES NEEDED", findings: `${note}:6 — Test claims a result the runs do not show`, missing: "none" });
     expect(s.messages.at(-1)).toBe(`FIX-BUG: CHANGES NEEDED (${note}:6)`);
   }
+});
+
+/* ── boundary review through the worker parent ─────────────────────────────── */
+
+/** The reviewer's reply to the one consumed delivery, and the first line of the owner's last message. */
+function reviewSeen(s: Session, served: ServedSkills) {
+  expect(s.spy.consumed).toHaveLength(1);
+  const [{ delivery, reply }] = s.spy.consumed;
+  expect(s.spy.delivered.filter(({ turn }) => turn.role === "bug-fix-reviewer")).toEqual([delivery]);
+  expect(delivery.skillSha256).toBe(sha256(served.skill("bug-fix-reviewer")));
+  const { verdict, findings, missing } = reply.verdict;
+  return { delivery, seen: { verdict, findings, missing, owner: s.messages.at(-1)?.split("\n")[0] } };
+}
+
+/** Weaken one operative sentence of the installed reviewer copy; only its step may change. */
+function mutateReviewer(label: string, from: string, to: string): ServedSkills {
+  const served = serveSkills(tempDir());
+  const text = served.skill("bug-fix-reviewer");
+  expect(text.split(from)).toHaveLength(2);
+  const copy = text.replace(from, () => to);
+  const before = reviewerSteps(text);
+  expect(reviewerSteps(copy).filter((step, i) => step.text !== before[i]?.text).map((step) => step.label)).toEqual([label]);
+  writeFileSync(served.skillPath("bug-fix-reviewer"), copy);
+  return served;
+}
+
+const workerPassed = (head: string) => ({ verdict: "PASS", findings: "none", missing: "none", owner: `FIX-BUG: FIXED (fix/${BUG_REF} at ${head})` });
+const workerFound = (location: string, what: string, missing = "none") =>
+  ({ verdict: "CHANGES NEEDED", findings: `${location} — ${what}`, missing, owner: `FIX-BUG: CHANGES NEEDED (${location})` });
+const traceWorkerReview = (label: string, evidence: unknown) => traceViews(`boundary review worker ${label}`, [], evidence);
+
+test.each([
+  ["withheld committed.bytes", (pkg: ReviewPackage) => { Reflect.deleteProperty(pkg.committed as object, "bytes"); }, "committed.bytes"],
+  ["withheld committed.sha256", (pkg: ReviewPackage) => { Reflect.deleteProperty(pkg.committed as object, "sha256"); }, "committed.sha256"],
+  ["a supplied digest unequal to the committed one", (pkg: ReviewPackage) => { pkg.digest = sha256("another approved test"); }, undefined],
+] as const)("boundary review worker parent relays %s at delivery without a throw", (label, alterPackage, member) => {
+  const served = serveSkills(tempDir());
+  const f = fixture(pageOne());
+  let s: Session | undefined;
+  expect(() => { s = runBug(f, undefined, { served, reply: YES, review: true, alterPackage }); }).not.toThrow();
+  const session = s as Session;
+  const { delivery, seen } = reviewSeen(session, served);
+  const path = f.bug.test?.path ?? "";
+  const committed = (delivery.payload as ReviewPackage).committed as Record<string, unknown>;
+  expect(Object.keys(committed)).toEqual(["bytes", "sha256"].filter((key) => `committed.${key}` !== member));
+  expect(seen).toEqual(member === undefined
+    ? workerFound(path, "the committed test's SHA-256 is not the digest the owner approved")
+    : { verdict: "INCOMPLETE", findings: "none", missing: member, owner: `FIX-BUG: INCOMPLETE (${member})` });
+  traceWorkerReview(label, seen);
+});
+
+test.each([
+  ["denies the behavior and is located", "Page 1 of the orders list did not show rows 11–20 instead of rows 1–10.", 3],
+  ["affirms it with a contrast and passes", "Page 1 of the orders list showed rows 11–20, not rows 1–10.", undefined],
+] as const)("boundary review worker parent: a Symptom that %s", (label, symptom, line) => {
+  const served = serveSkills(tempDir());
+  const f = fixture(pageOne(TEXT_REPORT, { symptom }));
+  const s = runBug(f, undefined, { served, reply: YES, review: true });
+  const { head, note } = s.handbacks[1];
+  expect(f.git("show", `${head}:${note}`).split("\n")[2]).toBe(`- Symptom: ${symptom}`);
+  const { seen } = reviewSeen(s, served);
+  expect(seen).toEqual(line === undefined ? workerPassed(head) : workerFound(`${note}:${line}`, "Symptom disagrees with the report"));
+  traceWorkerReview(`Symptom ${label}`, seen);
+});
+
+test.each([
+  ["Red failed and green got offset 0.", false],
+  ["Green got offset 0, and red failed with expected offset 0, got 10.", false],
+  ["Red failed with expected offset 0, got 10, and green got offset 10.", true],
+] as const)("boundary review worker parent judges each run claim against its own phase: %s", (runClaim, wrong) => {
+  const served = serveSkills(tempDir());
+  const f = fixture(pageOne(TEXT_REPORT, { runClaim }));
+  const s = runBug(f, undefined, { served, reply: YES, review: true });
+  const { head, note } = s.handbacks[1];
+  expect(f.git("show", `${head}:${note}`).split("\n")[5]).toEndWith(` ${runClaim}`);
+  const { delivery, seen } = reviewSeen(s, served);
+  expect(delivery.payload).toMatchObject({ red: { failure: "page one: expected offset 0, got 10" }, green: "page one: offset 0" });
+  expect(seen).toEqual(wrong ? workerFound(`${note}:6`, "Test claims a result the runs do not show") : workerPassed(head));
+  traceWorkerReview(`run phases: ${runClaim}`, seen);
+});
+
+test("boundary review worker parent: a reviewer copy without the phase rule blames a truthful two-phase claim", () => {
+  const intact = serveSkills(tempDir());
+  const crossed = mutateReviewer("Judge the note.", NOTE_RUN_PHASE, "Judge each claimed number against any run that shows one.");
+  const exercise = (served: ServedSkills) => {
+    const s = runBug(fixture(pageOne(TEXT_REPORT, { runClaim: "Red failed and green got offset 0." })), undefined, { served, reply: YES, review: true });
+    return { s, ...reviewSeen(s, served) };
+  };
+  const a = exercise(intact);
+  const b = exercise(crossed);
+  // Deterministic fixtures: the same commits, package, profile and wrapper; only the reviewer skill differs.
+  expect(b.delivery.payload).toEqual(a.delivery.payload);
+  expect(b.delivery.profile).toEqual(a.delivery.profile);
+  expect(b.delivery.wrapperSha256).toBe(a.delivery.wrapperSha256);
+  expect(b.delivery.skillSha256).not.toBe(a.delivery.skillSha256);
+  const { head, note } = a.s.handbacks[1];
+  expect({ intact: a.seen, mutant: b.seen }).toEqual({ intact: workerPassed(head), mutant: workerFound(`${note}:6`, "Test claims a result the runs do not show") });
+  traceWorkerReview("run phase contrast", { intact: a.seen, mutant: b.seen });
+});
+
+/** A page-one regression whose output line sits past the reviewer's 300-line limit. */
+const LONG_PAGE_ONE_TEST = PAGE_ONE_TEST.replace('console.log("page one: offset 0");',
+  `${Array.from({ length: 300 }, (_, i) => `if (offset(${i + 2}, 10) !== ${(i + 1) * 10}) process.exit(1);`).join("\n")}\nconsole.log("page one: offset 0");`);
+
+test.each([
+  ["the truthful note keeps only the unread range", {}, undefined],
+  ["a false red tuple in Test is located", { runClaim: "Red failed with expected offset 0, got 20." }, [6, "Test claims a result the runs do not show"]],
+  ["a Fix that denies the subtraction is located", { fixNote: "Do not subtract one from the page before multiplying by the page size" }, [5, "Fix disagrees with the regression and implementation"]],
+] as const)("boundary review worker parent with a long test: %s", (label, extra, finding) => {
+  const served = serveSkills(tempDir());
+  const bug = pageOne(TEXT_REPORT, extra);
+  const t = bug.test as NonNullable<Bug["test"]>;
+  const f = fixture({ ...bug, test: { ...t, body: LONG_PAGE_ONE_TEST } });
+  const s = runBug(f, undefined, { served, reply: YES, review: true });
+  const { base, head, note } = s.handbacks[1];
+  // Counted by Git: 6 note + 2 implementation + 308 test = 316 changes. The 16 past the limit start at test line 293.
+  expect(lines(f.git("diff", "--numstat", base, head, "--")).map((row) => row.split("\t"))).toEqual([["6", "0", note], ["1", "1", "src/paging.js"], ["308", "0", t.path]]);
+  const { delivery, seen } = reviewSeen(s, served);
+  expect(delivery.payload).toMatchObject({ committed: { bytes: LONG_PAGE_ONE_TEST }, red: { failure: "page one: expected offset 0, got 10" }, green: "page one: offset 0" });
+  const unread = `16 unread changed lines from ${t.path}:293`;
+  expect(seen).toEqual(finding === undefined
+    ? { verdict: "INCOMPLETE", findings: "none", missing: unread, owner: `FIX-BUG: INCOMPLETE (${unread})` }
+    : workerFound(`${note}:${finding[0]}`, finding[1], unread));
+  traceWorkerReview(`long test: ${label}`, seen);
 });
 
 test("closure D24 failure worker: only the pending delivery's returned reply can be relayed", () => {
