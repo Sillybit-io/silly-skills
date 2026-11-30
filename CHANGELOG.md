@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-30
+
 ### Added
 
 - `fix-bug` 0.1.0: fixes one small bug without a plan file. The parent verifies the reported failure on a pinned base and asks once for explicit approval of one edit. The child reuses a tracked regression unchanged or adds a new one. After approval it runs the same command and all affected checks on a stable candidate, including the prepared note. It stops at the first failed check. Without stable command inputs or trusted exclusion of other Git writers, it stops `unsafe` before the affected operation. It inspects effective hooks and config under that protection and commits only the tested fix, note, and any new test on `fix/<bugRef>`. The parent requires trusted proof of no delegation for each child turn, including follow-ups, and of read-only access for the reviewer. It checks both Git trees against the patch, stops before rendering a changed gitlink, and matches the trusted final green run to the reviewed tree. It reports `FIXED` only after the admitted reviewer's `PASS` for the approved comparison, with the expected checkout, HEAD, and ref protected through delivery. Strict or multi-file fixes go to planning. Nothing is pushed.
