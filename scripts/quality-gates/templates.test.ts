@@ -9,14 +9,26 @@
  * in disposable repositories. Every git and lefthook call runs with a clean
  * environment: GIT_CONFIG_GLOBAL names a file of the fixture and
  * GIT_CONFIG_NOSYSTEM is 1, so no case reads the user's own git config, and
- * no case reaches this repository's index or hooks.
+ * no case reaches this repository's index or hooks. The guard jobs, the
+ * wiring job, and the install line it prints run there too: each refusal,
+ * each skip, and what a plain install would delete instead.
  *
  * The last part fills the rules block with the longest command forms and
  * checks its 1024-byte cap.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { lefthookBin, REPO_ROOT } from "./tool-binaries";
@@ -33,6 +45,12 @@ type Config = Record<string, unknown>;
 
 const SLOT = "<job name>";
 const CHECK_HOOKS = ["pre-commit", "commit-msg", "check"] as const;
+
+/** The jobs of Design, Guards: no tool, so no capture form. */
+const GUARDS = ["branch", "guard-paths", "guard-size", "hooks-installed"];
+
+/** The install line of Design, Guards, as the wiring job prints it before the skill fills <lefthook>. */
+const INSTALL_LINE = String.raw`( cd "$(git rev-parse --show-toplevel)" && hooks="$(git rev-parse --git-path hooks)" && if set_by="$(git config --show-scope --show-origin --get core.hooksPath 2>&1)" || [ "$?" -ne 1 ] || [ -L "$hooks" ]; then printf '%s\n' "git hooks directory: $hooks" "core.hooksPath: $set_by" 'Stop: other repositories may use that directory, because core.hooksPath sets it or it is a link. Nothing was installed or changed. This line asks for no change to the directory, to a hook in it, or to the setting: whoever owns them decides' >&2; exit 1; fi && if [ -e .github/hooks/lefthook.json ] || [ -L .github/hooks/lefthook.json ]; then echo '.github/hooks/lefthook.json exists, and lefthook install removes it. Fix: move it away, then run this line again' >&2; exit 1; fi && if found="$(find "$hooks" -type l -print -o -type f -exec grep -l LEFTHOOK {} \; 2>&1)" && [ -z "$found" ]; then <lefthook> install; else printf '%s\n' "$found" 'Each line above names a link in the git hooks directory, a file there that holds LEFTHOOK, or an error while reading it. lefthook install can remove such a hook with no copy. Fix: save what is yours and clear each one by hand, or create the directory when it is missing, then run this line again' >&2; exit 1; fi )`;
 
 function frame(): Config {
   return Bun.YAML.parse(template("lefthook.yml")) as Config;
@@ -104,20 +122,52 @@ describe("lefthook.yml frame", () => {
     expect(template("lefthook.yml")).not.toContain("stage_fixed");
   });
 
-  test("runs every pre-commit and check job in the capture form, on the right file list", () => {
+  test("runs every tool job of pre-commit and check in the capture form, on the right file list", () => {
     const config = frame();
-    for (const job of jobsOf(config, "pre-commit")) {
+    const tools = (name: string) => jobsOf(config, name).filter((job) => !GUARDS.includes(String(job.name)));
+    expect(tools("pre-commit").length).toBeGreaterThan(0);
+    expect(tools("check").length).toBeGreaterThan(0);
+    for (const job of tools("pre-commit")) {
       const run = runOf(job);
       expect(run).toMatch(CAPTURE);
       expect(run).toContain("{staged_files}");
       expect(run).not.toContain("{all_files}");
     }
-    for (const job of jobsOf(config, "check")) {
+    for (const job of tools("check")) {
       const run = runOf(job);
       expect(run).toMatch(CAPTURE);
       expect(run).toContain("{all_files}");
       expect(run).not.toContain("{staged_files}");
     }
+  });
+
+  test("holds the guard jobs and the wiring job, each on its hook and file list", () => {
+    const config = frame();
+    const names = (hook: string) => jobsOf(config, hook).map((job) => job.name);
+    expect(names("pre-commit")).toEqual(["branch", "guard-paths", "guard-size", SLOT]);
+    expect(names("check")).toEqual(["guard-paths", "guard-size", "hooks-installed", SLOT]);
+    const job = (hook: string, name: string) => runOf(jobsOf(config, hook).find((j) => j.name === name) as Job);
+    for (const name of ["branch", "guard-paths", "guard-size"]) {
+      expect(job("pre-commit", name)).not.toContain("\n");
+      expect(job("pre-commit", name)).not.toContain("{all_files}");
+    }
+    expect(job("pre-commit", "branch")).not.toContain("{staged_files}");
+    expect(job("pre-commit", "branch")).toContain("git symbolic-ref -q");
+    expect(job("pre-commit", "guard-size")).toContain("git cat-file -s");
+    for (const name of ["guard-paths", "guard-size"]) {
+      expect(job("pre-commit", name)).toContain("{staged_files}");
+      expect(job("check", name)).not.toContain("\n");
+      expect(job("check", name)).toBe(job("pre-commit", name).replaceAll("{staged_files}", "{all_files}"));
+    }
+  });
+
+  test("the wiring job holds the install line of Design, Guards, with no flag and no check-install", () => {
+    const run = runOf(jobsOf(frame(), "check").find((job) => job.name === "hooks-installed") as Job);
+    expect(run.split("\n")).toContain(INSTALL_LINE);
+    expect(run).toContain('[ -x "$hooks/$hook" ]');
+    expect(run).toContain("for hook in pre-commit commit-msg;");
+    const text = template("lefthook.yml");
+    for (const banned of ["--force", "--reset-hooks-path", "check-install", "uninstall"]) expect(text).not.toContain(banned);
   });
 
   test("pipes no tool straight into head", () => {
@@ -236,12 +286,24 @@ afterEach(() => {
 type Run = { exit: number; out: string };
 
 type Fixture = {
+  root: string;
   repo: string;
+  /** git's hooks directory of the repository, as an absolute path. */
+  hooks: string;
   marker: string;
   git: (...args: string[]) => Run;
   lefthook: (...args: string[]) => Run;
-  write: (path: string, text: string) => void;
+  /** Any command, from a directory of the repository, with extra variables. */
+  run: (args: string[], options?: { dir?: string; env?: Record<string, string> }) => Run;
+  write: (path: string, text: string | Uint8Array) => void;
   tool: (name: string) => string;
+};
+
+type FixtureOptions = {
+  /** The branch `git init` starts on. */
+  branch?: string;
+  /** Install the hook files with a plain `lefthook install`; false leaves them missing. */
+  install?: boolean;
 };
 
 const TOOLS: Record<string, string> = {
@@ -273,17 +335,24 @@ function configWith(jobs: Partial<Record<"pre-commit" | "check" | "fix", Job[]>>
   return config;
 }
 
-/** A repository on a feature branch, its config from the frame, and the hooks installed by the pinned binary. */
-function fixture(config: (tool: (name: string) => string) => Config): Fixture {
+/**
+ * A repository on a feature branch, its config from the frame, and the hooks
+ * installed by the pinned binary. The skill's <lefthook> becomes `lefthook`,
+ * which resolves to the pinned binary through a link in a directory put
+ * first on PATH.
+ */
+function fixture(config: (tool: (name: string) => string) => Config, options: FixtureOptions = {}): Fixture {
   const root = mkdtempSync(join(tmpdir(), "quality-gates-templates-"));
   roots.push(root);
   const repo = join(root, "repo");
   const home = join(root, "home");
   const tools = join(root, "tools");
-  for (const dir of [repo, home, tools]) mkdirSync(dir);
+  const bin = join(root, "bin");
+  for (const dir of [repo, home, tools, bin]) mkdirSync(dir);
+  symlinkSync(lefthookBin(), join(bin, "lefthook"));
   const marker = join(home, "marker");
   const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     HOME: home,
     LANG: "C",
     NO_COLOR: "1",
@@ -301,32 +370,38 @@ function fixture(config: (tool: (name: string) => string) => Config): Fixture {
   writeFileSync(env.GIT_CONFIG_GLOBAL as string, "");
   for (const [name, body] of Object.entries(TOOLS)) writeFileSync(join(tools, `${name}.sh`), body);
   const tool = (name: string) => `sh ${join(tools, `${name}.sh`)}`;
-  const spawn = (args: string[]): Run => {
-    const p = Bun.spawnSync(args, { cwd: repo, env, stdout: "pipe", stderr: "pipe" });
+  const run = (args: string[], options: { dir?: string; env?: Record<string, string> } = {}): Run => {
+    const cwd = options.dir === undefined ? repo : join(repo, options.dir);
+    const p = Bun.spawnSync(args, { cwd, env: { ...env, ...options.env }, stdout: "pipe", stderr: "pipe" });
     return { exit: p.exitCode, out: p.stdout.toString() + p.stderr.toString() };
   };
-  const git = (...args: string[]) => spawn(["git", ...args]);
-  const lefthook = (...args: string[]) => spawn([lefthookBin(), ...args]);
-  const write = (path: string, text: string) => {
+  const git = (...args: string[]) => run(["git", ...args]);
+  const lefthook = (...args: string[]) => run([lefthookBin(), ...args]);
+  const write = (path: string, text: string | Uint8Array) => {
     mkdirSync(dirname(join(repo, path)), { recursive: true });
     writeFileSync(join(repo, path), text);
   };
-  const must = (run: Run) => {
-    if (run.exit !== 0) throw new Error(run.out);
+  const must = (result: Run) => {
+    if (result.exit !== 0) throw new Error(result.out);
   };
-  must(git("init", "-q", "-b", "feat/templates"));
+  must(git("init", "-q", "-b", options.branch ?? "feat/templates"));
   must(git("config", "commit.gpgSign", "false"));
+  const hooks = join(repo, ".git", "hooks");
+  // git copies sample hooks here from its template directory; a host without one gets an empty directory.
+  mkdirSync(hooks, { recursive: true });
   write("a.txt", "one\n");
   write("b.txt", "bee\n");
   const built = config(tool);
-  write("lefthook.yml", Bun.YAML.stringify(built, null, 2));
+  write("lefthook.yml", Bun.YAML.stringify(built, null, 2).replaceAll("<lefthook>", "lefthook"));
   must(git("add", "--", "a.txt", "b.txt", "lefthook.yml"));
-  must(git("commit", "-q", "-m", "chore: start"));
-  must(lefthook("install"));
-  for (const name of ["pre-commit", "commit-msg"].filter((hook) => hook in built)) {
-    expect(readFileSync(join(repo, ".git", "hooks", name), "utf8")).toContain("lefthook");
+  must(run(["git", "commit", "-q", "-m", "chore: start"], { env: { LEFTHOOK: "0" } }));
+  if (options.install !== false) {
+    must(lefthook("install"));
+    for (const name of ["pre-commit", "commit-msg"].filter((hook) => hook in built)) {
+      expect(readFileSync(join(hooks, name), "utf8")).toContain("lefthook");
+    }
   }
-  return { repo, marker, git, lefthook, write, tool };
+  return { root, repo, hooks, marker, git, lefthook, run, write, tool };
 }
 
 function findings(out: string): string[] {
@@ -453,6 +528,268 @@ describe("the frame in a disposable repository", () => {
     rmSync(f.marker);
     expect(f.lefthook("run", "fix", "--all-files").exit).toBe(0);
     expect(readFileSync(f.marker, "utf8").split("\n").filter(Boolean).sort()).toEqual(["a.txt", "b.txt", "lefthook.yml"]);
+  });
+});
+
+// --- Guards and wiring in disposable repositories ------------------------------
+
+/** The frame with its tool slots dropped: the guard jobs, the wiring job, and the commit message check. */
+function guards(): Config {
+  return configWith({});
+}
+
+function linesWith(out: string, text: string): string[] {
+  return out.split("\n").filter((line) => line.includes(text));
+}
+
+/** Stage one path and commit it by pathspec; on a refusal, take it back out of the index. */
+function commitOne(f: Fixture, path: string, env: Record<string, string> = {}): Run {
+  expect(f.git("add", "--", path).exit).toBe(0);
+  const commit = f.run(["git", "--literal-pathspecs", "commit", "--only", "-q", "-m", "feat(x): add a file", "--", path], { env });
+  if (commit.exit !== 0) expect(f.git("reset", "-q", "--", path).exit).toBe(0);
+  return commit;
+}
+
+/** A refused commit: non-zero, one `Fix:` line that names the path or branch, and no new commit or changed file. */
+function expectRefused(f: Fixture, act: () => Run, names: string): void {
+  const head = f.git("rev-parse", "HEAD").out;
+  const status = f.git("status", "--porcelain", "--untracked-files=all").out;
+  const result = act();
+  expect(result.exit).not.toBe(0);
+  const fixes = linesWith(result.out, "Fix:");
+  expect(fixes).toHaveLength(1);
+  expect(fixes[0]).toContain(names);
+  expect(f.git("rev-parse", "HEAD").out).toBe(head);
+  expect(f.git("status", "--porcelain", "--untracked-files=all").out).toBe(status);
+}
+
+const WIRING = ["run", "check", "--job", "hooks-installed"];
+const LINE_START = '( cd "$(git rev-parse --show-toplevel)"';
+
+/** The install line, taken from the wiring job's output where the hook files are missing. */
+function installLineFrom(f: Fixture): string {
+  const wiring = f.lefthook(...WIRING);
+  expect(wiring.exit).not.toBe(0);
+  const lines = wiring.out.split("\n").filter((line) => line.startsWith(LINE_START));
+  expect(lines).toHaveLength(1);
+  return lines[0] as string;
+}
+
+/** The entries of a directory, with each regular file's bytes and mode. */
+function snapshot(dir: string): Record<string, string> {
+  const entries: Record<string, string> = {};
+  for (const name of readdirSync(dir).sort()) {
+    const path = join(dir, name);
+    const stat = statSync(path);
+    entries[name] = stat.isFile() ? `${stat.mode.toString(8)} ${readFileSync(path, "base64")}` : "dir";
+  }
+  return entries;
+}
+
+describe("the branch job in a disposable repository", () => {
+  test("on feat/a-b a small text file, a staged .env.example, and a staged docs/shot.png pass", () => {
+    const f = fixture(guards, { branch: "feat/a-b" });
+    f.write("a.txt", "two\n");
+    expect(commitOne(f, "a.txt")).toEqual({ exit: 0, out: "" });
+    f.write(".env.example", "KEY=\n");
+    expect(commitOne(f, ".env.example")).toEqual({ exit: 0, out: "" });
+    f.write("docs/shot.png", "png\n");
+    expect(commitOne(f, "docs/shot.png")).toEqual({ exit: 0, out: "" });
+    expect(f.git("status", "--porcelain").out).toBe("");
+  });
+
+  test("passes the agent branch forms and every commit type", () => {
+    const f = fixture(guards, { branch: "feat/a-b" });
+    const branches = ["claude/Any_Name.2", "cursor/abc", "worktree-x_Y", "fix/sil-57-customer-ui", "chore/deps", "test/a1-b2"];
+    for (const [i, branch] of branches.entries()) {
+      expect(f.git("switch", "-q", "-c", branch).exit).toBe(0);
+      f.write("a.txt", `${branch}\n`);
+      expect([branch, commitOne(f, "a.txt")]).toEqual([branch, { exit: 0, out: "" }]);
+      expect(f.git("rev-list", "--count", "HEAD").out.trim()).toBe(String(i + 2));
+    }
+  });
+
+  test("skips itself on a detached HEAD and when CI is set", () => {
+    const f = fixture(guards, { branch: "main" });
+    expect(f.git("checkout", "-q", "--detach").exit).toBe(0);
+    f.write("a.txt", "detached\n");
+    expect(commitOne(f, "a.txt")).toEqual({ exit: 0, out: "" });
+    expect(f.git("switch", "-q", "-C", "main").exit).toBe(0);
+    f.write("a.txt", "in CI\n");
+    expect(commitOne(f, "a.txt", { CI: "true" })).toEqual({ exit: 0, out: "" });
+    f.write("a.txt", "not in CI\n");
+    expectRefused(f, () => commitOne(f, "a.txt"), "main");
+  });
+
+  test("refuses a commit on main, on master, and on the branch Feature_X", () => {
+    for (const branch of ["main", "master", "Feature_X"]) {
+      const f = fixture(guards, { branch });
+      f.write("a.txt", "two\n");
+      expectRefused(f, () => commitOne(f, "a.txt"), branch);
+    }
+  });
+});
+
+describe("the file guards in a disposable repository", () => {
+  test("refuse a staged .env, dist/a.js, root shot.png, and 3 MB file, with one Fix: line each", () => {
+    const f = fixture(guards, { branch: "feat/a-b" });
+    const refused: [string, string | Uint8Array][] = [
+      [".env", "KEY=secret\n"],
+      ["sub/.env.local", "KEY=secret\n"],
+      ["dist/a.js", "x\n"],
+      ["pkg/build/a.o", "x\n"],
+      ["shot.png", "png\n"],
+      ["Photo.JPEG", "jpg\n"],
+      ["big.bin", new Uint8Array(3 * 1024 * 1024)],
+    ];
+    for (const [path, bytes] of refused) {
+      f.write(path, bytes);
+      expectRefused(f, () => commitOne(f, path), path);
+      expect(readFileSync(join(f.repo, path))).toEqual(Buffer.from(bytes));
+      rmSync(join(f.repo, path));
+    }
+    f.write("exactly.bin", new Uint8Array(2097152));
+    expect(commitOne(f, "exactly.bin")).toEqual({ exit: 0, out: "" });
+    f.write("distant/a.js", "x\n");
+    expect(commitOne(f, "distant/a.js")).toEqual({ exit: 0, out: "" });
+  });
+
+  test("in the check command, refuse tracked files the same way, and change nothing", () => {
+    const f = fixture(guards, { branch: "feat/a-b" });
+    f.write(".env", "KEY=secret\n");
+    f.write("big.bin", new Uint8Array(3 * 1024 * 1024));
+    expect(f.git("add", "--", ".env", "big.bin").exit).toBe(0);
+    expect(f.run(["git", "commit", "-q", "-m", "chore: old files"], { env: { LEFTHOOK: "0" } }).exit).toBe(0);
+    const paths = f.lefthook("run", "check", "--job", "guard-paths");
+    expect(paths.exit).not.toBe(0);
+    expect(linesWith(paths.out, "Fix:")).toEqual([expect.stringContaining(".env refused")]);
+    const size = f.lefthook("run", "check", "--job", "guard-size");
+    expect(size.exit).not.toBe(0);
+    expect(linesWith(size.out, "Fix:")).toEqual([expect.stringContaining("big.bin refused")]);
+    expect(f.git("status", "--porcelain", "--untracked-files=all").out).toBe("");
+  });
+});
+
+describe("the wiring job in a disposable repository", () => {
+  test("passes silently after an install, and skips itself when CI is set", () => {
+    const f = fixture(guards);
+    expect(f.lefthook(...WIRING)).toEqual({ exit: 0, out: "" });
+    rmSync(join(f.hooks, "pre-commit"));
+    expect(f.run([lefthookBin(), ...WIRING], { env: { CI: "true" } })).toEqual({ exit: 0, out: "" });
+  });
+
+  test("with the pre-commit hook file deleted, fails, names pre-commit, and prints the install line and its condition", () => {
+    const f = fixture(guards);
+    rmSync(join(f.hooks, "pre-commit"));
+    const before = snapshot(f.hooks);
+    const wiring = f.lefthook(...WIRING);
+    expect(wiring.exit).not.toBe(0);
+    expect(linesWith(wiring.out, "pre-commit:")).toHaveLength(1);
+    expect(linesWith(wiring.out, "commit-msg:")).toHaveLength(0);
+    expect(linesWith(wiring.out, LINE_START)).toEqual([INSTALL_LINE.replace("<lefthook>", "lefthook")]);
+    expect(linesWith(wiring.out, "Condition:")).toHaveLength(1);
+    expect(wiring.out.split("\n").map((line) => line.trim())).not.toContain("lefthook install");
+    expect(snapshot(f.hooks)).toEqual(before);
+  });
+
+  test("with core.hooksPath set to an empty directory, fails with the directory and a Stop: line, and no install line", () => {
+    const f = fixture(guards);
+    const shared = join(f.root, "shared-hooks");
+    mkdirSync(shared);
+    expect(f.git("config", "core.hooksPath", shared).exit).toBe(0);
+    const wiring = f.lefthook(...WIRING);
+    expect(wiring.exit).not.toBe(0);
+    expect(linesWith(wiring.out, "pre-commit:")).toHaveLength(1);
+    expect(linesWith(wiring.out, "commit-msg:")).toHaveLength(1);
+    expect(wiring.out).toContain(`git hooks directory: ${shared}`);
+    expect(linesWith(wiring.out, "core.hooksPath: local")).toHaveLength(1);
+    expect(linesWith(wiring.out, "Stop:")).toHaveLength(1);
+    expect(wiring.out).not.toContain("Fix:");
+    expect(wiring.out).not.toContain(LINE_START);
+    expect(wiring.out).not.toContain("--reset-hooks-path");
+    expect(readdirSync(shared)).toEqual([]);
+  });
+
+  test("with core.hooksPath set after an install to the directory of both hook files, still fails with a Stop: line", () => {
+    const f = fixture(guards);
+    const before = snapshot(f.hooks);
+    expect(f.git("config", "core.hooksPath", f.hooks).exit).toBe(0);
+    const wiring = f.lefthook(...WIRING);
+    expect(wiring.exit).not.toBe(0);
+    expect(wiring.out).toContain(`git hooks directory: ${f.hooks}`);
+    expect(linesWith(wiring.out, "Stop:")).toHaveLength(1);
+    expect(linesWith(wiring.out, "pre-commit:")).toHaveLength(0);
+    expect(linesWith(wiring.out, "commit-msg:")).toHaveLength(0);
+    expect(wiring.out).not.toContain("Fix:");
+    expect(wiring.out).not.toContain(LINE_START);
+    expect(snapshot(f.hooks)).toEqual(before);
+  });
+});
+
+describe("the install line in a disposable repository", () => {
+  test("with every look finding nothing, it installs the hook files, and the wiring job then passes", () => {
+    const f = fixture(guards, { install: false });
+    const wiring = f.lefthook(...WIRING);
+    expect(linesWith(wiring.out, "pre-commit:")).toHaveLength(1);
+    expect(linesWith(wiring.out, "Condition:")).toHaveLength(1);
+    const line = installLineFrom(f);
+    expect(line).toBe(INSTALL_LINE.replace("<lefthook>", "lefthook"));
+    mkdirSync(join(f.repo, "sub"));
+    expect(f.run(["sh", "-c", line], { dir: "sub" }).exit).toBe(0);
+    for (const hook of ["pre-commit", "commit-msg"]) {
+      expect(readFileSync(join(f.hooks, hook), "utf8")).toContain("LEFTHOOK");
+      expect(statSync(join(f.hooks, hook)).mode & 0o111).not.toBe(0);
+    }
+    expect(f.lefthook(...WIRING)).toEqual({ exit: 0, out: "" });
+  });
+
+  test("with an untracked .github/hooks/lefthook.json, it refuses from the root and a subdirectory and keeps the file", () => {
+    const f = fixture(guards, { install: false });
+    const line = installLineFrom(f);
+    const path = ".github/hooks/lefthook.json";
+    const bytes = '{"version": 1, "hooks": {"mine": []}}\n';
+    f.write(path, bytes);
+    mkdirSync(join(f.repo, "sub"));
+    const hooksBefore = snapshot(f.hooks);
+    for (const dir of [undefined, "sub"]) {
+      const result = f.run(["sh", "-c", line], { dir });
+      expect(result.exit).not.toBe(0);
+      expect(linesWith(result.out, "Fix:")).toHaveLength(1);
+      expect(readFileSync(join(f.repo, path), "utf8")).toBe(bytes);
+      expect(snapshot(f.hooks)).toEqual(hooksBefore);
+      expect(existsSync(join(f.hooks, "pre-commit"))).toBe(false);
+    }
+    expect(f.git("status", "--porcelain", "--untracked-files=all").out).toBe(`?? ${path}\n`);
+  });
+
+  test("a plain lefthook install removes an untracked .github/hooks/lefthook.json", () => {
+    const f = fixture(guards, { install: false });
+    f.write(".github/hooks/lefthook.json", '{"version": 1, "hooks": {"mine": []}}\n');
+    expect(f.lefthook("install").exit).toBe(0);
+    expect(existsSync(join(f.repo, ".github/hooks/lefthook.json"))).toBe(false);
+  });
+
+  test("with a pre-commit hook file that holds LEFTHOOK and a line of its own, it refuses, names the file, and keeps its bytes", () => {
+    const line = installLineFrom(fixture(guards, { install: false }));
+    const f = fixture(guards);
+    const hook = join(f.hooks, "pre-commit");
+    writeFileSync(hook, `${readFileSync(hook, "utf8")}echo mine\n`);
+    const before = snapshot(f.hooks);
+    const result = f.run(["sh", "-c", line]);
+    expect(result.exit).not.toBe(0);
+    expect(result.out.split("\n")).toContain(".git/hooks/pre-commit");
+    expect(linesWith(result.out, "Fix:")).toHaveLength(1);
+    expect(snapshot(f.hooks)).toEqual(before);
+    expect(readFileSync(hook, "utf8")).toContain("echo mine");
+  });
+
+  test("a plain lefthook install replaces a pre-commit hook file that holds LEFTHOOK and a line of its own", () => {
+    const f = fixture(guards);
+    const hook = join(f.hooks, "pre-commit");
+    writeFileSync(hook, `${readFileSync(hook, "utf8")}echo mine\n`);
+    expect(f.lefthook("install").exit).toBe(0);
+    expect(readFileSync(hook, "utf8")).toContain("LEFTHOOK");
+    expect(readFileSync(hook, "utf8")).not.toContain("echo mine");
   });
 });
 

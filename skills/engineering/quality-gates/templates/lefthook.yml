@@ -11,6 +11,14 @@
 # status of head.
 # Under doublestar, a pattern without a slash matches files at the repository
 # root only, so a job for a file type at any depth starts its glob with **/.
+#
+# The guard jobs (branch, guard-paths, guard-size) are not tools, so they do
+# not use the capture form. Each is one shell line: the folded >- block joins
+# its lines with spaces. Each prints one line per refusal, with what it
+# refuses and then Fix:, and changes no file.
+# The hooks-installed job checks the hook files of the git hooks this config
+# defines. Its `for hook in` list names exactly those hooks. <lefthook> stands
+# for the project's own way to call lefthook, in the install line it prints.
 
 glob_matcher: doublestar
 no_auto_install: true
@@ -23,6 +31,27 @@ pre-commit:
   exclude:
     - "docs/plans/**"
   jobs:
+    - name: branch
+      run: >-
+        [ -z "$CI" ] || exit 0;
+        branch=$(git symbolic-ref -q --short HEAD) || exit 0;
+        case "$branch" in main|master) printf '%s\n' "Commit on $branch refused: the default branch takes no direct commits. Fix: git switch -c <type>/<kebab-name>, then commit there"; exit 1;; esac;
+        printf '%s\n' "$branch" | grep -Eq '^((build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)/[a-z0-9]+(-[a-z0-9]+)*|(claude|cursor)/.+|worktree-.+)$' && exit 0;
+        printf '%s\n' "Branch name $branch refused: it is not <type>/<kebab-name>, claude/<name>, cursor/<name>, or worktree-<name>. Fix: git branch -m <type>/<kebab-name>, with a type from build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test"; exit 1
+    - name: guard-paths
+      run: >-
+        fail=0;
+        for f in {staged_files}; do name=${f##*/};
+        case "$name" in .env.example) ;; .env|.env.*) printf '%s\n' "$f refused: an env file. Fix: keep it out of git with git rm --cached -- $f, and list its keys in .env.example"; fail=1;; esac;
+        case "/$f" in */dist/*|*/build/*|*/out/*|*/target/*) printf '%s\n' "$f refused: build output. Fix: keep it out of git with git rm --cached -- $f, and ignore its directory"; fail=1;; esac;
+        case "$f" in */*) ;; *.[Pp][Nn][Gg]|*.[Jj][Pp][Gg]|*.[Jj][Pp][Ee][Gg]|*.[Gg][Ii][Ff]|*.[Ww][Ee][Bb][Pp]|*.[Bb][Mm][Pp]) printf '%s\n' "$f refused: an image at the repository root. Fix: move it into a folder, such as docs/, with git mv -- $f docs/$f"; fail=1;; esac;
+        done; exit $fail
+    - name: guard-size
+      run: >-
+        fail=0;
+        for f in {staged_files}; do size=$(git cat-file -s ":0:$f" 2>/dev/null) || continue;
+        [ "$size" -le 2097152 ] || { printf '%s\n' "$f refused: its blob is $size bytes, over the 2097152-byte (2 MB) limit. Fix: keep it out of git with git rm --cached -- $f, and store it outside the repository"; fail=1; };
+        done; exit $fail
     - name: <job name>
       glob: "**/*.<extension>"
       run: out=$(<tool command> {staged_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
@@ -41,6 +70,50 @@ check:
   exclude:
     - "docs/plans/**"
   jobs:
+    - name: guard-paths
+      run: >-
+        fail=0;
+        for f in {all_files}; do name=${f##*/};
+        case "$name" in .env.example) ;; .env|.env.*) printf '%s\n' "$f refused: an env file. Fix: keep it out of git with git rm --cached -- $f, and list its keys in .env.example"; fail=1;; esac;
+        case "/$f" in */dist/*|*/build/*|*/out/*|*/target/*) printf '%s\n' "$f refused: build output. Fix: keep it out of git with git rm --cached -- $f, and ignore its directory"; fail=1;; esac;
+        case "$f" in */*) ;; *.[Pp][Nn][Gg]|*.[Jj][Pp][Gg]|*.[Jj][Pp][Ee][Gg]|*.[Gg][Ii][Ff]|*.[Ww][Ee][Bb][Pp]|*.[Bb][Mm][Pp]) printf '%s\n' "$f refused: an image at the repository root. Fix: move it into a folder, such as docs/, with git mv -- $f docs/$f"; fail=1;; esac;
+        done; exit $fail
+    - name: guard-size
+      run: >-
+        fail=0;
+        for f in {all_files}; do size=$(git cat-file -s ":0:$f" 2>/dev/null) || continue;
+        [ "$size" -le 2097152 ] || { printf '%s\n' "$f refused: its blob is $size bytes, over the 2097152-byte (2 MB) limit. Fix: keep it out of git with git rm --cached -- $f, and store it outside the repository"; fail=1; };
+        done; exit $fail
+    - name: hooks-installed
+      run: |
+        [ -z "$CI" ] || exit 0
+        hooks="$(git rev-parse --git-path hooks)" || exit 1
+        elsewhere=0
+        if set_by="$(git config --show-scope --show-origin --get core.hooksPath 2>&1)" || [ "$?" -ne 1 ] || [ -L "$hooks" ]; then elsewhere=1; fi
+        missing=
+        inactive=
+        for hook in pre-commit commit-msg; do
+          if grep -q lefthook "$hooks/$hook" 2>/dev/null; then
+            [ -x "$hooks/$hook" ] || inactive="$inactive $hook"
+          else
+            missing="$missing $hook"
+          fi
+        done
+        if [ "$elsewhere" = 1 ]; then
+          for hook in $missing $inactive; do printf '%s\n' "$hook: no hook file in the git hooks directory below runs lefthook"; done
+          printf '%s\n' "git hooks directory: $hooks" "core.hooksPath: $set_by" 'Stop: other repositories may use that directory, because core.hooksPath sets it or it is a link. This check changed nothing, and asks for no change to the directory, to a hook in it, or to the setting: whoever owns them decides'
+          exit 1
+        fi
+        [ -n "$missing$inactive" ] || exit 0
+        for hook in $missing; do printf '%s\n' "$hook: no file in $hooks names lefthook, so git does not run this hook. Install the hook files with the line below, run in a shell from any directory of this repository"; done
+        if [ -n "$missing" ]; then
+        cat <<'LINE'
+        ( cd "$(git rev-parse --show-toplevel)" && hooks="$(git rev-parse --git-path hooks)" && if set_by="$(git config --show-scope --show-origin --get core.hooksPath 2>&1)" || [ "$?" -ne 1 ] || [ -L "$hooks" ]; then printf '%s\n' "git hooks directory: $hooks" "core.hooksPath: $set_by" 'Stop: other repositories may use that directory, because core.hooksPath sets it or it is a link. Nothing was installed or changed. This line asks for no change to the directory, to a hook in it, or to the setting: whoever owns them decides' >&2; exit 1; fi && if [ -e .github/hooks/lefthook.json ] || [ -L .github/hooks/lefthook.json ]; then echo '.github/hooks/lefthook.json exists, and lefthook install removes it. Fix: move it away, then run this line again' >&2; exit 1; fi && if found="$(find "$hooks" -type l -print -o -type f -exec grep -l LEFTHOOK {} \; 2>&1)" && [ -z "$found" ]; then <lefthook> install; else printf '%s\n' "$found" 'Each line above names a link in the git hooks directory, a file there that holds LEFTHOOK, or an error while reading it. lefthook install can remove such a hook with no copy. Fix: save what is yours and clear each one by hand, or create the directory when it is missing, then run this line again' >&2; exit 1; fi )
+        Condition: run the line above only while no other process writes the lefthook config files, .github/hooks/lefthook.json, the git hooks directory, or core.hooksPath in a git config, from its first look until lefthook install returns.
+        LINE
+        fi
+        for hook in $inactive; do printf '%s\n' "$hook: $hooks/$hook names lefthook but has no execute permission, so git ignores it. Fix: give it execute permission with chmod +x $hooks/$hook, or save what is yours in it and delete it, after which this check reports the hook as missing"; done
+        exit 1
     - name: <job name>
       glob: "**/*.<extension>"
       run: out=$(<tool command> {all_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
