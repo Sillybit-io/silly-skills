@@ -3528,3 +3528,125 @@ describe("record-receipt", () => {
     expect(recorded(s.root)[2]).toMatchObject({ todo: "plan", event: "amend", commit: { none: "git ignores the plan directory" } });
   });
 });
+
+describe("prior copy", () => {
+  const PRIOR = `${DIR}/${STEM}.prior.md`;
+  const PRIOR_EVIDENCE = `${DIR}/${STEM}.prior.evidence-index.md`;
+  const DESIGN = "Diagram: omitted — a two-file change.\n";
+  const GREETING = "### Greeting format\n\nThe greeting is `hello <name>`.\n";
+  /** T1 names the Design subsection; T3 documents the flag and names nothing the fix touches. */
+  const shape = (t: string): string =>
+    t
+      .replace(DESIGN, `${DESIGN}\n${GREETING}`)
+      .replace("- Do: change start.", "- Do: change start to follow the Greeting format.")
+      .replace("- Wave 2: T2 — needs T1\n", "- Wave 2: T2 — needs T1\n- Wave 3: T3 — needs T2\n")
+      .replace(
+        "\n## Final verification wave",
+        [
+          "\n### T3 — Document the flag",
+          "",
+          "- [ ] Open",
+          "- Do: describe the flag in a comment.",
+          "- Must not: touch start.",
+          "- Closes gap: G2.",
+          "- Depends on: T2.",
+          "- References: `src/cli.ts:1-2`.",
+          "- Acceptance: `bun test` passes.",
+          "- QA scenario: happy — the comment reads well; failure — n/a.",
+          "- Strict: no.",
+          "- Commit: no.",
+          "",
+          "## Final verification wave",
+        ].join("\n"),
+      );
+  const TARGETS = [...ALL_TARGETS, "T3.start", "T3.acceptance", "T3.qa", "dep:T3:T2"];
+  const cli = (root: string, ...args: string[]) => spawnSync("bun", [rootCli, PLAN, ...args, "--root", root], { encoding: "utf8" });
+  /** A git-ignored plan directory holding a REJECT round 1 on the shaped plan. */
+  const rejected = (): string => {
+    const root = makeProject();
+    write(root, ".gitignore", "/docs/plans/\n");
+    git(root, "add", ".gitignore");
+    git(root, "commit", "-q", "-m", "ignore plans");
+    reviewedPlan(root, {
+      verdict: "REJECT",
+      mutatePlan: shape,
+      obligations: [
+        { id: "O1", targets: TARGETS.filter((t) => t !== "T2.start"), evidenceIds: ["C1", "P1"], observed: "traced", plannedQa: "Q1", status: "verified" },
+        { id: "O2", targets: ["T2.start"], evidenceIds: ["C2"], observed: "the flag has no help text", plannedQa: "Q1", status: "contradicted" },
+      ],
+      blockers: [{ id: "B1", obligationIds: ["O2"], location: "T2 Do", failure: "the flag has no help text", evidenceIds: ["C2"], fix: "add the help text to T2" }],
+    });
+    expect(planIgnored(root, PLAN)).toBe(true);
+    const review = run(root, ["--review"]);
+    expect(review.errors).toEqual([]);
+    expect(review.expectedVerdict).toBe("REJECT");
+    return root;
+  };
+  const briefs = (root: string): Record<string, string> =>
+    Object.fromEntries(
+      ["T1", "T2", "T3"].map((id) => {
+        const p = cli(root, "--todo", id);
+        expect(p.status).toBe(0);
+        return [id, p.stdout];
+      }),
+    );
+
+  test("prior copy: after a fix, --changes shows the deleted subsection and T2's edit, which lead back to T1 and T2, not T3", () => {
+    const root = rejected();
+    const captured = briefs(root);
+    expect(captured.T1).toContain("Design — Greeting format:");
+    const kept = cli(root, "--keep-prior");
+    expect({ code: kept.status, out: kept.stdout }).toEqual({ code: 0, out: "prior: kept round 1\n" });
+    expect(read(root, PRIOR)).toBe(read(root, PLAN));
+    expect(read(root, PRIOR_EVIDENCE)).toBe(read(root, EVIDENCE));
+    // The fix: delete the Design subsection and edit T2's Do.
+    writePlan(root, read(root, PLAN).replace(`\n${GREETING}`, "").replace("- Do: add the flag.", "- Do: add the flag and its help text."));
+    const changes = cli(root, "--changes");
+    expect(changes.status).toBe(0);
+    expect(changes.stderr).toBe("");
+    const out = changes.stdout.split("\n");
+    expect(out[0]).toBe("prior: matches round 1");
+    expect(out).toContain("-### Greeting format");
+    expect(out).toContain("-- Do: add the flag.");
+    expect(out).toContain("+- Do: add the flag and its help text.");
+    // The todos whose captured or current --todo output holds a removed or added line.
+    const changed = out.filter((l) => /^[-+]/.test(l) && !/^(---|\+\+\+) /.test(l)).map((l) => l.slice(1)).filter((l) => l.trim() !== "");
+    const current = briefs(root);
+    const touched = ["T1", "T2", "T3"].filter((id) => [captured[id], current[id]].some((b) => b.split("\n").some((l) => changed.includes(l))));
+    expect(touched).toEqual(["T1", "T2"]);
+  });
+
+  test("prior copy: --changes right after --keep-prior prints the match and no hunk", () => {
+    const root = rejected();
+    expect(cli(root, "--keep-prior").status).toBe(0);
+    const changes = cli(root, "--changes");
+    expect({ code: changes.status, out: changes.stdout, err: changes.stderr }).toEqual({ code: 0, out: "prior: matches round 1\n", err: "" });
+  });
+
+  test("prior copy: with a stale gate record, --keep-prior exits 1 and writes nothing, and --changes reports the copy missing", () => {
+    const root = rejected();
+    writePlan(root, read(root, PLAN).replace("- Do: add the flag.", "- Do: add two flags."));
+    const kept = cli(root, "--keep-prior");
+    expect({ code: kept.status, out: kept.stdout }).toEqual({ code: 1, out: "prior: not kept — the spec no longer matches round 1\n" });
+    expect(existsSync(join(root, PRIOR))).toBe(false);
+    expect(existsSync(join(root, PRIOR_EVIDENCE))).toBe(false);
+    const changes = cli(root, "--changes");
+    expect({ code: changes.status, out: changes.stdout }).toEqual({ code: 1, out: "prior: missing\n" });
+  });
+
+  test("prior copy: a copy that does not match the gate record is a mismatch, and a git failure exits 2", () => {
+    const root = rejected();
+    expect(cli(root, "--keep-prior").status).toBe(0);
+    write(root, PRIOR, read(root, PRIOR).replace("- Do: add the flag.", "- Do: add three flags."));
+    const mismatch = cli(root, "--changes");
+    expect({ code: mismatch.status, out: mismatch.stdout }).toEqual({ code: 1, out: "prior: mismatch — recheck the whole scope\n" });
+    // A prior copy that matches, with the current spec gone: git cannot read it.
+    expect(cli(root, "--keep-prior").status).toBe(0);
+    rmSync(join(root, PLAN));
+    const failed = cli(root, "--changes");
+    expect(failed.status).toBe(2);
+    expect(failed.stdout).toContain("Could not access");
+    // The two commands take no other mode.
+    for (const extra of [["--review"], ["--json"], ["--changes"], ["--todo", "T1"]]) expect(cli(root, "--keep-prior", ...extra).status).toBe(2);
+  });
+});

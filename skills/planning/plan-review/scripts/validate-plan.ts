@@ -110,6 +110,12 @@ export const SIBLINGS = {
   build: ".build.md",
 } as const;
 
+/** The prior copy `--keep-prior` writes beside the spec and `--changes` compares against. */
+export const PRIOR = {
+  plan: ".prior.md",
+  evidenceIndex: ".prior.evidence-index.md",
+} as const;
+
 export type PlanFiles = {
   dir: string;
   stem: string;
@@ -118,9 +124,14 @@ export type PlanFiles = {
   reviews: string;
   gateRecord: string;
   build: string;
+  prior: string;
+  priorEvidenceIndex: string;
 };
 
-/** Derives the five plan files from the spec's path: `<dir>/<stem>/<stem>.md`. */
+/**
+ * Derives the five plan files from the spec's path, `<dir>/<stem>/<stem>.md`,
+ * and the two files of the prior copy.
+ */
 export function planFiles(planPath: string): PlanFiles {
   const norm = planPath.split(sep).join("/");
   const slash = norm.lastIndexOf("/");
@@ -135,6 +146,8 @@ export function planFiles(planPath: string): PlanFiles {
     reviews: at(SIBLINGS.reviews),
     gateRecord: at(SIBLINGS.gateRecord),
     build: at(SIBLINGS.build),
+    prior: at(PRIOR.plan),
+    priorEvidenceIndex: at(PRIOR.evidenceIndex),
   };
 }
 
@@ -3341,9 +3354,89 @@ function validateEvidenceIndexQuiet(ctx: Context, plan: ParsedPlan): Map<string,
   return citations;
 }
 
+/* ── the prior copy for a re-review ────────────────────────────────────────── */
+
+type PriorOutcome = { code: number; lines: string[] };
+
+/** The gate record's planDigest and round, or an error line when it cannot be read. */
+function gateDigest(abs: string): { planDigest: string; round: number } | { error: string } {
+  const bytes = readBytes(abs);
+  if (bytes === null) return { error: "cannot read the gate record" };
+  let value: unknown;
+  try {
+    value = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    return { error: "the gate record is not JSON" };
+  }
+  if (!isObject(value) || typeof value.planDigest !== "string" || !Number.isInteger(value.round)) return { error: "the gate record has no planDigest or round" };
+  return { planDigest: value.planDigest, round: value.round as number };
+}
+
+/**
+ * `--keep-prior`: when the gate record's planDigest equals the current spec
+ * digest, copies the spec and the evidence index verbatim to
+ * `<stem>.prior.md` and `<stem>.prior.evidence-index.md`, replacing older
+ * copies. Otherwise exit 1, and nothing is written. Runs no git.
+ */
+export function keepPrior(root: string, planPath: string): PriorOutcome {
+  const files = planFiles(resolve(root, planPath));
+  const spec = readBytes(files.plan);
+  if (spec === null) return { code: 2, lines: [`error: cannot read plan ${planPath}`] };
+  const evidence = readBytes(files.evidenceIndex);
+  if (evidence === null) return { code: 2, lines: ["error: cannot read the evidence index"] };
+  const gate = gateDigest(files.gateRecord);
+  if ("error" in gate) return { code: 2, lines: [`error: ${gate.error}`] };
+  if (canonicalSpecDigest(spec.toString("utf8"), evidence.toString("utf8")) !== gate.planDigest) {
+    return { code: 1, lines: [`prior: not kept — the spec no longer matches round ${gate.round}`] };
+  }
+  writeFileSync(files.prior, spec);
+  writeFileSync(files.priorEvidenceIndex, evidence);
+  return { code: 0, lines: [`prior: kept round ${gate.round}`] };
+}
+
+/**
+ * `--changes`: when both prior files exist and their canonical spec digest
+ * equals the gate record's planDigest, prints `prior: matches round <n>`, then
+ * `git diff --no-index` from each prior file to its current file. A missing or
+ * mismatched copy runs no git and exits 1. It classifies nothing.
+ */
+export function priorChanges(root: string, planPath: string): PriorOutcome {
+  const base = resolve(root);
+  const files = planFiles(resolve(base, planPath));
+  const gate = gateDigest(files.gateRecord);
+  if ("error" in gate) return { code: 2, lines: [`error: ${gate.error}`] };
+  const prior = readBytes(files.prior);
+  const priorEvidence = readBytes(files.priorEvidenceIndex);
+  if (prior === null || priorEvidence === null) return { code: 1, lines: ["prior: missing"] };
+  if (canonicalSpecDigest(prior.toString("utf8"), priorEvidence.toString("utf8")) !== gate.planDigest) {
+    return { code: 1, lines: ["prior: mismatch — recheck the whole scope"] };
+  }
+  const rel = (abs: string): string => (abs.startsWith(base + sep) ? abs.slice(base.length + 1).split(sep).join("/") : abs);
+  const lines = [`prior: matches round ${gate.round}`];
+  for (const [from, to] of [
+    [files.prior, files.plan],
+    [files.priorEvidenceIndex, files.evidenceIndex],
+  ]) {
+    // At git 2.47.3, --no-index implies --exit-code: 0 is no difference, 1 a difference; a missing path also exits 1, with stderr.
+    const p = spawnSync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "--", rel(from), rel(to)], {
+      cwd: base,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1" },
+      maxBuffer: 1024 * 1024 * 1024,
+    });
+    const stderr = p.stderr?.toString("utf8") ?? "";
+    if (p.error || (p.status !== 0 && p.status !== 1) || stderr !== "") {
+      return { code: 2, lines: [stderr.trimEnd() || `error: git diff did not run: ${p.error?.message ?? `exit ${String(p.status)}`}`] };
+    }
+    const out = (p.stdout ?? Buffer.alloc(0)).toString("utf8").replace(/\n$/, "");
+    if (out !== "") lines.push(out);
+  }
+  return { code: 0, lines };
+}
+
 export const USAGE = `Usage: validate-plan <plan> [--review [--resume]] [--root <project>] [--json]
        validate-plan <plan> --todo <T<n>|F<n>> [--root <project>]
        validate-plan <plan> --gate-skeleton [--root <project>]
+       validate-plan <plan> (--keep-prior | --changes) [--root <project>]
        validate-plan --init --title <title> --slug <slug> --request <text>
          --intent <intent> --tier <tier> --branch <branch>
          [--source <chat|ticket:<id>>] [--date <YYYY-MM-DD>] [--ui <yes|no>] [--root <project>]
@@ -3367,6 +3460,16 @@ docs/plans/<stem>/<stem>.md; the four sibling files are found beside it.
   --gate-skeleton Print a gate record for the next round with every required
                   target in an obligation and every status unverified, for the
                   reviewer to fill in. Does not validate.
+  --keep-prior    When the gate record's planDigest equals the current spec
+                  digest, copy the spec and the evidence index verbatim to
+                  <stem>.prior.md and <stem>.prior.evidence-index.md,
+                  replacing older copies. Otherwise exit 1, writing nothing.
+  --changes       When both prior files exist and their digest equals the
+                  gate record's planDigest, print 'prior: matches round <n>'
+                  and git diff --no-index from each prior file to its current
+                  file, and exit 0. A missing or mismatched copy prints
+                  'prior: missing' or 'prior: mismatch', runs no git, and
+                  exits 1. A git failure exits 2 with git's stderr.
   --init          Create a new plan directory, docs/plans/<date>-<slug>/ under
                   the root, with the spec and evidence index skeletons, and
                   print the spec path. When that name exists, -2, -3, and so on
@@ -3382,8 +3485,9 @@ docs/plans/<stem>/<stem>.md; the four sibling files are found beside it.
 
 Exit codes: 0 structurally consistent; 1 invalid structure, inconsistent
 evidence, or unexpected drift; 2 invalid arguments or unreadable input.
-Never edits files, except that --init creates a new plan directory, and
-never calls a model, fetches a URL, or runs plan commands.`;
+Never edits files, except that --init creates a new plan directory and
+--keep-prior writes the prior copy, and never calls a model, fetches a URL,
+or runs plan commands.`;
 
 export function main(argv: string[], write: (text: string) => void = (t) => console.log(t)): number {
   let plan: string | null = null;
@@ -3395,6 +3499,8 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
   let skeleton = false;
   let init = false;
   let grammar = false;
+  let keep = false;
+  let changes = false;
   const given: Partial<Record<InitKey, string>> = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -3409,6 +3515,8 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
     else if (arg === "--gate-skeleton") skeleton = true;
     else if (arg === "--init") init = true;
     else if (arg === "--grammar") grammar = true;
+    else if (arg === "--keep-prior") keep = true;
+    else if (arg === "--changes") changes = true;
     else if (initKey) {
       const value = argv[++i];
       if (value === undefined) {
@@ -3452,6 +3560,8 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
         ["--todo", todo !== null],
         ["--gate-skeleton", skeleton],
         ["--grammar", grammar],
+        ["--keep-prior", keep],
+        ["--changes", changes],
       ] as const
     ).find(([, on]) => on);
     if (other) {
@@ -3501,6 +3611,26 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
   if (plan === null) {
     write(`error: a plan path is required\n${USAGE}`);
     return 2;
+  }
+  if (keep || changes) {
+    const flag = keep ? "--keep-prior" : "--changes";
+    const other = (
+      [
+        ["--changes", keep && changes],
+        ["--review", review],
+        ["--resume", resume],
+        ["--json", json],
+        ["--todo", todo !== null],
+        ["--gate-skeleton", skeleton],
+      ] as const
+    ).find(([, on]) => on);
+    if (other) {
+      write(`error: ${flag} cannot be combined with ${other[0]}`);
+      return 2;
+    }
+    const outcome = keep ? keepPrior(resolve(root ?? process.cwd()), plan) : priorChanges(resolve(root ?? process.cwd()), plan);
+    for (const line of outcome.lines) write(line);
+    return outcome.code;
   }
   if (resume && !review) {
     write("error: --resume requires --review");
