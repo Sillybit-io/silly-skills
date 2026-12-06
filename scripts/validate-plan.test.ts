@@ -1810,6 +1810,61 @@ describe("review mode", () => {
     reviewedPlan(root, { status: "planned" });
     expect(codes(run(root, ["--review"]))).toContain("STATUS");
   });
+
+  test("unlikely cases", () => {
+    // The three rows of evidence-gate.md's Blocker bar table. O2 holds T2.qa;
+    // P2 is the outlier's own evidence entry.
+    const evidence = [
+      { id: "P1", kind: "probe", command: "bun -e 'start(\"x\")'", inputs: "fixture", exit: 0, result: "registered:x", omissions: "none" },
+      { id: "P2", kind: "probe", command: "bun -e 'start(\"x\")' twice, the first killed", inputs: "fixture with a stale lock", exit: 0, result: "stops with 'remove the lock'; the rerun registers x", omissions: "none" },
+      { id: "Q1", kind: "planned-qa", command: "bun test" },
+    ];
+    const base: Obligation = { id: "O1", targets: ALL_TARGETS.filter((t) => t !== "T2.qa"), evidenceIds: ["C1", "P1"], observed: "traced", plannedQa: "Q1", status: "verified" };
+
+    // Safe outlier: the status stays verified, and the round lists one line.
+    const safe = makeProject();
+    reviewedPlan(safe, {
+      evidence,
+      obligations: [base, { id: "O2", targets: ["T2.qa"], evidenceIds: ["P1", "P2"], observed: "normal run traced; a stale lock stops safely", plannedQa: "Q1", status: "verified" }],
+    });
+    write(safe, REVIEWS, `${read(safe, REVIEWS)}#### Unlikely cases\n\n- O2 — a run killed halfway leaves a lock; the next run stops with a clear message and a rerun works (P2).\n`);
+    expect(read(safe, REVIEWS)).toContain("#### Unlikely cases");
+    const okay = run(safe, ["--review"]);
+    expect(okay.errors).toEqual([]);
+    expect(okay.expectedVerdict).toBe("OKAY");
+    expect(okay.gateEligible).toBe(true);
+
+    // Severe case: contradicted, with a labelled blocker that carries the exact text.
+    const severeRoot = makeProject();
+    reviewedPlan(severeRoot, {
+      verdict: "REJECT",
+      evidence,
+      obligations: [base, { id: "O2", targets: ["T2.qa"], evidenceIds: ["P2"], observed: "the rerun deletes the config", plannedQa: "Q1", status: "contradicted" }],
+      blockers: [{ id: "B1", obligationIds: ["O2"], location: "T2 QA scenario", failure: "the rerun deletes the config, which cannot be undone", evidenceIds: ["P2"], fix: "add a failure part for the rerun" }],
+      blockerText: [
+        "**B1 — new — T2 — the rerun after a killed run deletes the config, which cannot be undone.** Fix: add a failure part for the rerun.\n   Exact text: `- QA scenario: happy — flag works; failure — unknown flag; rerun — the config survives a killed run.`",
+      ],
+    });
+    const reviews = read(severeRoot, REVIEWS);
+    expect(reviews).toContain("**B1 — new — T2");
+    expect(reviews).toContain("Exact text: `- QA scenario:");
+    const severe = run(severeRoot, ["--review"]);
+    expect(severe.errors).toEqual([]);
+    expect(severe.expectedVerdict).toBe("REJECT");
+    expect(severe.gateEligible).toBe(false);
+
+    // In-domain proof missing: unverified, never verified.
+    const missingRoot = makeProject();
+    reviewedPlan(missingRoot, {
+      verdict: "INCOMPLETE",
+      evidence,
+      obligations: [base, { id: "O2", targets: ["T2.qa"], evidenceIds: [], observed: "no trace or probe of a normal run", plannedQa: "Q1", status: "unverified" }],
+    });
+    const missing = run(missingRoot, ["--review"]);
+    expect(missing.errors).toEqual([]);
+    expect(missing.expectedVerdict).toBe("INCOMPLETE");
+    expect(missing.gateEligible).toBe(false);
+  });
 });
 
 describe("resume mode", () => {

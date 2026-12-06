@@ -55,7 +55,7 @@ For example, in an app with no layout rule of its own:
 
 The plan traces the flows in a strict area and the flows that write or migrate stored data. Trace each of them across todo boundaries. When the plan touches a strict area or stored data and traces no flow there, that is a blocker. Small file-only changes can have zero flows; the evidence index says why. Do not manufacture migration, network, or UI checks for a plan that has none.
 
-For each applicable flow, record the entry point, starting state, preconditions, ordered reads and writes, external effects, result, and recovery. Try a concrete counterexample before calling the flow verified. Record the counterexample and the evidence that confirms or refutes it. A source trace is sufficient when it resolves the question. If ordering or state remains uncertain, use a disposable probe; if that cannot resolve it, keep the flow unverified.
+For each applicable flow, record the entry point, starting state, preconditions, ordered reads and writes, external effects, result, and recovery. Try a concrete counterexample before calling the flow verified. Pick it inside the domain the Blocker bar below sets: a normal run or a severe case. Record the counterexample and the evidence that confirms or refutes it. A source trace is sufficient when it resolves the question. If ordering or state remains uncertain, use a disposable probe; if that cannot resolve it, keep the flow unverified.
 
 | Flow | Questions the trace must answer |
 | --- | --- |
@@ -73,7 +73,7 @@ The table is a starting point, not a requirement to invent absent features. Trac
 
 Migration and rollback checks must go beyond directory existence or bank-data preservation when the plan promises a working installation. Follow each changed pointer to its consumer. A hook that returns a harmless-looking empty response after its engine disappeared is still broken.
 
-For stateful changes, trace failure before and after each distinct irreversible or externally visible boundary. Where configuration is rewritten, include a failure after that rewrite. Record the planned restore/remove behavior for installer-owned entries and how unrelated user settings survive. If a relevant recovery decision is absent, report the missing decision as a blocker; if a decision exists but its premise cannot be checked, record the evidence gap.
+For stateful changes, trace failure before and after each distinct irreversible or externally visible boundary. Trace the failure points inside the Blocker bar's domain; a failure point outside it is an unlikely case. Where configuration is rewritten, include a failure after that rewrite. Record the planned restore/remove behavior for installer-owned entries and how unrelated user settings survive. If a relevant recovery decision is absent, report the missing decision as a blocker; if a decision exists but its premise cannot be checked, record the evidence gap.
 
 ## Re-review without anchoring
 
@@ -91,6 +91,22 @@ Newly demonstrated failures remain reportable even when an earlier round passed 
 - Zero blockers with required unverified rows is INCOMPLETE. Only zero blockers plus complete required coverage can produce OKAY.
 - Owner waivers and acceptance of risk remain separate from technical verification. If the owner actually changes the requirement, review the revised scope and record that change; do not relabel the original failure as a pass.
 - Structural validation can check report shape and arithmetic. It cannot prove that the reviewer read the cited code or that a flow works. Never use a passing validator as the sole approval evidence.
+
+## Blocker bar
+
+Before you give an obligation a status, set its domain: the normal runs of the plan, plus the severe cases. A severe case loses data, leaks a secret, locks someone out, breaks production, or takes a step that cannot be undone.
+
+Inside the domain, the statuses above hold. A demonstrated failure is contradicted. A missing proof is unverified, and the INCOMPLETE rule holds as written.
+
+A demonstrated case outside the domain is an unlikely case: it does not happen in a normal run, it fails safely, and it can be redone. It leaves the obligation's status alone. Give it its own evidence entry, and one line under `#### Unlikely cases` in the round that names the obligation, the case, and that evidence. List every unlikely case; the list has no cap. An unlikely case never stands in for an in-domain proof: an obligation whose in-domain proof is missing stays unverified.
+
+A case that an `A<n>` assumption in the plan's `### Assumptions` list rules out is outside the domain too. Do not block on it. You may ask once whether the assumption is realistic, as an unverified item.
+
+| Case | Status | Verdict |
+| --- | --- | --- |
+| Safe outlier: a run killed halfway leaves a lock, the next run stops with a clear message, and a rerun works | verified, plus one line under `#### Unlikely cases` | OKAY |
+| Severe case: the rerun after a killed run deletes the user's config, which cannot be undone | contradicted, with a blocker | REJECT |
+| In-domain proof missing: no source trace or probe shows that a normal run works | unverified | INCOMPLETE |
 
 ## Not a blocker
 
