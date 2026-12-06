@@ -18,8 +18,9 @@ A handback is a structured refusal to fake progress. It has six fields:
   guess or re-resolve it.
 - `nextRole` — who should act next: `"writer"`, `"reviewer"`, or `"owner"`.
 - `inputs` — what that next actor needs: an open question's exact text, the
-  missing tool or evidence, the round count at the consent boundary, or the
-  repeated blocker.
+  missing tool or evidence, the round count and each open blocker with its
+  `new`, `fix-induced`, or `unlikely` label from the newest round at the
+  consent boundary, or the repeated blocker.
 - `reason` — one sentence naming why this session cannot do it itself.
 - `nextAction` — the smallest concrete step that unblocks this: launch a
   fresh writer with the fix-only step for round `<n>`, launch a fresh
@@ -53,6 +54,19 @@ not need to know how many rounds ran before, only what the file currently
 says. Re-derive the round count and the two-round consent boundary from the
 plan's own history table on every resume; do not trust a count remembered
 from an earlier session that might be stale.
+
+## Counting rounds: a worked example
+
+Round numbers stay global across scopes. The count restarts after the last
+recorded consent or the last OKAY round, whichever is newer. It comes from
+the verdicts in the history table, never from a round's `**Scope:**` line.
+
+| Round | Scope | Verdict | Count | Entry step | What happens |
+| --- | --- | --- | --- | --- | --- |
+| 1 | S1 | REJECT | 1 | Step 4, from step 3 on a `planned` plan | Step 8 launches a fix-only writer for round 1. |
+| 2 | S1 | OKAY | 2 | Step 4, after the fix | Step 7 stops: the plan is reviewed. |
+| 3 | S2, run by the builder | REJECT | 1, since OKAY round 2 | Step 3: the spec is unchanged since round 3, so `--review` reports no `STALE_REVIEW` | Step 8 launches a fix-only writer for round 3 before any new round. |
+| 4 | S2 | REJECT | 2 | Step 4, after the fix | Step 8 launches a fix-only writer; back at step 4 the count is 2, so the loop stops and asks for consent, listing each open blocker of round 4 with its label. |
 
 ## What a payload never contains
 
