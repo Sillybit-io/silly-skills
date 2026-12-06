@@ -32,9 +32,12 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  closeSync,
+  constants as fsConstants,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -42,6 +45,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -3472,7 +3476,8 @@ function gateDigest(abs: string): { planDigest: string; round: number } | { erro
  * `--keep-prior`: when the gate record's planDigest equals the current spec
  * digest, copies the spec and the evidence index verbatim to
  * `<stem>.prior.md` and `<stem>.prior.evidence-index.md`, replacing older
- * copies. Otherwise exit 1, and nothing is written. Runs no git.
+ * copies with private files as `replaceEntries` says. Otherwise exit 1, and
+ * nothing is written. Runs no git.
  */
 export function keepPrior(root: string, planPath: string): PriorOutcome {
   const files = planFiles(resolve(root, planPath));
@@ -3486,21 +3491,33 @@ export function keepPrior(root: string, planPath: string): PriorOutcome {
     return { code: 1, lines: [`prior: not kept — the spec no longer matches round ${gate.round}`] };
   }
   const replaced = replaceEntries(files.plan, [
-    [files.prior, spec],
     [files.priorEvidenceIndex, evidence],
+    [files.prior, spec],
   ]);
   if (replaced !== null) return { code: 2, lines: [`error: ${replaced}`] };
   return { code: 0, lines: [`prior: kept round ${gate.round}`] };
 }
 
+/** Removes the entry at `path` itself, a link included, never what a link points to. Absent is fine. */
+function unlinkEntry(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+}
+
 /**
- * Replaces each destination's directory entry with a new regular file holding
- * its bytes. Every destination must sit in the plan's own directory. Each new
- * file is first created beside its destination under a fresh name, never
- * opened through an existing entry, and then renamed over it: a link at the
- * destination is replaced, and the file it points to is left alone. A
- * destination that is a directory, or any failure before the renames, writes
- * nothing. Returns null on success, or the reason.
+ * Replaces each destination's directory entry with a new private regular file
+ * holding its bytes, and writes under no other name. Every destination must
+ * sit in the plan's own directory, and none may be a directory; otherwise
+ * nothing is written. It removes each old entry without following it, then
+ * creates the file under the same name with O_CREAT | O_EXCL | O_NOFOLLOW and
+ * mode 0600: a link's target, or another name of a hard-linked file, is left
+ * alone, and no umask can widen the copy's access. When any step fails, it
+ * removes every copy it created, so no copy is left half written, and returns
+ * the reason; `--changes` then reports the copies missing. Returns null on
+ * success.
  */
 function replaceEntries(planAbs: string, entries: [string, Buffer][]): string | null {
   const dir = dirname(planAbs);
@@ -3512,18 +3529,28 @@ function replaceEntries(planAbs: string, entries: [string, Buffer][]): string | 
       // Absent: it is created.
     }
   }
-  const staged: [string, string][] = [];
+  const created: string[] = [];
   try {
+    for (const [dest] of entries) unlinkEntry(dest);
     for (const [dest, bytes] of entries) {
-      const tmp = join(dir, `.${basename(dest)}.${randomBytes(6).toString("hex")}.tmp`);
-      // "wx" creates the file and fails when any entry, a link included, already has the name.
-      writeFileSync(tmp, bytes, { flag: "wx" });
-      staged.push([tmp, dest]);
+      // O_EXCL fails when any entry, a link included, took the name since it was removed.
+      const fd = openSync(dest, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+      created.push(dest);
+      try {
+        writeFileSync(fd, bytes);
+      } finally {
+        closeSync(fd);
+      }
     }
-    for (const [tmp, dest] of staged) renameSync(tmp, dest);
     return null;
   } catch (e) {
-    for (const [tmp] of staged) rmSync(tmp, { force: true });
+    for (const dest of created) {
+      try {
+        unlinkEntry(dest);
+      } catch {
+        // The reason below names the first failure; a copy that cannot be removed fails --changes as missing or mismatched.
+      }
+    }
     return `cannot write the prior copy: ${e instanceof Error ? e.message : String(e)}`;
   }
 }
@@ -3597,8 +3624,9 @@ docs/plans/<stem>/<stem>.md; the four sibling files are found beside it.
   --keep-prior    When the gate record's planDigest equals the current spec
                   digest, copy the spec and the evidence index verbatim to
                   <stem>.prior.md and <stem>.prior.evidence-index.md,
-                  replacing older copies: each is renamed into place, so a
-                  link there is replaced, never written through. Otherwise
+                  replacing older copies: each old entry is removed, a link
+                  never followed, and a new 0600 file created under its name.
+                  A failed write removes the copies it created. Otherwise
                   exit 1, writing nothing.
   --changes       When both prior files exist and their digest equals the
                   gate record's planDigest, print 'prior: matches round <n>'

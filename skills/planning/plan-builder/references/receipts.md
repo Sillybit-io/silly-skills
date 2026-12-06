@@ -86,11 +86,11 @@ A fix child records one **fix** receipt with `F4` as its todo after a result rou
 2. The coordinator asks the owner once, with that text. Its uncommitted edits show as drift until a receipt records them; that is expected here.
 3. **Yes.** A fresh child reruns the agent checks, commits when the todo says `Commit: yes`, and records one pass that holds every check, `qa:owner` among them: `{"id": "qa:owner", "command": "owner check", "exit": 0, "observed": "owner: yes — <their words>"}`.
 4. **No, or unclear.** Unclear is no. The coordinator records a `block` receipt with the note `owner check failed: <their words>` and stops with a CHECKPOINT.
-
-The owner's words are free text: quotes, apostrophes, `$`, and backticks are all allowed. Never paste them into JSON text or between shell quotes. Pass them in a quoted here-document, `<<'WORDS'`, which the shell does not expand, and build the `qa:owner` check from them with a JSON encoder, as the worked handoff does.
 5. **No answer.** Silence is never yes. The coordinator stops with a CHECKPOINT and records nothing. On resume, the edits are drift: a recovery child records them in a recovery receipt, as Recovery says, reruns the agent checks, and replies OWNER again, and the coordinator asks again.
 
 No receipt is a pass before the owner's yes. F3 takes an `owner —` part from that pass receipt and never asks again.
+
+**Inputs are data.** The owner's words and every check's command are free text: quotes, apostrophes, `$`, backticks, and line breaks are all allowed. Never paste one into JSON text or into a shell command, not even a here-document. Write each one with your file tool, never through the shell, to its own file under `<run directory>/owner/T<n>/`. The coordinator writes the owner's words as given to `words`. The fresh child writes each agent check's command, as it ran it, to `checks/<check id>`, with `.` in place of `:`, as in `checks/qa.happy`. A file holds its value and at most one final newline. The commands in the worked handoff hold no input of their own. In the yes branch, a fixed program reads those files, builds every check, `qa:owner` among them, with `JSON.stringify`, and passes each to `record-receipt.ts` as its own argument, with no shell in between. In the no branch, the note reads `words` through a command substitution inside double quotes, which the shell does not expand again.
 
 The worked handoff, for a todo whose QA scenario is `happy — <happy command>; owner — <what to look at>, yes when <threshold>`:
 
@@ -100,18 +100,13 @@ The worked handoff, for a todo whose QA scenario is `happy — <happy command>; 
 3. coordinator: asks the owner once: "T<n> owner check: <what to look at>. Is it yes when <threshold>? Answer yes or no."
 4. owner: answers yes, no, or nothing.
 yes:
-5. fresh child: reruns Acceptance and qa:happy, commits the owned paths, then runs this one command, the owner's words as given between the <<'WORDS' line and the WORDS line:
-   bun <this-skill-base>/scripts/record-receipt.ts <plan> --todo T<n> --event pass --commit HEAD --check '{"id": "acceptance", "command": "<Acceptance command>", "exit": 0}' --check '{"id": "qa:happy", "command": "<happy command>", "exit": 0}' --check "$(bun -e 'const words = require("node:fs").readFileSync(0, "utf8").replace(/\n$/, ""); console.log(JSON.stringify({ id: "qa:owner", command: "owner check", exit: 0, observed: `owner: yes — ${words}` }))' <<'WORDS'
-<their words>
-WORDS
-)"
+5. coordinator: writes <their words> with its file tool to <run directory>/owner/T<n>/words, then launches a fresh child.
+6. fresh child: reruns Acceptance and qa:happy, commits the owned paths, and writes, with its file tool, <Acceptance command> to <run directory>/owner/T<n>/checks/acceptance and <happy command> to <run directory>/owner/T<n>/checks/qa.happy. Then it runs this one command, which holds no input:
+   bun -e 'const fs = require("node:fs"); const [dir, ...args] = process.argv.slice(1); const read = (name) => fs.readFileSync(`${dir}/${name}`, "utf8").replace(/\n$/, ""); const checks = fs.readdirSync(`${dir}/checks`).sort().map((name) => ({ id: name.replace(".", ":"), command: read(`checks/${name}`), exit: 0 })); checks.push({ id: "qa:owner", command: "owner check", exit: 0, observed: `owner: yes — ${read("words")}` }); const run = require("node:child_process").spawnSync(process.execPath, [...args, ...checks.flatMap((check) => ["--check", JSON.stringify(check)])], { stdio: "inherit" }); process.exit(run.status ?? 2)' <run directory>/owner/T<n> <this-skill-base>/scripts/record-receipt.ts <plan> --todo T<n> --event pass --commit HEAD
    F3: takes qa:owner from this pass receipt and asks nothing.
 no or unclear:
-5. coordinator: runs this one command, the owner's words as given between the <<'WORDS' line and the WORDS line:
-   bun <this-skill-base>/scripts/record-receipt.ts <plan> --todo T<n> --event block --note "owner check failed: $(cat <<'WORDS'
-<their words>
-WORDS
-)"
+5. coordinator: writes <their words> with its file tool to <run directory>/owner/T<n>/words, then runs this one command, which holds no input:
+   bun <this-skill-base>/scripts/record-receipt.ts <plan> --todo T<n> --event block --note "owner check failed: $(cat <run directory>/owner/T<n>/words)"
 6. coordinator: stops with CHECKPOINT (T<n>; owner check failed: <their words>).
    F3: not reached; T<n> stays Open.
 no answer:

@@ -13,6 +13,7 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -3599,34 +3600,40 @@ describe("record-receipt", () => {
     expect(actor(question)).toBe("coordinator");
     expect(shared).toContain("TODO-RESULT: OWNER T<n> (<what to look at>; yes when <threshold>)");
     for (const branch of [yes, no, silent]) expect(branch).toMatch(/\n {3}F3: /);
-    // The owner's words hold double quotes, an apostrophe, `$`, and backticks; the command must record them as given.
-    const WORDS = 'the greeting reads "hello", it\'s $HOME and `id`';
-    const FILL: [string, string][] = [
-      ["<this-skill-base>/scripts/record-receipt.ts", RECORD],
-      ["<plan>", PLAN],
-      ["T<n>", "T1"],
-      ["<Acceptance command>", "bun test"],
-      ["<happy command>", "bun test"],
-      ["<their words>", WORDS],
-    ];
-    const fill = (text: string): string => FILL.reduce((w, [from, to]) => w.replaceAll(from, to), text);
-    /** Each command of a branch: a `bun ` line, and with a here-document, its lines through the closing `)"`. */
-    const commands = (branch: string): string[] => {
-      const lines = branch.split("\n");
-      const found: string[] = [];
-      for (let i = 0; i < lines.length; i++) {
-        if (!lines[i].trim().startsWith("bun ")) continue;
-        const command = [lines[i].trim()];
-        if (lines[i].includes("<<'WORDS'")) {
-          while (++i < lines.length) {
-            command.push(lines[i]);
-            if (lines[i].startsWith(')"')) break;
-          }
-        }
-        found.push(fill(command.join("\n")));
+    // Every input is data: the owner's words and both check commands hold double quotes, an apostrophe, `$`, and backticks, and the words hold the lines that would end a here-document. Each must be recorded as given.
+    const WORDS = 'the greeting reads "hello", it\'s $HOME and `id`\nWORDS\n)"';
+    const ACCEPTANCE = 'bun test scripts/validate-plan.test.ts -t "prior copy"';
+    const HAPPY = "grep -c 'it'\\''s \"$HOME\" `id`' src/app.ts";
+    const INPUTS: Record<string, string> = { "<their words>": WORDS, "<Acceptance command>": ACCEPTANCE, "<happy command>": HAPPY };
+    // The commands themselves hold no input: no placeholder for one appears on a command line.
+    for (const line of handoff.split("\n").filter((l) => l.trim().startsWith("bun "))) for (const input of Object.keys(INPUTS)) expect(line).not.toContain(input);
+    const runDirectory = (root: string): string => join(root, ".git/silly-skills/plan-builds/owner");
+    const fill = (root: string, text: string): string =>
+      (
+        [
+          ["<this-skill-base>/scripts/record-receipt.ts", RECORD],
+          ["<run directory>", runDirectory(root)],
+          ["<plan>", PLAN],
+          ["T<n>", "T1"],
+        ] as [string, string][]
+      ).reduce((w, [from, to]) => w.replaceAll(from, to), text);
+    /** Does a branch's file writes, as an agent's file tool does: each `<input> ... to <run directory>/...` names a value and its file. */
+    const writeInputs = (root: string, branch: string): string[] => {
+      const written: string[] = [];
+      for (const m of branch.matchAll(/(<their words>|<Acceptance command>|<happy command>)(?: with its file tool)? to (<run directory>\/[\w/<>]+(?:\.\w+)*)/g)) {
+        const path = fill(root, m[2]);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, `${INPUTS[m[1]]}\n`);
+        written.push(m[2]);
       }
-      return found;
+      return written;
     };
+    /** Each command of a branch: each line that starts with `bun `. */
+    const commands = (root: string, branch: string): string[] =>
+      branch
+        .split("\n")
+        .filter((l) => l.trim().startsWith("bun "))
+        .map((l) => fill(root, l.trim()));
     /** Runs a command through the shell, as an agent's shell tool does. */
     const runCommand = (root: string, command: string) => {
       const p = spawnSync("sh", ["-c", `${command} --root '${root}'`], { encoding: "utf8" });
@@ -3641,30 +3648,38 @@ describe("record-receipt", () => {
       return s;
     };
 
-    // Yes: a pass without the owner's answer is refused, and the handoff's command records one pass holding qa:owner.
+    // Yes: a pass without the owner's answer is refused; the handoff's writes and its one command record one pass holding every check as given.
     const yesRoot = scenario().root;
     git(yesRoot, "commit", "-q", "-am", "feat: greet");
     expect(refused(yesRoot, "T1", "pass", ...arg("acceptance"), ...arg("qa:happy"), "--commit", "HEAD")).toContain('"qa:owner"');
-    const [pass] = commands(yes);
-    expect(commands(yes).length).toBe(1);
-    expect(runCommand(yesRoot, pass)).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible true; next T2" });
+    expect(writeInputs(yesRoot, yes)).toEqual(["<run directory>/owner/T<n>/words", "<run directory>/owner/T<n>/checks/acceptance", "<run directory>/owner/T<n>/checks/qa.happy"]);
+    expect(yes.split("\n").find((l) => l.includes("/words"))).toMatch(/^\d+\. coordinator:/);
+    const yesCommands = commands(yesRoot, yes);
+    expect(yesCommands.length).toBe(1);
+    expect(runCommand(yesRoot, yesCommands[0])).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible true; next T2" });
     const passes = recorded(yesRoot).filter((r) => r.todo === "T1");
     expect(passes.map((r) => r.event)).toEqual(["pass"]);
-    expect(passes[0].checks.find((c: { id: string }) => c.id === "qa:owner")).toEqual({ id: "qa:owner", command: "owner check", exit: 0, expectedExit: 0, passed: true, observed: `owner: yes — ${WORDS}` });
+    expect(passes[0].checks.map((c: { id: string; command: string; observed?: string }) => [c.id, c.command, c.observed])).toEqual([
+      ["acceptance", ACCEPTANCE, undefined],
+      ["qa:happy", HAPPY, undefined],
+      ["qa:owner", "owner check", `owner: yes — ${WORDS}`],
+    ]);
     expect(boxes(yesRoot, ["T1"])).toEqual(["Done"]);
 
-    // No: the coordinator's block command exits 0 and leaves the box Open.
+    // No: the coordinator writes the words, and its block command exits 0, records them as given, and leaves the box Open.
     const noRoot = scenario().root;
-    const [block] = commands(no);
-    expect(commands(no).length).toBe(1);
     expect(actor(no.trim().split("\n")[0])).toBe("coordinator");
-    expect(runCommand(noRoot, block)).toEqual({ code: 0, out: "RECEIPT: T1 block seq 2; resumeEligible false; next T1" });
+    expect(writeInputs(noRoot, no)).toEqual(["<run directory>/owner/T<n>/words"]);
+    const noCommands = commands(noRoot, no);
+    expect(noCommands.length).toBe(1);
+    expect(runCommand(noRoot, noCommands[0])).toEqual({ code: 0, out: "RECEIPT: T1 block seq 2; resumeEligible false; next T1" });
     expect(recorded(noRoot)[1]).toMatchObject({ event: "block", note: `owner check failed: ${WORDS}` });
     expect(boxes(noRoot, ["T1"])).toEqual(["Open"]);
 
     // No answer: no command runs, and resume comes back to the todo.
     const silentRoot = scenario().root;
-    expect(commands(silent)).toEqual([]);
+    expect(commands(silentRoot, silent)).toEqual([]);
+    expect(writeInputs(silentRoot, silent)).toEqual([]);
     expect(silent).not.toContain("record-receipt");
     expect(recorded(silentRoot).length).toBe(1);
     expect(resume(silentRoot).nextTodo).toBe("T1");
@@ -4120,5 +4135,55 @@ describe("prior copy", () => {
     expect(blocked.stdout).toContain("is a directory");
     expect(readFileSync(join(root, PRIOR_EVIDENCE), "utf8")).toBe("older\n");
     rmSync(outside, { recursive: true, force: true });
+  });
+
+  /** Runs `--keep-prior` after a fixed shell limit, such as a umask or a file-size limit. */
+  const keepUnder = (root: string, limit: string) =>
+    spawnSync("sh", ["-c", `${limit} && exec "$0" "$@"`, "bun", rootCli, PLAN, "--keep-prior", "--root", root], { encoding: "utf8" });
+  const mode = (root: string, path: string): number => lstatSync(join(root, path)).mode & 0o777;
+
+  test("prior copy: --keep-prior replaces a hard link at a copy without writing the file it shares", () => {
+    const root = rejected();
+    write(root, "owner.md", "owner content\n");
+    linkSync(join(root, "owner.md"), join(root, PRIOR));
+    expect(keepUnder(root, "umask 002").status).toBe(0);
+    expect(read(root, "owner.md")).toBe("owner content\n");
+    expect(lstatSync(join(root, "owner.md")).nlink).toBe(1);
+    expect(read(root, PRIOR)).toBe(read(root, PLAN));
+  });
+
+  test("prior copy: the copies are private from the start, and replacing a private copy under a 002 umask keeps it 0600", () => {
+    const root = rejected();
+    expect(keepUnder(root, "umask 002").status).toBe(0);
+    for (const p of [PRIOR, PRIOR_EVIDENCE]) expect(mode(root, p)).toBe(0o600);
+    // A private older copy, replaced under the same umask, gains no reader or writer.
+    for (const p of [PRIOR, PRIOR_EVIDENCE]) writeFileSync(join(root, p), "older\n", { mode: 0o600 });
+    for (const p of [PRIOR, PRIOR_EVIDENCE]) expect(mode(root, p)).toBe(0o600);
+    const kept = keepUnder(root, "umask 002");
+    expect({ code: kept.status, out: kept.stdout }).toEqual({ code: 0, out: "prior: kept round 1\n" });
+    for (const p of [PRIOR, PRIOR_EVIDENCE]) expect(mode(root, p)).toBe(0o600);
+    expect(read(root, PRIOR)).toBe(read(root, PLAN));
+    expect(read(root, PRIOR_EVIDENCE)).toBe(read(root, EVIDENCE));
+  });
+
+  test("prior copy: a write that fails after a copy was created removes every copy it created and leaves no other name", () => {
+    const root = rejected();
+    const dir = join(root, DIR);
+    // The evidence index copy is written first; a limit between the two sizes lets it finish and fails the spec copy halfway.
+    const evidenceSize = lstatSync(join(root, EVIDENCE)).size;
+    const blocks = Math.ceil(evidenceSize / 512);
+    expect(blocks * 512).toBeLessThan(lstatSync(join(root, PLAN)).size);
+    for (const limit of ["ulimit -f 0", `ulimit -f ${blocks}`]) {
+      expect(cli(root, "--keep-prior").status).toBe(0);
+      const others = readdirSync(dir)
+        .filter((n) => !n.includes(".prior."))
+        .sort();
+      const failed = keepUnder(root, limit);
+      expect(failed.status).toBe(2);
+      expect(failed.stdout).toContain("cannot write the prior copy");
+      // Neither copy is left, half written or whole, and no other name appeared.
+      expect(readdirSync(dir).sort()).toEqual(others);
+      expect(cli(root, "--changes").stdout).toBe("prior: missing\n");
+    }
   });
 });
