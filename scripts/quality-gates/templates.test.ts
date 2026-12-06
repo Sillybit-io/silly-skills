@@ -906,6 +906,181 @@ describe("what a hook run leaves alone under LEFTHOOK_NO_AUTO_INSTALL", () => {
   });
 });
 
+// --- What a shared hooks directory is left with ---------------------------------
+
+/** The fixture's own global git config file; GIT_CONFIG_GLOBAL names it. */
+function globalConfig(f: Fixture): string {
+  return join(f.root, "home", "gitconfig");
+}
+
+function setGlobalHooksPath(f: Fixture, dir: string): void {
+  writeFileSync(globalConfig(f), `[core]\n\thooksPath = ${dir}\n`);
+}
+
+type Shared = {
+  dir: string;
+  /** The file the shared pre-commit script appends to each time it runs. */
+  ran: string;
+  /** The directory's entries, the link's target, the script's mode and bytes, and the global config's bytes. */
+  state: () => unknown;
+};
+
+/**
+ * A hooks directory outside every repository of the fixture. Its pre-commit
+ * is a link to a script outside the directory: the script holds LEFTHOOK and
+ * appends a line to a marker file each time it runs.
+ */
+function sharedHooks(f: Fixture): Shared {
+  const dir = join(f.root, "shared-hooks");
+  const script = join(f.root, "shared-pre-commit");
+  const ran = join(f.root, "shared-ran");
+  mkdirSync(dir);
+  writeFileSync(script, `#!/bin/sh\n# LEFTHOOK: a shared hook, kept by hand\nprintf 'ran\\n' >> '${ran}'\n`);
+  chmodSync(script, 0o755);
+  const link = join(dir, "pre-commit");
+  symlinkSync(script, link);
+  const state = () => ({
+    entries: readdirSync(dir)
+      .sort()
+      .map((name) => `${name} ${lstatSync(join(dir, name)).isSymbolicLink() ? "link" : "other"}`),
+    target: readlinkSync(link),
+    script: hookState(script),
+    config: readFileSync(globalConfig(f), "base64"),
+  });
+  return { dir, ran, state };
+}
+
+/** A second repository beside the fixture's own, with one commit to make. */
+function commitInSecondRepo(f: Fixture): Run {
+  const second = join(f.root, "second");
+  mkdirSync(second);
+  const dir = "../second";
+  expect(f.run(["git", "init", "-q", "-b", "feat/second"], { dir }).exit).toBe(0);
+  writeFileSync(join(second, "c.txt"), "sea\n");
+  expect(f.run(["git", "add", "--", "c.txt"], { dir }).exit).toBe(0);
+  return f.run(["git", "commit", "-q", "-m", "feat(x): second"], { dir });
+}
+
+/** The install line, refused by its first look: the directory, one Stop: line, no Fix:, and no reset flag. */
+function expectLineStopped(result: Run, dir: string): void {
+  expect(result.exit).not.toBe(0);
+  expect(result.out).toContain(`git hooks directory: ${dir}`);
+  expect(linesWith(result.out, "Stop:")).toHaveLength(1);
+  expect(result.out).not.toContain("Fix:");
+  expect(result.out).not.toContain("--reset-hooks-path");
+}
+
+/** The wiring job, stopped on a hooks directory elsewhere: the directory, one Stop: line, no Fix:, and no install line. */
+function expectWiringStopped(result: Run, dir: string): void {
+  expect(result.exit).not.toBe(0);
+  expect(result.out).toContain(`git hooks directory: ${dir}`);
+  expect(linesWith(result.out, "Stop:")).toHaveLength(1);
+  expect(result.out).not.toContain("Fix:");
+  expect(result.out).not.toContain(LINE_START);
+  expect(result.out).not.toContain("--reset-hooks-path");
+}
+
+describe("what a shared hooks directory is left with", () => {
+  test("after the wiring job and the install line in one repository, a commit in another still runs the shared pre-commit", () => {
+    const line = installLineFrom(fixture(guards, { install: false }));
+    const f = fixture(guards, { install: false });
+    const shared = sharedHooks(f);
+    setGlobalHooksPath(f, shared.dir);
+    const before = shared.state();
+    const ownBefore = snapshot(f.hooks);
+    f.lefthook(...WIRING);
+    f.run(["sh", "-c", line]);
+    expect(existsSync(shared.ran)).toBe(false);
+    expect(commitInSecondRepo(f).exit).toBe(0);
+    expect(readFileSync(shared.ran, "utf8")).toBe("ran\n");
+    expect(shared.state()).toEqual(before);
+    expect(snapshot(f.hooks)).toEqual(ownBefore);
+  });
+
+  test("with core.hooksPath in the global config, the install line and the wiring job stop, and no hook file is written", () => {
+    const line = installLineFrom(fixture(guards, { install: false }));
+    const f = fixture(guards, { install: false });
+    const shared = sharedHooks(f);
+    setGlobalHooksPath(f, shared.dir);
+    const before = shared.state();
+    const ownBefore = snapshot(f.hooks);
+    expectLineStopped(f.run(["sh", "-c", line]), shared.dir);
+    const wiring = f.lefthook(...WIRING);
+    expectWiringStopped(wiring, shared.dir);
+    expect(linesWith(wiring.out, "commit-msg:")).toHaveLength(1);
+    expect(linesWith(wiring.out, "core.hooksPath: global")).toHaveLength(1);
+    expect(shared.state()).toEqual(before);
+    expect(snapshot(f.hooks)).toEqual(ownBefore);
+  });
+
+  test("with core.hooksPath from GIT_CONFIG_COUNT, the install line and the wiring job stop, and no hook file is written", () => {
+    const line = installLineFrom(fixture(guards, { install: false }));
+    const f = fixture(guards, { install: false });
+    const shared = sharedHooks(f);
+    const env = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: shared.dir };
+    const before = shared.state();
+    const ownBefore = snapshot(f.hooks);
+    expectLineStopped(f.run(["sh", "-c", line], { env }), shared.dir);
+    const wiring = f.run([lefthookBin(), ...WIRING], { env });
+    expectWiringStopped(wiring, shared.dir);
+    expect(linesWith(wiring.out, "commit-msg:")).toHaveLength(1);
+    expect(linesWith(wiring.out, "core.hooksPath: command")).toHaveLength(1);
+    expect(shared.state()).toEqual(before);
+    expect(snapshot(f.hooks)).toEqual(ownBefore);
+  });
+
+  test("with the repository's hooks directory a link to a directory elsewhere, the install line and the wiring job stop, and no hook file is written", () => {
+    const line = installLineFrom(fixture(guards, { install: false }));
+    const f = fixture(guards, { install: false });
+    const shared = sharedHooks(f);
+    rmSync(f.hooks, { recursive: true });
+    symlinkSync(shared.dir, f.hooks);
+    const before = shared.state();
+    const printed = f.git("rev-parse", "--git-path", "hooks").out.trim();
+    expectLineStopped(f.run(["sh", "-c", line]), printed);
+    const wiring = f.lefthook(...WIRING);
+    expectWiringStopped(wiring, printed);
+    expect(linesWith(wiring.out, "commit-msg:")).toHaveLength(1);
+    expect(shared.state()).toEqual(before);
+    expect(lstatSync(f.hooks).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(f.hooks)).toBe(shared.dir);
+  });
+
+  test("with both hooks wired in a shared directory, the wiring job stops with the location report and keeps both files", () => {
+    const source = fixture(guards);
+    const f = fixture(guards, { install: false });
+    const dir = join(f.root, "shared-hooks");
+    mkdirSync(dir);
+    for (const hook of ["pre-commit", "commit-msg"]) {
+      const from = join(source.hooks, hook);
+      writeFileSync(join(dir, hook), readFileSync(from));
+      chmodSync(join(dir, hook), statSync(from).mode & 0o7777);
+      expect(hookState(join(dir, hook))).toBe(hookState(from));
+    }
+    setGlobalHooksPath(f, dir);
+    const before = snapshot(dir);
+    const config = readFileSync(globalConfig(f), "base64");
+    const wiring = f.lefthook(...WIRING);
+    expectWiringStopped(wiring, dir);
+    expect(linesWith(wiring.out, "pre-commit:")).toHaveLength(0);
+    expect(linesWith(wiring.out, "commit-msg:")).toHaveLength(0);
+    expect(snapshot(dir)).toEqual(before);
+    for (const hook of ["pre-commit", "commit-msg"]) {
+      expect(hookState(join(dir, hook))).toBe(hookState(join(source.hooks, hook)));
+    }
+    expect(readFileSync(globalConfig(f), "base64")).toBe(config);
+  });
+
+  test("a plain lefthook install under a global core.hooksPath that names an empty directory fails and leaves it empty", () => {
+    const f = fixture(guards, { install: false });
+    const empty = join(f.root, "empty-hooks");
+    mkdirSync(empty);
+    setGlobalHooksPath(f, empty);
+    expect(f.lefthook("install").exit).not.toBe(0);
+    expect(readdirSync(empty)).toEqual([]);
+  });
+});
+
 // --- Rules block ---------------------------------------------------------------
 
 const START = "<!-- quality-gates:start -->";
