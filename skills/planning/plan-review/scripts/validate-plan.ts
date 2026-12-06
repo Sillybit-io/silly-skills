@@ -44,7 +44,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const SCHEMA_VERSION = 2;
@@ -3485,9 +3485,47 @@ export function keepPrior(root: string, planPath: string): PriorOutcome {
   if (canonicalSpecDigest(spec.toString("utf8"), evidence.toString("utf8")) !== gate.planDigest) {
     return { code: 1, lines: [`prior: not kept — the spec no longer matches round ${gate.round}`] };
   }
-  writeFileSync(files.prior, spec);
-  writeFileSync(files.priorEvidenceIndex, evidence);
+  const replaced = replaceEntries(files.plan, [
+    [files.prior, spec],
+    [files.priorEvidenceIndex, evidence],
+  ]);
+  if (replaced !== null) return { code: 2, lines: [`error: ${replaced}`] };
   return { code: 0, lines: [`prior: kept round ${gate.round}`] };
+}
+
+/**
+ * Replaces each destination's directory entry with a new regular file holding
+ * its bytes. Every destination must sit in the plan's own directory. Each new
+ * file is first created beside its destination under a fresh name, never
+ * opened through an existing entry, and then renamed over it: a link at the
+ * destination is replaced, and the file it points to is left alone. A
+ * destination that is a directory, or any failure before the renames, writes
+ * nothing. Returns null on success, or the reason.
+ */
+function replaceEntries(planAbs: string, entries: [string, Buffer][]): string | null {
+  const dir = dirname(planAbs);
+  for (const [dest] of entries) {
+    if (dirname(dest) !== dir) return `${basename(dest)} is not in the plan directory`;
+    try {
+      if (lstatSync(dest).isDirectory()) return `${basename(dest)} is a directory`;
+    } catch {
+      // Absent: it is created.
+    }
+  }
+  const staged: [string, string][] = [];
+  try {
+    for (const [dest, bytes] of entries) {
+      const tmp = join(dir, `.${basename(dest)}.${randomBytes(6).toString("hex")}.tmp`);
+      // "wx" creates the file and fails when any entry, a link included, already has the name.
+      writeFileSync(tmp, bytes, { flag: "wx" });
+      staged.push([tmp, dest]);
+    }
+    for (const [tmp, dest] of staged) renameSync(tmp, dest);
+    return null;
+  } catch (e) {
+    for (const [tmp] of staged) rmSync(tmp, { force: true });
+    return `cannot write the prior copy: ${e instanceof Error ? e.message : String(e)}`;
+  }
 }
 
 /**
@@ -3559,7 +3597,9 @@ docs/plans/<stem>/<stem>.md; the four sibling files are found beside it.
   --keep-prior    When the gate record's planDigest equals the current spec
                   digest, copy the spec and the evidence index verbatim to
                   <stem>.prior.md and <stem>.prior.evidence-index.md,
-                  replacing older copies. Otherwise exit 1, writing nothing.
+                  replacing older copies: each is renamed into place, so a
+                  link there is replaced, never written through. Otherwise
+                  exit 1, writing nothing.
   --changes       When both prior files exist and their digest equals the
                   gate record's planDigest, print 'prior: matches round <n>'
                   and git diff --no-index from each prior file to its current

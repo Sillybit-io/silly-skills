@@ -3599,24 +3599,37 @@ describe("record-receipt", () => {
     expect(actor(question)).toBe("coordinator");
     expect(shared).toContain("TODO-RESULT: OWNER T<n> (<what to look at>; yes when <threshold>)");
     for (const branch of [yes, no, silent]) expect(branch).toMatch(/\n {3}F3: /);
-    /** Splits one command line as a POSIX shell does for bare words and single-quoted strings. */
-    const shellWords = (line: string): string[] => [...line.trim().matchAll(/'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2]);
+    // The owner's words hold double quotes, an apostrophe, `$`, and backticks; the command must record them as given.
+    const WORDS = 'the greeting reads "hello", it\'s $HOME and `id`';
     const FILL: [string, string][] = [
       ["<this-skill-base>/scripts/record-receipt.ts", RECORD],
       ["<plan>", PLAN],
       ["T<n>", "T1"],
       ["<Acceptance command>", "bun test"],
       ["<happy command>", "bun test"],
-      ["<their words>", "the greeting reads hello"],
+      ["<their words>", WORDS],
     ];
-    const fill = (word: string): string => FILL.reduce((w, [from, to]) => w.replaceAll(from, to), word);
-    const commands = (branch: string): string[][] =>
-      branch
-        .split("\n")
-        .filter((l) => l.trim().startsWith("bun "))
-        .map((l) => shellWords(l).map(fill));
-    const runCommand = (root: string, argv: string[]) => {
-      const p = spawnSync(argv[0], [...argv.slice(1), "--root", root], { encoding: "utf8" });
+    const fill = (text: string): string => FILL.reduce((w, [from, to]) => w.replaceAll(from, to), text);
+    /** Each command of a branch: a `bun ` line, and with a here-document, its lines through the closing `)"`. */
+    const commands = (branch: string): string[] => {
+      const lines = branch.split("\n");
+      const found: string[] = [];
+      for (let i = 0; i < lines.length; i++) {
+        if (!lines[i].trim().startsWith("bun ")) continue;
+        const command = [lines[i].trim()];
+        if (lines[i].includes("<<'WORDS'")) {
+          while (++i < lines.length) {
+            command.push(lines[i]);
+            if (lines[i].startsWith(')"')) break;
+          }
+        }
+        found.push(fill(command.join("\n")));
+      }
+      return found;
+    };
+    /** Runs a command through the shell, as an agent's shell tool does. */
+    const runCommand = (root: string, command: string) => {
+      const p = spawnSync("sh", ["-c", `${command} --root '${root}'`], { encoding: "utf8" });
       return { code: p.status, out: `${p.stdout}${p.stderr}`.trim() };
     };
     const OWNER_QA = (t: string): string =>
@@ -3637,7 +3650,7 @@ describe("record-receipt", () => {
     expect(runCommand(yesRoot, pass)).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible true; next T2" });
     const passes = recorded(yesRoot).filter((r) => r.todo === "T1");
     expect(passes.map((r) => r.event)).toEqual(["pass"]);
-    expect(passes[0].checks.find((c: { id: string }) => c.id === "qa:owner")).toEqual({ id: "qa:owner", command: "owner check", exit: 0, expectedExit: 0, passed: true, observed: "owner: yes — the greeting reads hello" });
+    expect(passes[0].checks.find((c: { id: string }) => c.id === "qa:owner")).toEqual({ id: "qa:owner", command: "owner check", exit: 0, expectedExit: 0, passed: true, observed: `owner: yes — ${WORDS}` });
     expect(boxes(yesRoot, ["T1"])).toEqual(["Done"]);
 
     // No: the coordinator's block command exits 0 and leaves the box Open.
@@ -3646,7 +3659,7 @@ describe("record-receipt", () => {
     expect(commands(no).length).toBe(1);
     expect(actor(no.trim().split("\n")[0])).toBe("coordinator");
     expect(runCommand(noRoot, block)).toEqual({ code: 0, out: "RECEIPT: T1 block seq 2; resumeEligible false; next T1" });
-    expect(recorded(noRoot)[1]).toMatchObject({ event: "block", note: "owner check failed: the greeting reads hello" });
+    expect(recorded(noRoot)[1]).toMatchObject({ event: "block", note: `owner check failed: ${WORDS}` });
     expect(boxes(noRoot, ["T1"])).toEqual(["Open"]);
 
     // No answer: no command runs, and resume comes back to the todo.
@@ -4079,5 +4092,33 @@ describe("prior copy", () => {
     expect(failed.stdout).toContain("Could not access");
     // The two commands take no other mode.
     for (const extra of [["--review"], ["--json"], ["--changes"], ["--todo", "T1"]]) expect(cli(root, "--keep-prior", ...extra).status).toBe(2);
+  });
+
+  test("prior copy: --keep-prior replaces a link at either copy and never writes through it", () => {
+    const root = rejected();
+    const outside = mkdtempSync(join(tmpdir(), "prior-target-"));
+    const targets = [join(outside, "owner.md"), join(outside, "owner-evidence.md")];
+    for (const t of targets) writeFileSync(t, "owner content\n");
+    symlinkSync(targets[0], join(root, PRIOR));
+    symlinkSync(targets[1], join(root, PRIOR_EVIDENCE));
+    const before = readdirSync(join(root, DIR)).sort();
+    const kept = cli(root, "--keep-prior");
+    expect({ code: kept.status, out: kept.stdout }).toEqual({ code: 0, out: "prior: kept round 1\n" });
+    for (const t of targets) expect(readFileSync(t, "utf8")).toBe("owner content\n");
+    for (const p of [PRIOR, PRIOR_EVIDENCE]) expect(lstatSync(join(root, p)).isFile()).toBe(true);
+    expect(read(root, PRIOR)).toBe(read(root, PLAN));
+    expect(read(root, PRIOR_EVIDENCE)).toBe(read(root, EVIDENCE));
+    // Only the two copies' entries changed; no staging file is left behind.
+    expect(readdirSync(join(root, DIR)).sort()).toEqual(before);
+    expect(cli(root, "--changes").stdout).toBe("prior: matches round 1\n");
+    // A directory in a copy's place exits 2, and the other copy stays as it was.
+    rmSync(join(root, PRIOR));
+    mkdirSync(join(root, PRIOR));
+    writeFileSync(join(root, PRIOR_EVIDENCE), "older\n");
+    const blocked = cli(root, "--keep-prior");
+    expect(blocked.status).toBe(2);
+    expect(blocked.stdout).toContain("is a directory");
+    expect(readFileSync(join(root, PRIOR_EVIDENCE), "utf8")).toBe("older\n");
+    rmSync(outside, { recursive: true, force: true });
   });
 });
