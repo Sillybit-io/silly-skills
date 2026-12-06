@@ -3,7 +3,7 @@ name: plan-writer
 description: Writes an implementation plan after investigating the codebase one step around the change, and to the end in security and production areas. Classifies the request, checks the changed inventory, verifies external contracts at the target version, and asks product questions before technical ones. Writes a plan directory, docs/plans/<date>-<slug>/, with hashed line citations, strict-area flows, a baseline, todos tested one at a time, and a final verification wave, then validates it. Resumes a draft from its open frontier. Use when writing a plan, planning a feature or refactor, making an implementation plan, breaking work into tasks, resuming a draft plan, or fixing a rejected plan.
 license: CC-BY-ND-4.0
 metadata:
-  version: "2.4.0"
+  version: "3.0.0"
   category: planning
   suggested-model: anthropic/claude-fable-5-2
   suggested-effort: xhigh
