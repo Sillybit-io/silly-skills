@@ -1,0 +1,55 @@
+# quality-gates hook frame. The skill copies this file to the project root as
+# lefthook.yml and replaces every <...> placeholder. Each job with a <job name>
+# is a slot: the tool references fill it, one job per tool, and the skill
+# removes a slot that no tool fills.
+#
+# The hooks check and never fix: no job outside `fix` writes or stages a file,
+# and `fail_on_changes` fails a hook when a job changed a tracked file.
+# Every pre-commit and check job runs its tool in the capture form: it prints
+# the first 20 lines of the tool's output and exits with the tool's status.
+# A tool is never piped straight into head, because sh then returns the
+# status of head.
+# Under doublestar, a pattern without a slash matches files at the repository
+# root only, so a job for a file type at any depth starts its glob with **/.
+
+glob_matcher: doublestar
+no_auto_install: true
+assert_lefthook_installed: true
+output:
+  - failure
+
+pre-commit:
+  fail_on_changes: always
+  exclude:
+    - "docs/plans/**"
+  jobs:
+    - name: <job name>
+      glob: "**/*.<extension>"
+      run: out=$(<tool command> {staged_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
+
+commit-msg:
+  jobs:
+    - name: commit-message
+      run: |
+        subject=$(sed -n '1p' {1})
+        if printf '%s\n' "$subject" | grep -Eq '^((build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([^()]+\))?!?: [^ ]|Merge |Revert "|(fixup|squash|amend)! )'; then exit 0; fi
+        printf '%s\n' "Commit subject refused: $subject" 'Fix: write the subject as type(scope): summary, with a type from build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test'
+        exit 1
+
+check:
+  fail_on_changes: always
+  exclude:
+    - "docs/plans/**"
+  jobs:
+    - name: <job name>
+      glob: "**/*.<extension>"
+      run: out=$(<tool command> {all_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
+
+fix:
+  files: git ls-files --modified --others --exclude-standard --deduplicate
+  exclude:
+    - "docs/plans/**"
+  jobs:
+    - name: <job name>
+      glob: "**/*.<extension>"
+      run: <tool fix command> {files}
