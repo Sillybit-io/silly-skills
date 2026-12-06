@@ -2134,13 +2134,14 @@ describe("review mode", () => {
     expect(okay.expectedVerdict).toBe("OKAY");
     expect(okay.gateEligible).toBe(true);
 
-    // Severe case: contradicted, with a labelled blocker that carries the exact text.
+    // Severe case: contradicted, with a labelled blocker that carries the exact text. P3 is the severe probe's own evidence.
     const severeRoot = makeProject();
+    const P3 = { id: "P3", kind: "probe", command: "bun -e 'start(\"x\")' twice, the first killed after writing the config", inputs: "fixture with a config", exit: 0, result: "the rerun deletes the config", omissions: "none" };
     reviewedPlan(severeRoot, {
       verdict: "REJECT",
-      evidence,
-      obligations: [base, { id: "O2", targets: ["T2.qa"], evidenceIds: ["P2"], observed: "the rerun deletes the config", plannedQa: "Q1", status: "contradicted" }],
-      blockers: [{ id: "B1", obligationIds: ["O2"], location: "T2 QA scenario", failure: "the rerun deletes the config, which cannot be undone", evidenceIds: ["P2"], fix: "add a failure part for the rerun" }],
+      evidence: [...evidence, P3],
+      obligations: [base, { id: "O2", targets: ["T2.qa"], evidenceIds: ["P3"], observed: "the rerun deletes the config", plannedQa: "Q1", status: "contradicted" }],
+      blockers: [{ id: "B1", obligationIds: ["O2"], location: "T2 QA scenario", failure: "the rerun deletes the config, which cannot be undone", evidenceIds: ["P3"], fix: "add a failure part for the rerun" }],
       blockerText: [
         "**B1 — new — T2 — the rerun after a killed run deletes the config, which cannot be undone.** Fix: add a failure part for the rerun.\n   Exact text: `- QA scenario: happy — flag works; failure — unknown flag; rerun — the config survives a killed run.`",
       ],
@@ -3603,8 +3604,9 @@ describe("record-receipt", () => {
     // Every input is data: the owner's words and both check commands hold double quotes, an apostrophe, `$`, and backticks, and the words hold the lines that would end a here-document. Each must be recorded as given.
     const WORDS = 'the greeting reads "hello", it\'s $HOME and `id`\nWORDS\n)"';
     const ACCEPTANCE = 'bun test scripts/validate-plan.test.ts -t "prior copy"';
+    // The happy check is a negative check: it passes when grep finds nothing and exits 1.
     const HAPPY = "grep -c 'it'\\''s \"$HOME\" `id`' src/app.ts";
-    const INPUTS: Record<string, string> = { "<their words>": WORDS, "<Acceptance command>": ACCEPTANCE, "<happy command>": HAPPY };
+    const INPUTS: Record<string, string> = { "<their words>": WORDS, "<Acceptance command>": ACCEPTANCE, "<happy command>": HAPPY, "<happy exit>": "1" };
     // The commands themselves hold no input: no placeholder for one appears on a command line.
     for (const line of handoff.split("\n").filter((l) => l.trim().startsWith("bun "))) for (const input of Object.keys(INPUTS)) expect(line).not.toContain(input);
     const runDirectory = (root: string): string => join(root, ".git/silly-skills/plan-builds/owner");
@@ -3620,7 +3622,7 @@ describe("record-receipt", () => {
     /** Does a branch's file writes, as an agent's file tool does: each `<input> ... to <run directory>/...` names a value and its file. */
     const writeInputs = (root: string, branch: string): string[] => {
       const written: string[] = [];
-      for (const m of branch.matchAll(/(<their words>|<Acceptance command>|<happy command>)(?: with its file tool)? to (<run directory>\/[\w/<>]+(?:\.\w+)*)/g)) {
+      for (const m of branch.matchAll(/(<their words>|<Acceptance command>|<happy command>|<happy exit>)(?: with its file tool)? to (<run directory>\/[\w/<>]+(?:\.\w+)*)/g)) {
         const path = fill(root, m[2]);
         mkdirSync(dirname(path), { recursive: true });
         writeFileSync(path, `${INPUTS[m[1]]}\n`);
@@ -3652,17 +3654,24 @@ describe("record-receipt", () => {
     const yesRoot = scenario().root;
     git(yesRoot, "commit", "-q", "-am", "feat: greet");
     expect(refused(yesRoot, "T1", "pass", ...arg("acceptance"), ...arg("qa:happy"), "--commit", "HEAD")).toContain('"qa:owner"');
-    expect(writeInputs(yesRoot, yes)).toEqual(["<run directory>/owner/T<n>/words", "<run directory>/owner/T<n>/checks/acceptance", "<run directory>/owner/T<n>/checks/qa.happy"]);
+    expect(writeInputs(yesRoot, yes)).toEqual([
+      "<run directory>/owner/T<n>/words",
+      "<run directory>/owner/T<n>/checks/acceptance",
+      "<run directory>/owner/T<n>/checks/qa.happy",
+      "<run directory>/owner/T<n>/exits/qa.happy",
+    ]);
     expect(yes.split("\n").find((l) => l.includes("/words"))).toMatch(/^\d+\. coordinator:/);
     const yesCommands = commands(yesRoot, yes);
     expect(yesCommands.length).toBe(1);
     expect(runCommand(yesRoot, yesCommands[0])).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible true; next T2" });
     const passes = recorded(yesRoot).filter((r) => r.todo === "T1");
     expect(passes.map((r) => r.event)).toEqual(["pass"]);
-    expect(passes[0].checks.map((c: { id: string; command: string; observed?: string }) => [c.id, c.command, c.observed])).toEqual([
-      ["acceptance", ACCEPTANCE, undefined],
-      ["qa:happy", HAPPY, undefined],
-      ["qa:owner", "owner check", `owner: yes — ${WORDS}`],
+    expect(
+      passes[0].checks.map((c: { id: string; command: string; exit: number; expectedExit?: number; observed?: string }) => [c.id, c.command, c.exit, c.expectedExit, c.observed]),
+    ).toEqual([
+      ["acceptance", ACCEPTANCE, 0, 0, undefined],
+      ["qa:happy", HAPPY, 1, 1, undefined],
+      ["qa:owner", "owner check", 0, 0, `owner: yes — ${WORDS}`],
     ]);
     expect(boxes(yesRoot, ["T1"])).toEqual(["Done"]);
 

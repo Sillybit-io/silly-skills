@@ -1,6 +1,6 @@
 ---
 name: plan-review
-description: Reviews implementation plans against repository evidence and critical end-to-end flows. Records coverage, source traces, probes, and unresolved assumptions before returning OKAY, REJECT, or INCOMPLETE. Checks dependencies, QA, research, questions, diagrams, and execution gates. Rechecks whole-plan readiness after fixes and can run a two-round fix loop. Use when reviewing a plan, checking readiness for implementation, challenging an earlier approval, or asking for the plan-review verdict.
+description: Reviews implementation plans against repository evidence and critical end-to-end flows. Records coverage, source traces, probes, and unresolved assumptions before returning OKAY, REJECT, or INCOMPLETE. Checks dependencies, QA, research, questions, diagrams, and execution gates. After fixes, rechecks the fixed blockers and the text they changed, reviews a sliced plan one slice per round, and can run a two-round fix loop. Use when reviewing a plan, checking readiness for implementation, challenging an earlier approval, or asking for the plan-review verdict.
 license: CC-BY-ND-4.0
 metadata:
   version: "3.0.0"
@@ -165,7 +165,7 @@ One round:
 }
 ```
 
-Every required target from validator-contract.md's Gate record section has a covering obligation: each `MH<n>`/`MN<n>`, each Behavior line's `behavior:B<n>`, each todo's `.start`/`.acceptance`/`.qa`, each `dep:T<a>:T<b>`, each slice's `slice:S<n>`, each `F<n>.acceptance`, each evidence index flow's `flow:<id>`, each external citation's `contract:<id>`, and `check:A` through `check:J`. One obligation covers every target the same evidence supports, for example all the todos whose start, acceptance, and QA one plan inspection verified. An obligation that is `verified` or `contradicted` cites at least one `C`/`P` evidence id; `planned-qa` or a `planned` citation alone never carries a verified or contradicted status. Every contradicted obligation has a matching `blockers` entry. `gateRecordDigest` (recorded later, in the build file) is the SHA-256 of this object's canonical JSON, defined in validator-contract.md.
+Every required target from validator-contract.md's Gate record section has a covering obligation: each `MH<n>`/`MN<n>`, each Behavior line's `behavior:B<n>`, each todo's `.start`/`.acceptance`/`.qa`, each `dep:T<a>:T<b>`, each slice's `slice:S<n>`, each `F<n>.acceptance`, each evidence index flow's `flow:<id>`, each external citation's `contract:<id>`, and `check:A` through `check:J`. A round scoped to slice S<k> holds only S<k>'s todo and dependency targets, T0's when S<k> is first, `slice:S<k>`, and the final gates when S<k> is last, as validator-contract.md's Required targets says. One obligation covers every target the same evidence supports, for example all the todos whose start, acceptance, and QA one plan inspection verified. An obligation that is `verified` or `contradicted` cites at least one `C`/`P` evidence id; `planned-qa` or a `planned` citation alone never carries a verified or contradicted status. Every contradicted obligation has a matching `blockers` entry. `gateRecordDigest` (recorded later, in the build file) is the SHA-256 of this object's canonical JSON, defined in validator-contract.md.
 
 Reply block, review mode or the final round of loop mode:
 

@@ -51,4 +51,4 @@ Use NUL-separated output so paths with spaces and newlines survive. Read content
 
 For every changed path, read the diff and enough of the file to judge its behavior. For every requirement, read the code that should satisfy it. Checks that execute code run in a disposable copy of the project, never in the project itself.
 
-A file inside the plan directory that is not one of its five files is not hidden by the exclusion: check `docs/plans/<stem>/` for anything else, and treat it as an extra.
+A file inside the plan directory that is not one of its five files or the two prior copies, `<stem>.prior.md` and `<stem>.prior.evidence-index.md`, is not hidden by the exclusion: check `docs/plans/<stem>/` for anything else, and treat it as an extra.
