@@ -19,11 +19,14 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -788,6 +791,116 @@ describe("the install line in a disposable repository", () => {
     const hook = join(f.hooks, "pre-commit");
     writeFileSync(hook, `${readFileSync(hook, "utf8")}echo mine\n`);
     expect(f.lefthook("install").exit).toBe(0);
+    expect(readFileSync(hook, "utf8")).toContain("LEFTHOOK");
+    expect(readFileSync(hook, "utf8")).not.toContain("echo mine");
+  });
+});
+
+// --- What a hook install and a hook run leave alone -----------------------------
+
+/** A file outside git's hooks directory that holds LEFTHOOK, and a pre-commit entry there that links to it. */
+function linkedPreCommit(f: Fixture): { link: string; target: string; bytes: string } {
+  const target = join(f.root, "home", "my-pre-commit");
+  const bytes = "#!/bin/sh\n# LEFTHOOK, kept by hand\necho mine\n";
+  writeFileSync(target, bytes);
+  const link = join(f.hooks, "pre-commit");
+  symlinkSync(target, link);
+  return { link, target, bytes };
+}
+
+/** A hook file's mode and bytes, read through no link. */
+function hookState(path: string): string {
+  const stat = lstatSync(path);
+  if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+  return `${stat.mode.toString(8)} ${readFileSync(path, "base64")}`;
+}
+
+describe("what the install line leaves alone", () => {
+  test("with pre-commit a link to a file that holds LEFTHOOK, it refuses, names the link, and keeps the link and the file", () => {
+    const f = fixture(guards, { install: false });
+    const line = installLineFrom(f);
+    const { link, target, bytes } = linkedPreCommit(f);
+    const before = snapshot(f.hooks);
+    const result = f.run(["sh", "-c", line]);
+    expect(result.exit).not.toBe(0);
+    expect(result.out.split("\n")).toContain(".git/hooks/pre-commit");
+    expect(linesWith(result.out, "Fix:")).toHaveLength(1);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(link)).toBe(target);
+    expect(readFileSync(target, "utf8")).toBe(bytes);
+    expect(snapshot(f.hooks)).toEqual(before);
+    expect(existsSync(join(f.hooks, "commit-msg"))).toBe(false);
+  });
+
+  test("a plain lefthook install puts a regular file where such a link was", () => {
+    const f = fixture(guards, { install: false });
+    const { link } = linkedPreCommit(f);
+    expect(f.lefthook("install").exit).toBe(0);
+    expect(lstatSync(link).isSymbolicLink()).toBe(false);
+    expect(lstatSync(link).isFile()).toBe(true);
+    expect(readFileSync(link, "utf8")).not.toContain("echo mine");
+  });
+
+  test("with git's hooks directory removed, it refuses with a Fix: line and creates no directory", () => {
+    const f = fixture(guards, { install: false });
+    const line = installLineFrom(f);
+    rmSync(f.hooks, { recursive: true });
+    const gitDir = join(f.repo, ".git");
+    const before = readdirSync(gitDir).sort();
+    const status = f.git("status", "--porcelain", "--untracked-files=all").out;
+    const result = f.run(["sh", "-c", line]);
+    expect(result.exit).not.toBe(0);
+    expect(linesWith(result.out, "Fix:")).toHaveLength(1);
+    expect(existsSync(f.hooks)).toBe(false);
+    expect(readdirSync(gitDir).sort()).toEqual(before);
+    expect(f.git("status", "--porcelain", "--untracked-files=all").out).toBe(status);
+  });
+});
+
+describe("what the wiring job leaves alone", () => {
+  test("with the pre-commit hook file not executable, it fails, names pre-commit with a Fix: line, and keeps the file's bytes and mode", () => {
+    const f = fixture(guards);
+    const hook = join(f.hooks, "pre-commit");
+    chmodSync(hook, 0o644);
+    const before = snapshot(f.hooks);
+    const wiring = f.lefthook(...WIRING);
+    expect(wiring.exit).not.toBe(0);
+    expect(linesWith(wiring.out, "pre-commit:")).toHaveLength(1);
+    expect(linesWith(wiring.out, "Fix:")).toHaveLength(1);
+    expect(linesWith(wiring.out, "Fix:")[0]).toContain("pre-commit");
+    expect(wiring.out).not.toContain(LINE_START);
+    expect(snapshot(f.hooks)).toEqual(before);
+    expect(lstatSync(hook).mode & 0o777).toBe(0o644);
+  });
+});
+
+describe("what a hook run leaves alone under LEFTHOOK_NO_AUTO_INSTALL", () => {
+  /** An installed fixture whose pre-commit has a line of its own, a local config that turns auto install on, and no checksum. */
+  function autoInstallFixture(): { f: Fixture; hook: string } {
+    const f = fixture(guards);
+    const hook = join(f.hooks, "pre-commit");
+    writeFileSync(hook, `${readFileSync(hook, "utf8")}echo mine\n`);
+    f.write("lefthook-local.yml", "no_auto_install: false\n");
+    const info = join(f.repo, f.git("rev-parse", "--git-path", "info").out.trim());
+    const checksum = join(info, "lefthook.checksum");
+    expect(existsSync(checksum)).toBe(true);
+    rmSync(checksum);
+    return { f, hook };
+  }
+
+  test("with the variable set to 1, `lefthook run check` keeps the pre-commit hook file's bytes and mode", () => {
+    const { f, hook } = autoInstallFixture();
+    const before = hookState(hook);
+    f.lefthook("run", "check");
+    expect(hookState(hook)).toBe(before);
+    expect(readFileSync(hook, "utf8")).toContain("echo mine");
+  });
+
+  test("with the variable unset, the same `lefthook run check` replaces the pre-commit hook file and drops its added line", () => {
+    const { f, hook } = autoInstallFixture();
+    const before = hookState(hook);
+    f.run(["env", "-u", "LEFTHOOK_NO_AUTO_INSTALL", lefthookBin(), "run", "check"]);
+    expect(hookState(hook)).not.toBe(before);
     expect(readFileSync(hook, "utf8")).toContain("LEFTHOOK");
     expect(readFileSync(hook, "utf8")).not.toContain("echo mine");
   });
