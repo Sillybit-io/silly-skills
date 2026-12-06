@@ -19,6 +19,9 @@
  * way and check that it names the writer, the reviewer, the block and amend
  * receipts, and the checkpoint.
  *
+ * The `owner check example` test parses the worked example in plan-writer's
+ * owner-checks reference and checks the check ids its pass receipt needs.
+ *
  * Two more `plan-builder` tests find the new-build step by its label and check
  * that it reaches the Branch section before the baseline, and check that each
  * reply block of a branch stop is found once in the skill and not in a copy
@@ -29,6 +32,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parsePlan, requiredCheckIds } from "./validate-plan.ts";
 import { CATEGORIES, FOOTER, validate } from "./validate.ts";
 
 const repo = join(import.meta.dir, "..");
@@ -216,6 +220,20 @@ test("reviewed replies: the check reports a copy of each reply without its last 
     expect({ skill, cut: copy.includes("\n") && whole.startsWith(copy) && copy.length < whole.length }).toEqual({ skill, cut: true });
   }
   expect(missingNewSession(cut)).toEqual(["plan-review", "plan-loop"]);
+});
+
+/** The worked example's todo in plan-writer's owner-checks reference: the one `markdown` block that starts with a todo heading. */
+function ownerCheckExample(): string {
+  const text = readFileSync(join(repo, "skills/planning/plan-writer/references/owner-checks.md"), "utf8");
+  const blocks = fencedBlocks(text).filter((b) => b.info === "markdown" && /^### T\d+ — /.test(b.lines[0] ?? ""));
+  if (blocks.length !== 1) throw new Error(`owner-checks.md: ${blocks.length} markdown blocks start with a todo heading, expected 1`);
+  return blocks[0].lines.join("\n");
+}
+
+test("plan-writer: the owner check example's todo requires acceptance, qa:happy, and qa:owner", () => {
+  const plan = parsePlan(["---", "title: Owner check example", "---", "", "# Owner check example", "", "## Todos", "", ownerCheckExample(), ""].join("\n"));
+  expect(plan.todos.length).toBe(1);
+  expect(requiredCheckIds(plan.todos[0], plan)).toEqual(["acceptance", "qa:happy", "qa:owner"]);
 });
 
 /** A numbered Workflow step that a test finds by its bold label, with the step number and the names it must hold. */
