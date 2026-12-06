@@ -13,7 +13,7 @@ metadata:
 
 ## Purpose
 
-plan-review answers whether a capable developer can execute a plan without inventing missing decisions or encountering a known failure. Approval requires evidence, not merely an empty blocker list. Missing required evidence produces INCOMPLETE. A demonstrated execution defect produces REJECT. The skill checks the plan; it does not certify unimplemented software. A different reviewer can provide a useful second opinion, but model choice is advisory and never replaces evidence. Review writes obey the host tool's permissions and planning-mode restrictions. **Work budget, by the owner's decision:** round 1 covers the whole plan, and a later round only what the fixes changed and what uses it; two rounds per consent. It opens the code each todo relies on and one step around it, and goes to the end in a strict area: security, sign-in, and permissions (`security`), and production and shared services (`production`). It does not re-check what the validator proves: that cited lines exist, that hashes match, and that the plan's structure holds. A plan is a directory of five files ([references/validator-contract.md](references/validator-contract.md), Plan files). A round writes two of them: it adds a round to `<stem>.reviews.md`, newest first, and replaces `<stem>.gate-record.json` with this round's gate record. The spec changes only in its two frontmatter keys.
+plan-review answers whether a capable developer can execute a plan without inventing missing decisions or encountering a known failure. Approval requires evidence, not merely an empty blocker list. Missing required evidence produces INCOMPLETE. A demonstrated execution defect produces REJECT. The skill checks the plan; it does not certify unimplemented software. A different reviewer can provide a useful second opinion, but model choice is advisory and never replaces evidence. Review writes obey the host tool's permissions and planning-mode restrictions. **Work budget, by the owner's decision:** a scope's first round covers all of it, and a later round only what the fixes changed and what uses it; two rounds per consent. It opens the code each todo relies on and one step around it, and goes to the end in a strict area: security, sign-in, and permissions (`security`), and production and shared services (`production`). It does not re-check what the validator proves: that cited lines exist, that hashes match, and that the plan's structure holds. A plan is a directory of five files ([references/validator-contract.md](references/validator-contract.md), Plan files). A round writes two of them: it adds a round to `<stem>.reviews.md`, newest first, and replaces `<stem>.gate-record.json` with this round's gate record. The spec changes only in its two frontmatter keys.
 
 **Balance rule.** A record earns its bytes only by changing what the next agent does. Render a row only for a status other than the default: open obligations, blockers, and missing evidence, never what verified. Never restate a machine record (the gate record, the evidence index) as prose, and never re-render a table that did not change since the last round.
 
@@ -40,8 +40,8 @@ Do NOT use plan-review when you:
 
 1. Resolve the plan path from the request or conversation: `docs/plans/<stem>/<stem>.md`. Run the validator on it first (`bun <plan-review-base>/scripts/validate-plan.ts <plan> --root <project>`); a format 1 plan (`FORMAT_1`) is not reviewed by this version, so say so and stop. Read the spec whole from disk once, and the reviews file's history table and latest round. Look up evidence index entries by id when a check needs them. Older rounds are history; read one only when the latest round points at it. Ask for a path only if it cannot be resolved. Record the mode and next round number. Stop on `status: draft`. An explicit confidence challenge such as "are you sure?" requests a re-review even when `status: reviewed`.
 2. Record the review identity: the spec digest over the spec and its evidence index, as validator-contract.md defines it; repository revision and dirty state; and content digests for the source files used as evidence, including untracked files. For non-git fixtures, use file digests alone. A prior approval is historical evidence, not proof that the current plan is checked.
-3. Count rounds since the last consent, or since the first round when none exists. After two rounds without approval, stop: list each open blocker in one line with its label and what would close it, and ask whether to continue for up to two more rounds or stop. Owner acceptance of risk is recorded separately; it never changes an unsupported result to OKAY.
-4. Build the coverage ledger before investigating. Run `validate-plan.ts <plan> --gate-skeleton --root <project>`: it prints this round's gate record with every required target already in an obligation and every status `unverified`. Fill it in as you check; split an obligation when its targets' evidence or status differs. Read [references/validator-contract.md](references/validator-contract.md) only when the validator reports an error you need to understand. Map every Must Have, todo dependency, and necessary external contract to its owning todo, required evidence, and QA. Identify critical flows using [references/evidence-gate.md](references/evidence-gate.md). Round 1 covers the whole plan, a later round what evidence-gate.md's Re-review section names, and each status follows the domain its Blocker bar sets.
+3. Count rounds since the last consent or OKAY round, or since the first round when neither exists; round numbers stay global. After two rounds without approval, stop: list each open blocker in one line with its label and what would close it, and ask whether to continue for up to two more rounds or stop. Owner acceptance of risk is recorded separately; it never changes an unsupported result to OKAY.
+4. Build the coverage ledger before investigating. Run `validate-plan.ts <plan> --gate-skeleton --root <project>`: it prints this round's gate record with every required target already in an obligation and every status `unverified`. Fill it in as you check; split an obligation when its targets' evidence or status differs. Read [references/validator-contract.md](references/validator-contract.md) only when the validator reports an error you need to understand. Map every Must Have, todo dependency, and necessary external contract to its owning todo, required evidence, and QA. Identify critical flows using [references/evidence-gate.md](references/evidence-gate.md). On a sliced plan the skeleton's `scope` names the slice: the round covers that slice and the shared text, and verifies built slices only from their receipts. A scope's first round covers all of it, a later round what evidence-gate.md's Re-review section names, and each status follows the domain its Blocker bar sets.
 5. Check A — references and contracts. Open the citations each todo relies on: a format 2 citation has no excerpt, so this is how the review confirms the writer read the right lines. Inspect the code that controls behavior one step beyond the cited lines, and to the end in a strict area. Verify external contracts against sources for the exact target version. Independently check planned paths using the Source layout section of [references/evidence-gate.md](references/evidence-gate.md), even when the writer did not name a rule. Finish every check the budget names before returning; a location left unopened because effort ran out, not because it is inaccessible, is not a basis for INCOMPLETE. T0 may cite `this file`.
 6. Check B — startability. For every todo, check inputs, decisions, APIs, dependencies, and whether Acceptance and QA can pass at its scheduled position. Check dependencies needed by tests as well as by implementation. A future file is valid when a prior or owning todo explicitly creates it; an invented existing API is not. A todo with a Done box and a pass receipt in `<stem>.build.md` is built: verify it from that receipt, as one `plan-inspection` entry, instead of judging its start again.
 7. Check C — contradictions and flow. Trace every evidence index flow (strict areas and stored-data changes) from entry point through preconditions, ordered side effects, persistence, external artifacts, and failure/recovery. Compare each trace with the plan's guarantees and file ownership. Record a concrete counterexample attempt for each flow; use an isolated probe when source inspection cannot resolve an ordering or state question.
@@ -56,17 +56,17 @@ Do NOT use plan-review when you:
 
 ### Approval gate
 
-Preconditions: the current plan identity is recorded, Checks A–J have results, and the ledger covers the whole plan.
+Preconditions: the current plan identity is recorded, Checks A–J have results, and the ledger covers the round's scope: the whole plan, or slice S<k> and the shared text.
 
 - If any demonstrated execution blocker remains, return **REJECT**, even when other evidence is missing.
 - Otherwise, if a required check, critical flow, external contract, or approval precondition is unverified, return **INCOMPLETE**.
-- Otherwise, return **OKAY** only after the whole-plan pass confirms every required obligation has supporting evidence and no unresolved contradiction.
+- Otherwise, return **OKAY** only after the pass over that scope confirms every required obligation has supporting evidence and no unresolved contradiction.
 
 The reviewer MUST complete and record this gate. Approval without the gate is forbidden. A claimed check with no source trace or observed tool result fails the gate. Optional improvements do not block approval. Plan approval means the design is executable on the checked evidence; it does not mean future code or tests have passed.
 
 ### Handling feedback
 
-A challenge to a finding triggers an evidence check, not automatic removal or defensive repetition. Correct an unsupported finding and explain why. A general confidence challenge triggers the whole-plan gate. If the owner explicitly waives a finding, record the waiver separately from technical resolution; do not claim the contradicted obligation was verified or set `status: reviewed` while it remains unresolved.
+A challenge to a finding triggers an evidence check, not automatic removal or defensive repetition. Correct an unsupported finding and explain why. A general confidence challenge triggers the full gate for the round's scope. If the owner explicitly waives a finding, record the waiver separately from technical resolution; do not claim the contradicted obligation was verified or set `status: reviewed` while it remains unresolved.
 
 ## Output format
 
@@ -108,7 +108,7 @@ One round:
 **Verdict:** PLAN-REVIEW: REJECT (2 blockers)
 **Mode:** <review | loop; consent and rounds used>
 **Review identity:** <plan digest>; <repository revision and dirty state, when available>; source digests are in the gate record
-**Scope:** whole plan; <v>/<r> required obligations verified; <v>/<r> critical flows verified
+**Scope:** <whole plan | slice S<k> and shared text>; <v>/<r> required obligations verified; <v>/<r> critical flows verified
 
 #### Blockers
 
@@ -179,7 +179,7 @@ Fix these blockers and re-review until approved? (yes / I will fix them myself)
 
 ```markdown
 PLAN-REVIEW: OKAY
-Round <n> — <plan path>. Whole-plan gate passed: <verified/required obligations>, <verified/required critical flows>. Evidence recorded in the gate record. <k> optional notes. Start the build in a new session: say "build this plan" there.
+Round <n> — <plan path>. <Whole-plan | Slice S<k>> gate passed: <verified/required obligations>, <verified/required critical flows>. Evidence recorded in the gate record. <k> optional notes. Start the build in a new session: say "build this plan" there.
 ```
 
 ```markdown
@@ -232,7 +232,7 @@ NEVER:
 - NEVER mutate live data or configuration for a probe; use a disposable fixture or source trace.
 - NEVER let a disposable copy substitute for editing the plan: probes and drafting may happen in a copy, but the saved round always lands in the real file at the given path.
 - NEVER treat a denied or failed shell command for a probe as a reason to stop editing the plan. The two are unrelated: a probe you cannot run becomes an access-failure note under Unverified; the round is written regardless.
-- NEVER run a round past the second since the last consent without asking again.
+- NEVER run a round past the second since the last consent or OKAY round without asking again.
 - NEVER review a `draft` plan.
 - NEVER read an entire referenced file when a window around the cited line answers the question.
 - NEVER mark a gate record obligation verified or contradicted using only `planned-qa` evidence or a `planned` citation.
@@ -241,8 +241,8 @@ NEVER:
 
 - [ ] The plan was read from disk; the reply names its path.
 - [ ] The run's mode (review or loop) is recorded and followed correctly.
-- [ ] The round number is correct and no more than 2 since the last consent.
-- [ ] The plan identity and whole-plan obligation ledger are recorded; unopened evidence is listed honestly.
+- [ ] The round number is correct and no more than 2 since the last consent or OKAY round.
+- [ ] The plan identity and the obligation ledger for the round's scope are recorded; unopened evidence is listed honestly.
 - [ ] All ten checks (A–J) have a gate record `checks` entry whose `observed` states this plan's result. Check J's covers the todo boxes, the test-before-next instruction, the waves rule, and T0.
 - [ ] Check A compares planned source paths with the applicable layout and checks commands against the paths in their scheduled wave. It does not reapply the rule to built todos.
 - [ ] Every unresolved blocker is labelled and described in detail, with evidence and a fix; there is no cap.
