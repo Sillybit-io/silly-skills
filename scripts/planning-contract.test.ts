@@ -125,6 +125,27 @@ describe("planning packages", () => {
   }
 });
 
+/** Each planning SKILL.md body's size in UTF-8 bytes before the review-convergence build, plus its budget. */
+const BODY_BYTE_CAPS: Record<string, number> = {
+  "plan-review": 25377 + 1800, // budget: 1800 bytes
+  "plan-writer": 39703 + 1500, // budget: 1500 bytes
+  "plan-builder": 20611 + 900, // budget: 900 bytes
+  "plan-loop": 9317 + 300, // budget: 300 bytes
+  "plan-result-review": 14682 + 0, // budget: none
+  "plan-scout": 8284 + 0, // budget: none
+};
+
+describe("SKILL.md byte budget", () => {
+  for (const [skill, cap] of Object.entries(BODY_BYTE_CAPS)) {
+    test(`${skill}: SKILL.md body stays within its byte budget`, () => {
+      const text = readFileSync(join(repo, "skills/planning", skill, "SKILL.md"), "utf8");
+      const body = text.slice(text.indexOf("\n---", 3) + 4);
+      const bytes = Buffer.byteLength(body, "utf8");
+      expect({ skill, bytes, cap, withinCap: bytes <= cap }).toEqual({ skill, bytes, cap, withinCap: true });
+    });
+  }
+});
+
 /** The reply a skill gives when a plan is approved, by the verdict line it starts with. */
 const REVIEWED_REPLIES = [
   { skill: "plan-review", verdict: "PLAN-REVIEW: OKAY" },
