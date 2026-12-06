@@ -265,6 +265,12 @@ export type ValidationResult = {
   nextSlice?: string | null;
   /** Only for a plan with slices, in resume mode: no todo is active and nextTodo is the first todo of nextSlice. */
   sliceStart?: boolean;
+  /**
+   * Only for a plan with slices, in resume mode, when no todo is active and
+   * nextTodo lies in a slice the live gate record's scope does not cover: that
+   * slice's id. resumeEligible is then false, with no error of its own.
+   */
+  sliceReview?: string;
   /** Only in resume mode, when the receipt command would refuse an amend receipt now: the first reason that applies. */
   amendRefusal?: string;
   exitCode: 0 | 1 | 2;
@@ -1690,6 +1696,16 @@ export function planScope(plan: ParsedPlan): string | null {
     }
   }
   return last;
+}
+
+/**
+ * The slice a todo or gate belongs to for review, as planScope counts it: T0
+ * in the first slice, a final gate or a todo outside every slice in the last.
+ * Only for a plan with slices.
+ */
+function slicePosition(plan: ParsedPlan, id: string): string {
+  if (id === "T0") return plan.slices[0].id;
+  return sliceOf(plan, id)?.id ?? plan.slices[plan.slices.length - 1].id;
 }
 
 /** The slice that holds a todo; undefined for T0, a final gate, or a plan without slices. */
@@ -3394,6 +3410,16 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
       const slice = resume.nextTodo === null ? undefined : sliceOf(plan, resume.nextTodo);
       result.nextSlice = slice?.id ?? null;
       result.sliceStart = slice !== undefined && resume.activeTodo === null && slice.todos[0] === resume.nextTodo;
+      // A slice boundary is a state, not an error: the next slice waits for a review of its own.
+      // A gate record without a scope covers every slice.
+      const scope = bundle.record?.scope;
+      if (resume.activeTodo === null && resume.nextTodo !== null && typeof scope === "string") {
+        const next = slicePosition(plan, resume.nextTodo);
+        if (next !== scope) {
+          result.sliceReview = next;
+          result.resumeEligible = false;
+        }
+      }
     }
     // Only a build whose plan change the receipt command would refuse now gets the key.
     const record = buildRecord(buildText);

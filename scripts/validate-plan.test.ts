@@ -1671,8 +1671,100 @@ describe("slices", () => {
       const build = buildScenario({ mutatePlan: strategy(TWO), obligations: covering(BOTH), mutateGate: scoped("S1"), t1Checks: [...PASSING, check("slice:S1")] });
       const resume = run(build.root, ["--review", "--resume"]);
       expect(resume.errors).toEqual([]);
-      expect(resume.resumeEligible).toBe(true);
       expect(resume.nextTodo).toBe("T2");
+      // T2 lies in S2, which the S1 approval does not cover: a state, not an error.
+      expect([resume.sliceReview, resume.resumeEligible]).toEqual(["S2", false]);
+    });
+
+    const RECORD = join(repo, "skills/planning/plan-builder/scripts/record-receipt.ts");
+    const receipt = (root: string, ...args: string[]) => {
+      const p = spawnSync("bun", [RECORD, PLAN, "--root", root, ...args], { encoding: "utf8" });
+      return { code: p.status, out: `${p.stdout}${p.stderr}`.trim() };
+    };
+    /** T1's pass: it is S1's last todo, so it also records the slice check. */
+    const PASS_T1 = ["--todo", "T1", "--event", "pass", ...["acceptance", "qa:happy", "qa:failure", "slice:S1"].flatMap((id) => ["--check", JSON.stringify({ id, command: "bun test", exit: 0 })])];
+    const editT1 = (root: string): void => writeFileSync(join(root, "src/app.ts"), APP.replace("return register(config);", "return register(`hello ${config}`);"));
+    const passes = (root: string, id: string): number =>
+      [...read(root, BUILD).matchAll(/```json\n([\s\S]*?)\n```/g)].flatMap((m) => JSON.parse(m[1]).receipts ?? []).filter((r: { todo: string; event: string }) => r.todo === id && r.event === "pass").length;
+    /** A two-slice build approved by an S1-scoped round 1, with T0 passed and its todo digest recorded. */
+    const s1Build = (options: { stopAfter?: "T0" } = { stopAfter: "T0" }) =>
+      digestedScenario({ stopAfter: options.stopAfter, mutatePlan: strategy(TWO), obligations: covering(S1_TARGETS), mutateGate: scoped("S1"), t1Checks: [...PASSING, check("slice:S1")] });
+    /** Round 2, an OKAY round scoped to `scope` on the plan as it is, with its citations stamped again. */
+    const scopedRound = (root: string, scope: string, obligations: Obligation[]): void => {
+      write(root, EVIDENCE, evidenceText([evidenceIndex(root)]));
+      const text = read(root, PLAN).replace("review_round: 1", "review_round: 2");
+      writePlan(root, text);
+      const gate = gateRecord(root, specOf(root, text), { round: 2, obligations });
+      scoped(scope)(gate);
+      writeGate(root, gate);
+      const first = read(root, REVIEWS).split("### Round 1")[1];
+      const rendered = renderRound(gate).replace("**Scope:** whole plan;", `**Scope:** slice ${scope} and shared text;`);
+      writeReviews(root, historyTable([[1, "OKAY", 0], [2, "OKAY", 0]]), [rendered, `### Round 1${first}`]);
+    };
+
+    test("resume stops at an unreviewed slice: the pass of S1's last todo exits 0, a second pass is refused, and an S2-scoped amend lets the build go on", () => {
+      const { root } = s1Build();
+      const before = run(root, ["--review", "--resume"]);
+      expect([before.errors, before.nextTodo, before.resumeEligible, "sliceReview" in before]).toEqual([[], "T1", true, false]);
+      editT1(root);
+      expect(receipt(root, ...PASS_T1)).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible false; next T2; slice review S2" });
+      expect(passes(root, "T1")).toBe(1);
+      const again = receipt(root, ...PASS_T1);
+      expect(again.code).toBe(1);
+      expect(again.out).toContain("T1 already has a pass receipt");
+      expect(passes(root, "T1")).toBe(1);
+
+      scopedRound(root, "S2", covering(S2_TARGETS));
+      git(root, "add", "--", DIR);
+      git(root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
+      expect(receipt(root, "--event", "amend", "--note", "review slice S2", "--commit", "HEAD")).toEqual({ code: 0, out: "RECEIPT: plan amend seq 3; resumeEligible true; next T2" });
+      const after = run(root, ["--review", "--resume"]);
+      expect(after.errors).toEqual([]);
+      expect([after.nextTodo, after.nextSlice, after.resumeEligible, "sliceReview" in after]).toEqual(["T2", "S2", true, false]);
+    });
+
+    test("an unscoped approval covers every slice, so resume adds no sliceReview", () => {
+      const build = buildScenario({ mutatePlan: strategy(TWO), obligations: covering(BOTH), t1Checks: [...PASSING, check("slice:S1")] });
+      const result = run(build.root, ["--review", "--resume"]);
+      expect(result.errors).toEqual([]);
+      expect([result.nextTodo, result.resumeEligible, "sliceReview" in result]).toEqual(["T2", true, false]);
+      const json = JSON.parse(cli(build.root, "--review", "--resume", "--json").stdout);
+      expect("sliceReview" in json).toBe(false);
+    });
+
+    test("with S1 built and only the S1 approval, resume reports sliceReview S2 with no error, and keeps it beside SPEC_CHANGED", () => {
+      const { root } = s1Build({});
+      const result = run(root, ["--review", "--resume"]);
+      expect(result.errors).toEqual([]);
+      expect([result.nextTodo, result.activeTodo, result.sliceReview, result.resumeEligible]).toEqual(["T2", null, "S2", false]);
+      const p = cli(root, "--review", "--resume", "--json");
+      expect(p.status).toBe(0);
+      const json = JSON.parse(p.stdout);
+      const keys = Object.keys(json);
+      expect(keys.indexOf("sliceReview")).toBe(keys.indexOf("sliceStart") + 1);
+      expect([json.sliceReview, json.resumeEligible, json.errors]).toEqual(["S2", false, []]);
+
+      // The writer stamps the changed citation again before the S2 review: the spec changed, and the boundary stays.
+      write(root, EVIDENCE, evidenceText([evidenceIndex(root)]));
+      const restamped = run(root, ["--review", "--resume"]);
+      expect(codes(restamped)).toContain("SPEC_CHANGED");
+      expect([restamped.sliceReview, restamped.resumeEligible]).toEqual(["S2", false]);
+    });
+
+    test("T0 counts as the first slice and a final gate as the last", () => {
+      const fresh = s1Build();
+      fresh.record.receipts = [];
+      writeBuild(fresh.root, fresh.record);
+      writePlan(fresh.root, read(fresh.root, PLAN).replace("- [x] Done", "- [ ] Open"));
+      const t0 = run(fresh.root, ["--review", "--resume"]);
+      expect([t0.nextTodo, "sliceReview" in t0]).toEqual(["T0", false]);
+
+      const last = buildScenario({ mutatePlan: strategy(TWO), obligations: covering(BOTH), mutateGate: scoped("S2"), t1Checks: [...PASSING, check("slice:S1")] });
+      last.record.receipts = receipts(last.baseline, [...last.inputs, { todo: "T2", event: "pass", after: "same", checks: [...PASSING, check("slice:S2")] }]);
+      writeBuild(last.root, last.record);
+      setBoxes(last.root, ["T2"]);
+      const gate = run(last.root, ["--review", "--resume"]);
+      expect([gate.nextTodo, "sliceReview" in gate]).toEqual(["F1", false]);
     });
 
     test("a slice that holds more than 12 todos is SLICE_SIZE", () => {
