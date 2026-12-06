@@ -1,0 +1,52 @@
+# Rule tests for rust.yml. Each rule has a snippet that passes and one that fails.
+id: narrating-comment-rust
+valid:
+  - |
+    // Clone here: the worker outlives this borrow.
+    let name = user.name.clone();
+  - |
+    /// The user's name, cloned because the worker outlives the borrow.
+    fn name() {}
+invalid:
+  - |
+    // Now we clone the name
+    let name = user.name.clone();
+  - |
+    /* Moved the clone up */
+    let name = user.name.clone();
+---
+id: emoji-in-comment-rust
+valid:
+  - |
+    // Clone here: the worker outlives this borrow.
+    let name = user.name.clone();
+invalid:
+  - |
+    // Cloned ✅
+    let name = user.name.clone();
+---
+id: debug-leftover-rust
+valid:
+  - |
+    // Clone here: the worker outlives this borrow.
+    fn main() { println!("{}", 1); }
+invalid:
+  - |
+    fn main() { let x = dbg!(1 + 2); }
+---
+id: new-suppression-rust
+valid:
+  - |
+    // Clone here: the worker outlives this borrow.
+    #[derive(Debug)]
+    struct User;
+invalid:
+  - |
+    #[allow(dead_code)]
+    fn unused() {}
+  - |
+    #![allow(clippy::all)]
+    fn main() {}
+  - |
+    // ast-grep-ignore
+    fn main() {}

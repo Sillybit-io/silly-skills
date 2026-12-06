@@ -1,0 +1,11 @@
+# quality-gates rule pack: Markdown (.md, .markdown).
+# Each rule fails the scan. The skill adds old findings to a rule's `ignores`.
+id: emoji-in-heading-markdown
+language: Markdown
+severity: error
+message: "Emoji in a heading. Fix: say it in plain words."
+rule:
+  any:
+    - kind: atx_heading
+    - kind: setext_heading
+  regex: '\p{Emoji_Presentation}|\p{Extended_Pictographic}\x{FE0F}'

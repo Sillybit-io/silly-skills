@@ -1,0 +1,46 @@
+# Rule tests for go.yml. Each rule has a snippet that passes and one that fails.
+id: narrating-comment-go
+valid:
+  - |
+    // Close late: the caller still reads the body.
+    defer body.Close()
+invalid:
+  - |
+    // Now we close the body
+    defer body.Close()
+  - |
+    // Renamed the handler
+    func handle() {}
+---
+id: emoji-in-comment-go
+valid:
+  - |
+    // Close late: the caller still reads the body.
+    defer body.Close()
+invalid:
+  - |
+    // Closed ✅
+    defer body.Close()
+---
+id: debug-leftover-go
+valid:
+  - |
+    // Close late: the caller still reads the body.
+    fmt.Println("done")
+invalid:
+  - |
+    println("done")
+  - |
+    print(count)
+---
+id: new-suppression-go
+valid:
+  - |
+    // Close late: the caller still reads the body.
+    defer body.Close()
+invalid:
+  - |
+    defer body.Close() //nolint:errcheck
+  - |
+    // ast-grep-ignore
+    println("done")
