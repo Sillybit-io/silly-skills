@@ -46,7 +46,7 @@ Do NOT use plan-builder when you:
    - `nextTodo` is a todo: launch a todo child with the plan path, the project root, the todo id, the run directory, and any `requiredRechecks` for it. Nothing else.
    - `nextTodo` is a final gate: go to step 5.
    - The last receipt is `blocked`: stop with a CHECKPOINT that names what the child said is missing.
-4. When a child replies, run the resume command again. An error on the new receipt, such as `MISSING_CHECK`, means the todo is not done: launch a fresh child for the same todo with the validator's error. After two such retries, stop with a CHECKPOINT. Otherwise return to step 3, without asking for a continue.
+4. When a child replies, run the resume command again. An error on the new receipt, such as `MISSING_CHECK`, means the todo is not done: launch a fresh child for the same todo with the validator's error. After two such retries, stop with a CHECKPOINT. An `OWNER` reply: ask the owner once and act on the answer, as the reference's Assumptions and owner checks section says. Otherwise return to step 3, without asking for a continue.
 5. **Final wave.** Launch one final-wave child for F1, F2, F3, every gate `F5` onward, and the automated UI QA todo when `ui: yes`. Then launch a fresh `plan-result-reviewer` child for F4 with the plan path and the project root only. Read the verdict line of the newest `### Result round` in `<stem>.reviews.md`.
 6. **After the result review.**
    - `MATCH` or `ACCEPTED`: set F4 Done, make the plan-only commit `docs(plans): complete <slug> build` unless git ignores the plan directory, as the reference's Commits section says, and reply DONE.
@@ -135,6 +135,7 @@ A child's reply is one line:
 ```text
 TODO-RESULT: PASS T<n> (<commit sha> | no commit)
 TODO-RESULT: BLOCKED T<n> (<what is missing>)
+TODO-RESULT: OWNER T<n> (<what to look at>; yes when <threshold>)
 FINAL-WAVE: PASS (<gates>)
 FINAL-WAVE: FAILED (<gate>; <what still fails>)
 FIX: PASS (round <n>; <difference ids>)

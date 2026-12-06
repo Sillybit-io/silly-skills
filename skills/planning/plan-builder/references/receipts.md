@@ -76,6 +76,42 @@ A todo child records one receipt after its work:
 
 A fix child records one **fix** receipt with `F4` as its todo after a result round, and a final-wave child records one naming the gate it repaired. Its checks are the commands it re-ran, all passing.
 
+## Assumptions and owner checks
+
+**Broken assumption.** `--todo` prints the plan's assumptions under `Assumptions (whole plan):`. A todo child that sees one of them broken stops: it records a `block` receipt whose note starts `assumption A<n> broken:` and names what it saw, and replies `TODO-RESULT: BLOCKED T<n> (assumption A<n> broken)`. It never works around the broken premise. The box stays Open, and the coordinator stops with a CHECKPOINT as for any block.
+
+**Owner check.** A QA part labelled `owner —` names what the owner looks at and what counts as yes; its check id is `qa:owner`. Only the coordinator asks the owner; a child never does.
+
+1. The first child makes the edits, runs Acceptance and every other QA part, commits nothing, and records nothing. It replies `TODO-RESULT: OWNER T<n> (<what to look at>; yes when <threshold>)`.
+2. The coordinator asks the owner once, with that text. Its uncommitted edits show as drift until a receipt records them; that is expected here.
+3. **Yes.** A fresh child reruns the agent checks, commits when the todo says `Commit: yes`, and records one pass that holds every check, `qa:owner` among them: `{"id": "qa:owner", "command": "owner check", "exit": 0, "observed": "owner: yes — <their words>"}`.
+4. **No, or unclear.** Unclear is no. The coordinator records a `block` receipt with the note `owner check failed: <their words>` and stops with a CHECKPOINT.
+5. **No answer.** Silence is never yes. The coordinator stops with a CHECKPOINT and records nothing. On resume, the edits are drift: a recovery child records them in a recovery receipt, as Recovery says, reruns the agent checks, and replies OWNER again, and the coordinator asks again.
+
+No receipt is a pass before the owner's yes. F3 takes an `owner —` part from that pass receipt and never asks again.
+
+The worked handoff, for a todo whose QA scenario is `happy — <happy command>; owner — <what to look at>, yes when <threshold>`:
+
+```text
+1. child: runs --todo T<n>, makes the edits, runs Acceptance and qa:happy; commits nothing, records nothing.
+2. child: replies TODO-RESULT: OWNER T<n> (<what to look at>; yes when <threshold>)
+3. coordinator: asks the owner once: "T<n> owner check: <what to look at>. Is it yes when <threshold>? Answer yes or no."
+4. owner: answers yes, no, or nothing.
+yes:
+5. fresh child: reruns Acceptance and qa:happy, commits the owned paths, then runs:
+   bun <this-skill-base>/scripts/record-receipt.ts <plan> --todo T<n> --event pass --check '{"id": "acceptance", "command": "<Acceptance command>", "exit": 0}' --check '{"id": "qa:happy", "command": "<happy command>", "exit": 0}' --check '{"id": "qa:owner", "command": "owner check", "exit": 0, "observed": "owner: yes — <their words>"}' --commit HEAD
+   F3: takes qa:owner from this pass receipt and asks nothing.
+no or unclear:
+5. coordinator: runs:
+   bun <this-skill-base>/scripts/record-receipt.ts <plan> --todo T<n> --event block --note 'owner check failed: <their words>'
+6. coordinator: stops with CHECKPOINT (T<n>; owner check failed: <their words>).
+   F3: not reached; T<n> stays Open.
+no answer:
+5. coordinator: runs no command and stops with CHECKPOINT (T<n>; owner check not answered).
+6. fresh child: on resume, records the uncommitted edits in a recovery receipt, reruns the agent checks, and replies OWNER again; the coordinator asks again at step 3.
+   F3: not reached; T<n> stays Open.
+```
+
 ## Commits
 
 Commit the paths the todo's `Do`/`Commit` line names plus the plan
@@ -257,7 +293,7 @@ The final-wave child runs every gate before F4:
 
 - **F1 Plan compliance.** Every Must Have is present and every Must NOT Have is absent, with the evidence named.
 - **F2 Code quality.** The test, lint, and build commands the project defines, compared with the baseline checks in the evidence index, so a failure that predates the build is named instead of blamed on it. Name any of the three the project lacks. Then a slop pass: empty catches, debug logs, commented-out code, unused imports, and type escapes.
-- **F3 Scenario QA.** Every todo's QA scenario, including edge cases.
+- **F3 Scenario QA.** Every todo's QA scenario, including edge cases. An `owner —` part takes its `qa:owner` check from the todo's pass receipt; F3 never asks the owner again.
 - **F5 onward**, and any `Acceptance:` line a gate carries, exactly as the plan says.
 - **Automated UI QA**, when `ui: yes`: the tool, routes, viewports, steps, and screenshot path the plan names, in a real browser.
 

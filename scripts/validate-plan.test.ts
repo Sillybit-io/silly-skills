@@ -3274,6 +3274,91 @@ describe("record-receipt", () => {
     expect(result.unresolvedAction).toContain("needs a credential");
   });
 
+  test("record-receipt records a broken assumption as a block, and resume stops at that todo", () => {
+    const receiptsDoc = readFileSync(join(repo, "skills/planning/plan-builder/references/receipts.md"), "utf8");
+    expect(receiptsDoc).toContain("note starts `assumption A<n> broken:`");
+    const assume = (t: string): string => t.replace("### Must have\n", "### Assumptions\n\n- A1: the disk does not fill\n\n### Must have\n");
+    const { root } = buildScenario({ stopAfter: "T0", mutatePlan: assume });
+    editT1(root);
+    expect(call(root, "T1", "block", ...NOTE("assumption A1 broken: disk full"))).toEqual({ code: 0, out: "RECEIPT: T1 block seq 2; resumeEligible false; next T1" });
+    expect(recorded(root)[1]).toMatchObject({ todo: "T1", event: "block", state: "blocked", note: "assumption A1 broken: disk full" });
+    expect(boxes(root, ["T1"])).toEqual(["Open"]);
+    const result = resume(root);
+    expect([result.resumeEligible, result.nextTodo]).toEqual([false, "T1"]);
+  });
+
+  test("record-receipt follows the owner check handoff in receipts.md", () => {
+    const doc = readFileSync(join(repo, "skills/planning/plan-builder/references/receipts.md"), "utf8");
+    const section = doc.slice(doc.indexOf("## Assumptions and owner checks"), doc.indexOf("\n## Commits"));
+    const handoff = /```text\n([\s\S]*?)\n```/.exec(section)?.[1] ?? "";
+    // The handoff's branches: the steps before `yes:`, then each answer's steps.
+    const [shared, rest] = handoff.split("\nyes:\n");
+    const [yes, rest2] = rest.split("\nno or unclear:\n");
+    const [no, silent] = rest2.split("\nno answer:\n");
+    const actor = (step: string): string => /^\d+\. ([a-z -]+):/.exec(step)?.[1] ?? "none";
+    const question = shared.split("\n").find((l) => l.includes("asks the owner")) ?? "";
+    expect(actor(question)).toBe("coordinator");
+    expect(shared).toContain("TODO-RESULT: OWNER T<n> (<what to look at>; yes when <threshold>)");
+    for (const branch of [yes, no, silent]) expect(branch).toMatch(/\n {3}F3: /);
+    /** Splits one command line as a POSIX shell does for bare words and single-quoted strings. */
+    const shellWords = (line: string): string[] => [...line.trim().matchAll(/'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2]);
+    const FILL: [string, string][] = [
+      ["<this-skill-base>/scripts/record-receipt.ts", RECORD],
+      ["<plan>", PLAN],
+      ["T<n>", "T1"],
+      ["<Acceptance command>", "bun test"],
+      ["<happy command>", "bun test"],
+      ["<their words>", "the greeting reads hello"],
+    ];
+    const fill = (word: string): string => FILL.reduce((w, [from, to]) => w.replaceAll(from, to), word);
+    const commands = (branch: string): string[][] =>
+      branch
+        .split("\n")
+        .filter((l) => l.trim().startsWith("bun "))
+        .map((l) => shellWords(l).map(fill));
+    const runCommand = (root: string, argv: string[]) => {
+      const p = spawnSync(argv[0], [...argv.slice(1), "--root", root], { encoding: "utf8" });
+      return { code: p.status, out: `${p.stdout}${p.stderr}`.trim() };
+    };
+    const OWNER_QA = (t: string): string =>
+      T1_COMMIT(t).replace("- QA scenario: happy — greets; failure — empty name.", "- QA scenario: happy — greets; owner — the greeting on the start page, yes when it reads hello.");
+    const scenario = () => {
+      const s = buildScenario({ stopAfter: "T0", mutatePlan: OWNER_QA });
+      expect(read(s.root, PLAN)).toContain("owner — the greeting on the start page");
+      editT1(s.root);
+      return s;
+    };
+
+    // Yes: a pass without the owner's answer is refused, and the handoff's command records one pass holding qa:owner.
+    const yesRoot = scenario().root;
+    git(yesRoot, "commit", "-q", "-am", "feat: greet");
+    expect(refused(yesRoot, "T1", "pass", ...arg("acceptance"), ...arg("qa:happy"), "--commit", "HEAD")).toContain('"qa:owner"');
+    const [pass] = commands(yes);
+    expect(commands(yes).length).toBe(1);
+    expect(runCommand(yesRoot, pass)).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible true; next T2" });
+    const passes = recorded(yesRoot).filter((r) => r.todo === "T1");
+    expect(passes.map((r) => r.event)).toEqual(["pass"]);
+    expect(passes[0].checks.find((c: { id: string }) => c.id === "qa:owner")).toEqual({ id: "qa:owner", command: "owner check", exit: 0, expectedExit: 0, passed: true, observed: "owner: yes — the greeting reads hello" });
+    expect(boxes(yesRoot, ["T1"])).toEqual(["Done"]);
+
+    // No: the coordinator's block command exits 0 and leaves the box Open.
+    const noRoot = scenario().root;
+    const [block] = commands(no);
+    expect(commands(no).length).toBe(1);
+    expect(actor(no.trim().split("\n")[0])).toBe("coordinator");
+    expect(runCommand(noRoot, block)).toEqual({ code: 0, out: "RECEIPT: T1 block seq 2; resumeEligible false; next T1" });
+    expect(recorded(noRoot)[1]).toMatchObject({ event: "block", note: "owner check failed: the greeting reads hello" });
+    expect(boxes(noRoot, ["T1"])).toEqual(["Open"]);
+
+    // No answer: no command runs, and resume comes back to the todo.
+    const silentRoot = scenario().root;
+    expect(commands(silent)).toEqual([]);
+    expect(silent).not.toContain("record-receipt");
+    expect(recorded(silentRoot).length).toBe(1);
+    expect(resume(silentRoot).nextTodo).toBe("T1");
+    expect(boxes(silentRoot, ["T1"])).toEqual(["Open"]);
+  });
+
   test("record-receipt records a recovery after an unrecorded edit, and the todo is active", () => {
     const { root } = buildScenario({ stopAfter: "T0" });
     writeFileSync(join(root, "src/app.ts"), `${APP}// partial\n`);
