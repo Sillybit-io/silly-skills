@@ -2848,11 +2848,27 @@ function namedDesignSubsections(plan: ParsedPlan, text: string): { title: string
 }
 
 /**
+ * The bullet lines of the Scope subsection `### Assumptions`, as written, or
+ * none when the plan has no such subsection. Bullets inside a fence are not
+ * bullets. Nothing here is validated: the ids are the writer's.
+ */
+function assumptionLines(plan: ParsedPlan): string[] {
+  const scope = section(plan, "Scope");
+  if (!scope) return [];
+  const sub = sectionsOf(plan.lines, 3, scope.start, scope.end).find((s) => s.title === "Assumptions");
+  if (!sub) return [];
+  return plan.lines
+    .slice(sub.start, sub.end)
+    .filter((l) => !l.fenced && !l.fenceMarker && /^\s*[-*+] /.test(l.text))
+    .map((l) => l.text);
+}
+
+/**
  * One todo with what a todo child needs around it: its slice, the gaps it
  * closes, the Behavior lines it serves, the titles of its dependencies, its
- * strict areas, the check ids its pass receipt must record, and the Design
- * subsections it names. About one todo's worth of text instead of the whole
- * spec. With `planIgnored`, a line under the branch says that git ignores the
+ * strict areas, the check ids its pass receipt must record, the Design
+ * subsections it names, and the plan's assumptions. About one todo's worth
+ * of text instead of the whole spec. With `planIgnored`, a line under the branch says that git ignores the
  * plan directory.
  */
 export function todoBrief(plan: ParsedPlan, id: string, options: { planIgnored?: boolean } = {}): string | null {
@@ -2878,6 +2894,8 @@ export function todoBrief(plan: ParsedPlan, id: string, options: { planIgnored?:
     if (ends) out.push(`Independent test of ${ends.id}, recorded as \`slice:${ends.id}\`: ${ends.test}`);
   }
   for (const sub of namedDesignSubsections(plan, block.text)) out.push("", `Design — ${sub.title}:`, "", ...sub.lines);
+  const assumptions = assumptionLines(plan);
+  if (assumptions.length > 0) out.push("", "Assumptions (whole plan):", "", ...assumptions);
   const must = [...plan.mustHave, ...plan.mustNotHave].map((r) => plan.lines[r.line - 1].text);
   if (must.length > 0) out.push("", "Must have and must not have (whole plan):", "", ...must);
   return `${out.join("\n")}\n`;

@@ -3052,6 +3052,53 @@ describe("Design subsections", () => {
   });
 });
 
+describe("todo brief assumptions", () => {
+  const HEADING = "Assumptions (whole plan):";
+  const MUST = "Must have and must not have (whole plan):";
+  const brief = (root: string, id: string): string => {
+    const p = spawnSync("bun", [rootCli, PLAN, "--todo", id, "--root", root], { encoding: "utf8" });
+    expect(p.status).toBe(0);
+    return p.stdout;
+  };
+  /** The fixture plan with these lines as a Scope subsection before Must have. */
+  const assumptionPlan = (lines: string[]): string => {
+    const root = makeProject();
+    writePlan(root, planText(root).replace("### Must have\n", `### Assumptions\n\n${lines.join("\n")}\n\n### Must have\n`));
+    return root;
+  };
+
+  test("--todo prints the assumptions before the Must have lines", () => {
+    const root = assumptionPlan(["- A1: the disk does not fill"]);
+    expect(read(root, PLAN)).toContain("### Assumptions\n\n- A1: the disk does not fill\n");
+    const out = brief(root, "T1");
+    expect(out).toContain(["", HEADING, "", "- A1: the disk does not fill", "", MUST, ""].join("\n"));
+    expect(out.indexOf(HEADING)).toBeLessThan(out.indexOf(MUST));
+    for (const id of ["T0", "T2", "F3"]) expect(brief(root, id)).toContain(`${HEADING}\n\n- A1: the disk does not fill\n\n${MUST}`);
+  });
+
+  test("assumptions print only their bullets, and a fenced bullet is none", () => {
+    const root = assumptionPlan(["The owner holds these.", "", "- A1: the disk does not fill", "- A2: the clock is right", "", "```text", "- A3: fenced", "```"]);
+    const out = brief(root, "T1");
+    expect(out).toContain([HEADING, "", "- A1: the disk does not fill", "- A2: the clock is right", "", MUST].join("\n"));
+    expect(out).not.toContain("The owner holds these.");
+    expect(out).not.toContain("A3");
+  });
+
+  test("a plan without assumptions prints neither the heading nor the line", () => {
+    const withOne = assumptionPlan(["- A1: the disk does not fill"]);
+    const plain = makeProject();
+    writePlan(plain, planText(plain));
+    expect(read(plain, PLAN)).not.toContain("### Assumptions");
+    for (const id of ["T0", "T1", "T2", "F1", "F4"]) {
+      const out = brief(plain, id);
+      expect(out).not.toContain(HEADING);
+      expect(out).not.toContain("A1: the disk does not fill");
+      // The only difference the subsection makes is its own block.
+      expect(brief(withOne, id).replace(`\n${HEADING}\n\n- A1: the disk does not fill\n`, "")).toBe(out);
+    }
+  });
+});
+
 describe("record-receipt", () => {
   const RECORD = join(repo, "skills/planning/plan-builder/scripts/record-receipt.ts");
   const RUN = ".git/silly-skills/plan-builds/run";
