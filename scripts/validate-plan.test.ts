@@ -11,6 +11,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -18,6 +19,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1689,9 +1691,9 @@ describe("slices", () => {
     /** A two-slice build approved by an S1-scoped round 1, with T0 passed and its todo digest recorded. */
     const s1Build = (options: { stopAfter?: "T0" } = { stopAfter: "T0" }) =>
       digestedScenario({ stopAfter: options.stopAfter, mutatePlan: strategy(TWO), obligations: covering(S1_TARGETS), mutateGate: scoped("S1"), t1Checks: [...PASSING, check("slice:S1")] });
-    /** Round 2, an OKAY round scoped to `scope` on the plan as it is, with its citations stamped again. */
-    const scopedRound = (root: string, scope: string, obligations: Obligation[]): void => {
-      write(root, EVIDENCE, evidenceText([evidenceIndex(root)]));
+    /** Round 2, an OKAY round scoped to `scope` on the plan as it is, with its citations stamped again unless `restamp` is false. */
+    const scopedRound = (root: string, scope: string, obligations: Obligation[], { restamp = true } = {}): void => {
+      if (restamp) write(root, EVIDENCE, evidenceText([evidenceIndex(root)]));
       const text = read(root, PLAN).replace("review_round: 1", "review_round: 2");
       writePlan(root, text);
       const gate = gateRecord(root, specOf(root, text), { round: 2, obligations });
@@ -1721,6 +1723,85 @@ describe("slices", () => {
       const after = run(root, ["--review", "--resume"]);
       expect(after.errors).toEqual([]);
       expect([after.nextTodo, after.nextSlice, after.resumeEligible, "sliceReview" in after]).toEqual(["T2", "S2", true, false]);
+    });
+
+    const STAMP = join(repo, "skills/planning/plan-review/scripts/stamp-evidence.ts");
+    const AMEND_S2 = ["--event", "amend", "--note", "review slice S2", "--commit", "HEAD"];
+    type Index = { citations: { id: string; path?: string; sha256?: string }[]; coverage: { paths: string[] }[] };
+    /** The writer's refresh: `edit` changes the evidence index, the citations `ids` lose their hash, and stamp-evidence fills it again. */
+    const refresh = (root: string, ids: string[], edit: (index: Index) => void = () => {}): void => {
+      const index: Index = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(read(root, EVIDENCE))?.[1] ?? "{}");
+      edit(index);
+      for (const c of index.citations) if (ids.includes(c.id)) c.sha256 = "";
+      write(root, EVIDENCE, evidenceText([index]));
+      const p = spawnSync("bun", [STAMP, PLAN, "--root", root], { encoding: "utf8" });
+      expect([p.status, p.stdout.includes(`stamped ${ids.length} citation(s): ${ids.join(", ")}`)]).toEqual([0, true]);
+    };
+    /** A copy of the fixture with its git directory, for a step the fixture itself must not take. */
+    const copyOf = (root: string): string => {
+      const dir = tempDir();
+      cpSync(root, dir, { recursive: true });
+      return dir;
+    };
+
+    test("slice review sequence: the writer restamps what S1 changed, an S2-scoped OKAY round passes, and the amend starts S2", () => {
+      const { root } = s1Build();
+      editT1(root);
+      expect(receipt(root, ...PASS_T1)).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible false; next T2; slice review S2" });
+
+      // Without the writer's refresh, an S2-scoped OKAY round still finds the citations T1 changed.
+      const stale = copyOf(root);
+      scopedRound(stale, "S2", covering(S2_TARGETS), { restamp: false });
+      const review = run(stale, ["--review"]);
+      expect([codes(review).includes("CITATION_DRIFT"), review.gateEligible]).toEqual([true, false]);
+
+      // With the S1 record still live, the writer restamps: the plan changed, the boundary stays, and only the plan directory drifted.
+      refresh(root, ["C1", "C6"]);
+      const refreshed = run(root, ["--review", "--resume"]);
+      expect(codes(refreshed)).toContain("SPEC_CHANGED");
+      expect(refreshed.sliceReview).toBe("S2");
+      expect(refreshed.drift.length).toBeGreaterThan(0);
+      expect(refreshed.drift.filter((d: string) => !d.startsWith(`${DIR}/`))).toEqual([]);
+
+      scopedRound(root, "S2", covering(S2_TARGETS), { restamp: false });
+      expect(run(root, ["--review"]).gateEligible).toBe(true);
+      git(root, "add", "--", DIR);
+      git(root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
+
+      // An untracked file outside the plan directory refuses the amend.
+      const dirty = copyOf(root);
+      write(dirty, "notes.txt", "unrecorded work\n");
+      const refused = receipt(dirty, ...AMEND_S2);
+      expect(refused.code).toBe(1);
+      expect(refused.out).toContain("a plan change may change only the plan directory and HEAD");
+
+      expect(receipt(root, ...AMEND_S2)).toEqual({ code: 0, out: "RECEIPT: plan amend seq 3; resumeEligible true; next T2" });
+      const after = run(root, ["--review", "--resume"]);
+      expect(after.errors).toEqual([]);
+      expect([after.nextTodo, after.nextSlice, after.resumeEligible, "sliceReview" in after]).toEqual(["T2", "S2", true, false]);
+    });
+
+    test("slice review after a rename: the writer points the citations at the new path, and the S2 round and the amend go through", () => {
+      const { root } = s1Build();
+      // T1 renames src/app.ts, the only file its References cite.
+      renameSync(join(root, "src/app.ts"), join(root, "src/greet.ts"));
+      expect(receipt(root, ...PASS_T1).out).toContain("; slice review S2");
+      expect(codes(run(root, ["--review"]))).toContain("CITATION");
+
+      // The writer names the new path in the plan and the evidence index, then stamps.
+      writePlan(root, read(root, PLAN).replaceAll("src/app.ts", "src/greet.ts"));
+      refresh(root, ["C1", "C6"], (index) => {
+        for (const c of index.citations) if (c.path === "src/app.ts") c.path = "src/greet.ts";
+        for (const v of index.coverage) v.paths = v.paths.map((p) => (p === "src/app.ts" ? "src/greet.ts" : p));
+      });
+      scopedRound(root, "S2", covering(S2_TARGETS), { restamp: false });
+      const review = run(root, ["--review"]);
+      expect([review.errors, review.gateEligible]).toEqual([[], true]);
+      git(root, "add", "--", DIR);
+      git(root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
+      expect(receipt(root, ...AMEND_S2)).toEqual({ code: 0, out: "RECEIPT: plan amend seq 3; resumeEligible true; next T2" });
+      const after = run(root, ["--review", "--resume"]);
+      expect([after.nextTodo, after.nextSlice, "sliceReview" in after]).toEqual(["T2", "S2", false]);
     });
 
     test("an unscoped approval covers every slice, so resume adds no sliceReview", () => {

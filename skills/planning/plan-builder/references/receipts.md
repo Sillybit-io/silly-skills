@@ -274,7 +274,17 @@ A reply of none means the build goes on. `<n>` is the number of lines the third 
 
 ## Slices
 
-These rules apply only to a plan with slice lines; for any other plan the resume JSON has no `sliceStart`. When `sliceStart` is true, the coordinator checks two stop rules:
+These rules apply only to a plan with slice lines; for any other plan the resume JSON has no `sliceStart`.
+
+**Slice review.** The resume JSON has `sliceReview: "S<m>"` when the next todo lies in slice S<m> and the approval in force does not cover it. The coordinator handles it before the stop rules below, and builds no todo of S<m> until it is done. S<k> is the slice just built. When a `drift` entry lies outside the plan directory, such as HEAD after a merge, stop with a CHECKPOINT that names those entries: the amend would be refused. Drift inside the plan directory is the writer's own refresh, which the amend accepts. Otherwise:
+
+1. Launch one fresh `plan-writer` child. Its payload is the plan path, the project root, "A build is running on this plan.", and "Refresh the citations whose sources slice S<k> changed, moved, or removed."
+2. When the writer returns its planned block, launch one fresh `plan-reviewer` child with the plan path, the project root, and "one review round", and nothing else. The reviewer never edits the evidence index. Read the verdict line of the newest `### Round` under `## Review` in `<stem>.reviews.md`.
+3. After OKAY, go to the record part of SKILL.md step 10, which records the amend receipt, and return to step 3. After any other verdict, stop with `PLAN-BUILD: CHECKPOINT (<next todo>; <the verdict>)`; its Next is `plan-loop` on the plan path, then "resume this plan".
+
+A resume after the writer's refresh reports `sliceReview` beside `SPEC_CHANGED`. SKILL.md step 3 sends it here first, so the slice review runs again. When the host refuses either launch, stop as step 10's Refused launch says.
+
+When `sliceStart` is true, the coordinator checks two stop rules:
 
 - **Stop slice.** The slice before `nextSlice` is the request's stop slice. "Build slice S1" and "build through slice S2" name it. "The next slice" means the slice of `nextTodo` when the request arrives. A request that names no slice has none. After a compaction that lost the request, the slice just built is the stop slice.
 - **Branch.** The slice about to start, `nextSlice` on a resume, names a branch, and `git branch --show-current` prints another. "On the current branch" in the request turns this rule off.
