@@ -1664,7 +1664,32 @@ function validateSlices(ctx: Context, plan: ParsedPlan): void {
     if (s.name === "") err(ctx, "SLICE", s.line, `Slice ${s.id} needs a name`);
     if (s.test === "") err(ctx, "SLICE", s.line, `Slice ${s.id} needs an independent test`);
     if (s.waves.length === 0) err(ctx, "SLICE", s.line, `Slice ${s.id} has no wave`);
+    if (s.todos.length > MAX_SLICE_TODOS) {
+      err(ctx, "SLICE_SIZE", s.line, `Slice ${s.id} holds ${s.todos.length} todos; a slice holds at most ${MAX_SLICE_TODOS}, so split it`);
+    }
   }
+}
+
+/** The most todos one slice may hold, so one review round can cover it. */
+const MAX_SLICE_TODOS = 12;
+
+/**
+ * The slice a review round covers now: walking T0 and then the waves in
+ * order, the slice of the first todo without a Done box, with T0 counting as
+ * S1, or the last slice when every todo is Done. Null for a plan without slices.
+ */
+export function planScope(plan: ParsedPlan): string | null {
+  if (plan.slices.length === 0) return null;
+  const last = plan.slices[plan.slices.length - 1].id;
+  const done = (id: string): boolean => plan.todos.find((t) => t.id === id)?.box === "Done";
+  if (plan.todos.some((t) => t.id === "T0") && !done("T0")) return plan.slices[0].id;
+  for (const wave of plan.waves) {
+    for (const id of wave.todos) {
+      if (id === "T0" || !plan.todos.some((t) => t.id === id) || done(id)) continue;
+      return sliceOf(plan, id)?.id ?? last;
+    }
+  }
+  return last;
 }
 
 /** The slice that holds a todo; undefined for T0, a final gate, or a plan without slices. */
@@ -1898,17 +1923,34 @@ function sliceTargets(plan: ParsedPlan): string[] {
   return [...new Set(plan.slices.map((s) => `slice:${s.id}`))];
 }
 
-/** The review targets every gate record must cover. */
-export function requiredTargets(plan: ParsedPlan, citations: Map<string, Citation>): string[] {
+/**
+ * What a review round covers: the todos, slices, and final gates whose targets
+ * it must hold. No scope is the whole plan. Scope S<k> holds S<k>'s todos (and
+ * T0 when k is 1), `slice:S<k>`, and the final gates only when S<k> is the last slice.
+ */
+function scopeParts(plan: ParsedPlan, scope?: string | null): { todos: Todo[]; slices: string[]; finals: boolean } {
+  if (!scope) return { todos: plan.todos, slices: sliceTargets(plan), finals: true };
+  const slice = plan.slices.find((s) => s.id === scope);
+  const first = plan.slices[0]?.id === scope;
+  const last = plan.slices[plan.slices.length - 1]?.id === scope;
+  const todos = plan.todos.filter((t) => (t.id === "T0" ? first : (slice?.todos.includes(t.id) ?? false)));
+  return { todos, slices: [`slice:${scope}`], finals: last };
+}
+
+/** One todo's review targets: its start, acceptance, QA, and each dependency. */
+function todoTargets(todo: Todo): string[] {
+  return [`${todo.id}.start`, `${todo.id}.acceptance`, `${todo.id}.qa`, ...todo.dependsOn.map((d) => `dep:${todo.id}:${d}`)];
+}
+
+/** The review targets a gate record must cover: the whole plan, or one slice and the shared text when `scope` names it. */
+export function requiredTargets(plan: ParsedPlan, citations: Map<string, Citation>, scope?: string | null): string[] {
+  const parts = scopeParts(plan, scope);
   const out: string[] = [];
   for (const r of [...plan.mustHave, ...plan.mustNotHave]) if (r.id) out.push(r.id);
   out.push(...behaviorTargets(plan));
-  for (const todo of plan.todos) {
-    out.push(`${todo.id}.start`, `${todo.id}.acceptance`, `${todo.id}.qa`);
-    for (const dep of todo.dependsOn) out.push(`dep:${todo.id}:${dep}`);
-  }
-  out.push(...sliceTargets(plan));
-  for (const final of plan.finals) out.push(`${final.id}.acceptance`);
+  for (const todo of parts.todos) out.push(...todoTargets(todo));
+  out.push(...parts.slices);
+  if (parts.finals) for (const final of plan.finals) out.push(`${final.id}.acceptance`);
   for (const flow of evidenceFlows(plan)) out.push(`flow:${flow}`);
   for (const c of citations.values()) if (c.kind === "external") out.push(`contract:${c.id}`);
   for (const letter of CHECK_LETTERS) out.push(`check:${letter}`);
@@ -2095,7 +2137,15 @@ function validateReview(
       }
     }
   }
-  const targets = requiredTargets(plan, citations);
+  // A record with a scope covers that slice and the shared text; one without covers the whole plan.
+  const scope = "scope" in g ? g.scope : undefined;
+  if (scope !== undefined && scope !== planScope(plan)) {
+    const want = planScope(plan);
+    err(ctx, "SCOPE", line, `gate record scope ${JSON.stringify(scope)} differs from the plan's scope ${want === null ? "(none: the plan has no slices)" : want}`);
+  }
+  // A scope that names no slice of the plan is already SCOPE; its record must still cover the whole plan.
+  const known = typeof scope === "string" && plan.slices.some((s) => s.id === scope);
+  const targets = requiredTargets(plan, citations, known ? scope : null);
   const uncovered = targets.filter((t) => !covered.has(t));
   for (const t of uncovered) ctx.gaps.push(`required target ${t} has no required obligation`);
 
@@ -2929,16 +2979,15 @@ function headAndDirty(root: string): { revision: string; dirty: string[] } {
 export function gateSkeleton(plan: ParsedPlan, root: string, planDigest: string): Record<string, unknown> {
   const index = plan.evidenceIndex;
   const citations = index && !("error" in index) && isObject(index.value) && Array.isArray(index.value.citations) ? index.value.citations.filter(isObject) : [];
+  const scope = planScope(plan);
+  const parts = scopeParts(plan, scope);
   const groups: string[][] = [];
   for (const r of [...plan.mustHave, ...plan.mustNotHave]) if (r.id) groups.push([r.id]);
   const behavior = behaviorTargets(plan);
   if (behavior.length > 0) groups.push(behavior);
-  for (const todo of plan.todos) {
-    groups.push([`${todo.id}.start`, `${todo.id}.acceptance`, `${todo.id}.qa`, ...todo.dependsOn.map((d) => `dep:${todo.id}:${d}`)]);
-  }
-  const slices = sliceTargets(plan);
-  if (slices.length > 0) groups.push(slices);
-  for (const final of plan.finals) groups.push([`${final.id}.acceptance`]);
+  for (const todo of parts.todos) groups.push(todoTargets(todo));
+  if (parts.slices.length > 0) groups.push(parts.slices);
+  if (parts.finals) for (const final of plan.finals) groups.push([`${final.id}.acceptance`]);
   for (const flow of evidenceFlows(plan)) groups.push([`flow:${flow}`]);
   for (const c of citations) if (c.kind === "external") groups.push([`contract:${str(c.id)}`]);
   for (const letter of CHECK_LETTERS) groups.push([`check:${letter}`]);
@@ -2947,6 +2996,8 @@ export function gateSkeleton(plan: ParsedPlan, root: string, planDigest: string)
     schemaVersion: SCHEMA_VERSION,
     round: Number(plan.frontmatter.review_round ?? 0) + 1,
     planDigest,
+    // Only a plan with slices gets a scope, so the skeleton of any other plan stays as it was.
+    ...(scope === null ? {} : { scope }),
     repository: { revision, dirty },
     sources: [],
     evidence: [],
@@ -3316,9 +3367,10 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
     const reviewCtx = mode === "resume" ? { ...ctx, errors: [] as Finding[] } : ctx;
     const review = validateReview(reviewCtx, plan, bundle, citations, digest, currentReader);
     if (mode === "resume") {
-      // Current-source drift is expected during a build; keep only record-shape errors.
+      // Current-source drift is expected during a build, and boxes move on after the approval,
+      // so the plan's scope may too; keep only record-shape errors.
       for (const e of reviewCtx.errors) {
-        if (e.code !== "SOURCE_DRIFT" && e.code !== "STALE_REVIEW") ctx.errors.push(e);
+        if (e.code !== "SOURCE_DRIFT" && e.code !== "STALE_REVIEW" && e.code !== "SCOPE") ctx.errors.push(e);
       }
     }
     result.expectedVerdict = review.expected;

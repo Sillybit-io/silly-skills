@@ -32,6 +32,7 @@ import {
   filePathWords,
   parsePlan,
   planIgnored,
+  planScope,
   qaLabels,
   requiredCheckIds,
   requiredTargets,
@@ -675,6 +676,8 @@ type ScenarioOptions = {
   t1Checks?: unknown[];
   /** Runs after the plan and its review are written and before the baseline, such as to add an ignore rule. */
   beforeBaseline?: (root: string) => void;
+  /** Changes the gate record before it is written, such as to set a scope. */
+  mutateGate?: (g: Gate) => void;
 };
 
 function buildScenario(options: ScenarioOptions = {}) {
@@ -683,7 +686,7 @@ function buildScenario(options: ScenarioOptions = {}) {
     const changed = options.mutatePlan ? options.mutatePlan(t) : t;
     return options.t1Commit ? T1_COMMIT(changed) : changed;
   };
-  const text = reviewedPlan(root, { mutatePlan, obligations: options.obligations });
+  const text = reviewedPlan(root, { mutatePlan, obligations: options.obligations, mutateGate: options.mutateGate });
   const spec = specOf(root, text);
   const gateDigest = sha(canon(JSON.parse(read(root, GATE))));
   options.beforeBaseline?.(root);
@@ -1530,13 +1533,14 @@ describe("slices", () => {
     expect(notLast).not.toContain("Independent test");
   });
 
-  test("each slice is a review target, and --gate-skeleton puts them in one group", () => {
+  test("each slice is a review target, and --gate-skeleton holds the scope's slice in its own group", () => {
     const root = slicePlan();
     const plan = parsePlan(read(root, PLAN), read(root, EVIDENCE));
     expect(requiredTargets(plan, new Map()).filter((t) => t.startsWith("slice:"))).toEqual(["slice:S1", "slice:S2"]);
     const gate = JSON.parse(cli(root, "--gate-skeleton").stdout);
+    expect(gate.scope).toBe("S1");
     const groups = gate.obligations.map((o: Obligation) => o.targets).filter((t: string[]) => t.some((x) => x.startsWith("slice:")));
-    expect(groups).toEqual([["slice:S1", "slice:S2"]]);
+    expect(groups).toEqual([["slice:S1"]]);
     const uncovered = makeProject();
     reviewedPlan(uncovered, { mutatePlan: strategy(TWO) });
     const review = run(uncovered, ["--review"]);
@@ -1557,6 +1561,128 @@ describe("slices", () => {
     expect(requiredTargets(plan, new Map()).some((t) => t.startsWith("slice:"))).toBe(false);
     expect(plan.todos.map((t) => requiredCheckIds(t, plan))).toEqual(plan.todos.map((t) => requiredCheckIds(t)));
     expect(cli(root, "--todo", "T2").stdout).not.toContain("Slice:");
+  });
+
+  describe("slice scope", () => {
+    /** Marks the given todos Done in a plan's text. */
+    const done =
+      (ids: string[]) =>
+      (t: string): string =>
+        ids.reduce((text, id) => text.replace(new RegExp(`(### ${id} — [^\\n]+\\n\\n)- \\[ \\] Open`), "$1- [x] Done"), t);
+    const twoSlices = (ids: string[]) => (t: string) => done(ids)(strategy(TWO)(t));
+    const FINALS = ["F1.acceptance", "F2.acceptance", "F3.acceptance", "F4.acceptance"];
+    const SHARED = ALL_TARGETS.filter((t) => !/^(T\d|dep:|F\d)/.test(t));
+    const S1_TARGETS = [...SHARED, "T0.start", "T0.acceptance", "T0.qa", "T1.start", "T1.acceptance", "T1.qa", "dep:T1:T0", "slice:S1"];
+    const S2_TARGETS = [...SHARED, "T2.start", "T2.acceptance", "T2.qa", "dep:T2:T1", "slice:S2", ...FINALS];
+    const BOTH = [...ALL_TARGETS, "slice:S1", "slice:S2"];
+    const covering = (targets: string[]): Obligation[] => [
+      { id: "O1", targets, evidenceIds: ["C1", "P1"], observed: "traced", plannedQa: "Q1", status: "verified" },
+    ];
+    const scoped = (scope: string) => (g: Gate) => {
+      (g as Record<string, unknown>).scope = scope;
+    };
+    const skeleton = (ids: string[]) => {
+      const root = makeProject();
+      writePlan(root, planText(root, { mutate: twoSlices(ids) }));
+      const gate = JSON.parse(cli(root, "--gate-skeleton").stdout);
+      return { scope: gate.scope, targets: gate.obligations.flatMap((o: Obligation) => o.targets).sort() };
+    };
+    /** A two-slice plan whose wave 2 holds T2 and `extra` more todos, so S2 holds 1 + extra todos. */
+    const bigSlice = (extra: number): string => {
+      const ids = Array.from({ length: extra }, (_, i) => `T${i + 3}`);
+      const todos = ids
+        .map(
+          (id) =>
+            `### ${id} — Add flag part ${id}\n\n- [ ] Open\n- Do: add a part.\n- Must not: change register.\n- Closes gap: G2.\n- Depends on: T1.\n- References: \`src/app.ts:1-3\`.\n- Acceptance: \`bun test\` passes.\n- QA scenario: happy — works; failure — unknown flag.\n- Strict: no.\n- Commit: no.\n\n`,
+        )
+        .join("");
+      const root = makeProject();
+      const mutate = (t: string) =>
+        strategy(TWO)(t)
+          .replace("- Wave 2: T2 — needs T1", `- Wave 2: ${["T2", ...ids].join(", ")} — needs T1`)
+          .replace("## Final verification wave", `${todos}## Final verification wave`);
+      writePlan(root, planText(root, { mutate }));
+      return root;
+    };
+
+    test("planScope and the skeleton follow the first open todo: T0 counts as S1, and all Done gives the last slice", () => {
+      expect(skeleton([])).toEqual({ scope: "S1", targets: [...S1_TARGETS].sort() });
+      expect(skeleton(["T0", "T1"])).toEqual({ scope: "S2", targets: [...S2_TARGETS].sort() });
+      expect(skeleton(["T0", "T1", "T2"])).toEqual({ scope: "S2", targets: [...S2_TARGETS].sort() });
+      // T0 open keeps S1 even when T1 is Done.
+      expect(skeleton(["T1"]).scope).toBe("S1");
+      expect(planScope(parsePlan(planText(makeProject(), { mutate: done(["T0", "T1"]) })))).toBe(null);
+      const plain = makeProject();
+      writePlan(plain, planText(plain));
+      expect("scope" in JSON.parse(cli(plain, "--gate-skeleton").stdout)).toBe(false);
+    });
+
+    test("requiredTargets with a scope holds that slice's todos, T0 only in S1, and the final gates only in the last slice", () => {
+      const root = makeProject();
+      const plan = parsePlan(planText(root, { mutate: strategy(TWO) }), read(root, EVIDENCE));
+      expect(requiredTargets(plan, new Map(), "S1").sort()).toEqual(S1_TARGETS.filter((t) => !t.startsWith("contract:")).sort());
+      expect(requiredTargets(plan, new Map(), "S2").sort()).toEqual(S2_TARGETS.filter((t) => !t.startsWith("contract:")).sort());
+      expect(requiredTargets(plan, new Map(), null)).toEqual(requiredTargets(plan, new Map()));
+      expect(requiredTargets(plan, new Map())).toContain("slice:S2");
+    });
+
+    test("an S2-scoped OKAY round on the S1-Done plan is gate eligible; the same record without a scope is not", () => {
+      const root = makeProject();
+      reviewedPlan(root, { mutatePlan: twoSlices(["T0", "T1"]), obligations: covering(S2_TARGETS), mutateGate: scoped("S2") });
+      write(root, REVIEWS, read(root, REVIEWS).replace("**Scope:** whole plan;", "**Scope:** slice S2 and shared text;"));
+      const result = run(root, ["--review"]);
+      expect(result.errors).toEqual([]);
+      expect(result.gaps).toEqual([]);
+      expect(result.gateEligible).toBe(true);
+
+      const unscoped = makeProject();
+      reviewedPlan(unscoped, { mutatePlan: twoSlices(["T0", "T1"]), obligations: covering(S2_TARGETS) });
+      const whole = run(unscoped, ["--review"]);
+      expect(whole.gaps).toContain("required target T0.start has no required obligation");
+      expect(whole.gaps).toContain("required target slice:S1 has no required obligation");
+      expect(whole.gateEligible).toBe(false);
+    });
+
+    test("an unscoped record that covers both slices is gate eligible, fresh and with S1 Done", () => {
+      for (const ids of [[], ["T0", "T1"]]) {
+        const root = makeProject();
+        reviewedPlan(root, { mutatePlan: twoSlices(ids), obligations: covering(BOTH) });
+        const result = run(root, ["--review"]);
+        expect(result.errors).toEqual([]);
+        expect(result.gateEligible).toBe(true);
+      }
+    });
+
+    test("a scope that differs from the plan's is SCOPE in review mode; resume mode skips it", () => {
+      const root = makeProject();
+      reviewedPlan(root, { mutatePlan: twoSlices(["T0", "T1"]), obligations: covering(BOTH), mutateGate: scoped("S1") });
+      const p = cli(root, "--review", "--json");
+      expect(p.status).toBe(1);
+      const result = JSON.parse(p.stdout);
+      expect(codes(result)).toEqual(["SCOPE"]);
+      expect(result.errors[0].message).toBe('gate record scope "S1" differs from the plan\'s scope S2');
+      expect(result.gateEligible).toBe(false);
+
+      const plain = makeProject();
+      reviewedPlan(plain, { mutateGate: scoped("S1") });
+      expect(codes(run(plain, ["--review"]))).toEqual(["SCOPE"]);
+
+      // Approved at S1 while T0 and T1 were open; the build has since moved the boxes to S2.
+      const build = buildScenario({ mutatePlan: strategy(TWO), obligations: covering(BOTH), mutateGate: scoped("S1"), t1Checks: [...PASSING, check("slice:S1")] });
+      const resume = run(build.root, ["--review", "--resume"]);
+      expect(resume.errors).toEqual([]);
+      expect(resume.resumeEligible).toBe(true);
+      expect(resume.nextTodo).toBe("T2");
+    });
+
+    test("a slice that holds more than 12 todos is SLICE_SIZE", () => {
+      expect(codes(run(bigSlice(11)))).toEqual([]);
+      const root = bigSlice(12);
+      expect(codes(run(root))).toEqual(["SLICE_SIZE"]);
+      const p = cli(root);
+      expect(p.status).toBe(1);
+      expect(p.stdout).toContain("Slice S2 holds 13 todos; a slice holds at most 12, so split it");
+    });
   });
 });
 
