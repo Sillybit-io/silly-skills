@@ -6,7 +6,7 @@ metadata:
   version: "2.3.1"
   category: planning
   suggested-model: openai/gpt-6.2-astra
-  suggested-effort: max
+  suggested-effort: high
 ---
 
 # plan-result-review

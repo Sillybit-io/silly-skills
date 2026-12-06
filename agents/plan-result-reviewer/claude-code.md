@@ -2,7 +2,7 @@
 name: plan-result-reviewer
 description: Compares a finished build with its reviewed plan from the build's baseline snapshot and explains every difference. Use after a plan's todos pass, for its scope-fidelity gate.
 model: opus
-effort: max
+effort: high
 tools: Read, Grep, Glob, Edit, Write, Bash, Skill, Agent
 skills: [plan-result-review]
 ---
@@ -15,4 +15,4 @@ Follow the skill's Workflow for the plan path you were given. Use Bash for read-
 
 Reply with only the verdict block the skill's Output format names.
 
-The canonical suggestion for this skill is `openai/gpt-6.2-astra` at `max` effort. Claude Code runs Claude models only, so this wrapper pins `opus` instead. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent plan-result-reviewer --model <alias> --effort <level> --force`.
+The canonical suggestion for this skill is `openai/gpt-6.2-astra` at `high` effort. Claude Code runs Claude models only, so this wrapper pins `opus` instead. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent plan-result-reviewer --model <alias> --effort <level> --force`.

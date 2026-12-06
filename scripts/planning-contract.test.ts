@@ -9,6 +9,9 @@
  * skill-count test are updated, without hiding a real catalogue failure: the
  * full `bun run validate` still checks those.
  *
+ * The `suggested effort` test checks each planning skill's suggested effort
+ * against its docs/personas.md row and its persona's OpenCode model variant.
+ *
  * The two `reviewed replies` tests check that the approved replies of
  * plan-review and plan-loop tell the owner to start the build in a new session.
  *
@@ -38,7 +41,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePlan, requiredCheckIds, validatePlan } from "./validate-plan.ts";
-import { CATEGORIES, FOOTER, validate } from "./validate.ts";
+import { CATEGORIES, FOOTER, parseFrontmatter, validate } from "./validate.ts";
 
 const repo = join(import.meta.dir, "..");
 const dirs: string[] = [];
@@ -153,6 +156,40 @@ describe("SKILL.md byte budget", () => {
       expect({ skill, bytes, cap, withinCap: bytes <= cap }).toEqual({ skill, bytes, cap, withinCap: true });
     });
   }
+});
+
+/**
+ * Compares each planning skill's `metadata.suggested-effort` with its row in
+ * docs/personas.md's suggested-model table and with the `#<variant>` its
+ * persona's OpenCode model carries. A skill without an effort has `none set`
+ * in its row and no variant. Returns one line per difference.
+ */
+function effortDifferences(): string[] {
+  const rows = new Map<string, string>();
+  for (const line of readFileSync(join(repo, "docs/personas.md"), "utf8").split(/\r?\n/)) {
+    const row = /^\| (plan-[a-z-]+) \| [^|]+ \| ([^|]+) \|$/.exec(line);
+    if (row) rows.set(row[1], row[2].trim());
+  }
+  const differences: string[] = [];
+  const planning = readdirSync(join(repo, "skills/planning")).filter((n) => existsSync(join(repo, "skills/planning", n, "SKILL.md")));
+  for (const skill of planning.sort()) {
+    const lines = readFileSync(join(repo, "skills/planning", skill, "SKILL.md"), "utf8").split(/\r?\n/);
+    const effort = parseFrontmatter(lines).nested.metadata?.["suggested-effort"];
+    const row = rows.get(skill);
+    if (row === undefined) differences.push(`${skill}: no docs/personas.md row`);
+    else if (row !== (effort ?? "none set")) differences.push(`${skill}: docs/personas.md says ${row}, not ${effort ?? "none set"}`);
+    for (const persona of personasFor(skill)) {
+      const path = join(repo, "agents", persona, "opencode.md");
+      const model = parseFrontmatter(readFileSync(path, "utf8").split(/\r?\n/), { permissionList: true }).top.model ?? "";
+      const variant = model.includes("#") ? model.slice(model.indexOf("#") + 1) : undefined;
+      if (variant !== effort) differences.push(`${persona}: opencode.md variant is ${variant ?? "none"}, not ${effort ?? "none"}`);
+    }
+  }
+  return differences;
+}
+
+test("suggested effort: each planning skill's effort matches its docs/personas.md row and its OpenCode model variant", () => {
+  expect(effortDifferences()).toEqual([]);
 });
 
 /** The reply a skill gives when a plan is approved, by the verdict line it starts with. */
