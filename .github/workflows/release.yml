@@ -159,6 +159,10 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
+      # The tests run the pinned ast-grep and lefthook binaries from
+      # node_modules, so install the locked dependencies first, as CI does.
+      - run: bun install --frozen-lockfile
+
       # 5. A broken tree never becomes a release.
       - run: bun run validate
       #    GitHub's Ubuntu images turn on AppArmor's user-namespace restriction,
