@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-07
+
 ### Added
 
 - `quality-gates` 0.1.0: sets up deterministic checks in an existing project. It runs `scripts/detect.ts`, which needs tokei, and stops when tokei is missing or the project already has lefthook, husky, or pre-commit. It shows one table of gaps, with each new tool's source, licence, maintainer, and exact version, and writes files only after the owner's yes, row by row: `lefthook.yml` with check-only commit hooks, the branch, file, and commit message guards, one `check` and one `fix` command, `.github/workflows/quality.yml` with actions pinned to commits, an ast-grep rule pack against narrating comments, emoji, debug leftovers, and new suppressions, and a rules block of at most 1024 bytes. It keeps every tool the project already has. It installs nothing and runs no hook, check, or `lefthook install`: it ends with the owner's commands, in order. Six references cover the cross-cutting rows and TypeScript and JavaScript, Python, Swift, Go, and Rust, each with how to record problems that exist before the setup, so only new ones fail. New-project setup, a secret scan, and edit-time agent hooks are not part of it.
