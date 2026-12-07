@@ -95,6 +95,14 @@ type Lang = {
   quote: (text: string, at: number) => Quote | null;
   /** True when `<<WORD` opens a here-document. */
   heredoc?: boolean;
+  /** True when JSX elements hold display text, as in .jsx and .tsx files. */
+  jsx?: boolean;
+  /** The character before a `#` line token that lets it open a comment; without it, only whitespace does. */
+  hashAfter?: RegExp;
+  /** True when a script may start with a `#!` interpreter line. */
+  shebang?: boolean;
+  /** The text right before a name that makes it a declaration, not a call, such as `def `. */
+  declares?: RegExp;
   keyword: RegExp;
   suppress: RegExp;
   /** A suppression attribute; its `body` group may hold a `reason = "..."`. */
@@ -145,26 +153,38 @@ function rustQuote(text: string, at: number): Quote | null {
 
 const SWIFT_INTERP: Interp = { open: "\\(", close: ")", nest: ["(", ")"] };
 
+/**
+ * JavaScript's keywords and reserved words. TypeScript adds its own
+ * declaration words, which JavaScript does not reserve.
+ */
+const JS_WORDS =
+  "as async await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield";
+const TS_WORDS = "abstract accessor declare keyof module namespace override readonly type";
+const JS_SHAPE = /^(const|let|var)\s+\S+\s*[:=]|^import\s.*(\bfrom\b|["'])/;
 const JS: Lang = {
   line: ["//"],
   block: C_BLOCK,
+  shebang: true,
   quote: quotes(q("`", { multiline: true, interp: { open: "${", close: "}", nest: ["{", "}"] } }), q('"'), q("'")),
-  keyword: keywords(
-    /^(const|let|var)\s+\S+\s*[:=]|^import\s.*(\bfrom\b|["'])/,
-    "as async await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try type typeof var void while with yield",
-  ),
+  keyword: keywords(JS_SHAPE, JS_WORDS),
   suppress: /(?<![\w-])(biome-ignore(?:-all|-start|-end)?|eslint-disable(?:-next-line|-line)?|@ts-ignore|@ts-expect-error|@ts-nocheck|ast-grep-ignore)(?![\w-])/,
   stop: /(?:^|[;{})])\s*(?<at>debugger)\s*(?:[;}]|$)/,
   print: /\b(?<at>console)\s*\.\s*(?:log|debug|info|trace|dir|table)\s*\(/,
 };
+const TS: Lang = { ...JS, keyword: keywords(JS_SHAPE, `${JS_WORDS} ${TS_WORDS}`) };
+const JSX: Lang = { ...JS, jsx: true };
+const TSX: Lang = { ...TS, jsx: true };
 const PYTHON: Lang = {
   line: ["#"],
+  hashAfter: /[\s\S]/,
+  shebang: true,
   quote: pythonQuote,
   keyword: keywords(
     /^from\s+\S+\s+import\b/,
-    "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield",
+    "False None True and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return try type while with yield",
   ),
   suppress: /(?<![\w-])(noqa|type:\s*ignore|ast-grep-ignore)(?![\w-])/,
+  declares: /\bdef\s+$/,
   stop: /(?<![\w.])(?<at>breakpoint\s*\(|i?pdb\s*\.\s*set_trace\s*\()/,
   print: /(?<![\w.])(?<at>print)\s*\(/,
 };
@@ -172,12 +192,14 @@ const SWIFT: Lang = {
   line: ["//"],
   block: C_BLOCK,
   nests: true,
+  shebang: true,
   quote: quotes(q('"""', { multiline: true, interp: SWIFT_INTERP }), q('"', { interp: SWIFT_INTERP })),
   keyword: keywords(
     null,
-    "Any Self as associatedtype await borrowing break case catch class consuming continue default defer deinit do else enum extension fallthrough false fileprivate for func guard if import in init inout internal is let nil nonisolated open operator precedencegroup private protocol public repeat rethrows return self static struct subscript super switch throw throws true try typealias var where while",
+    "Any Self actor as associatedtype await borrowing break case catch class consuming continue convenience default defer deinit didSet do dynamic else enum extension fallthrough false fileprivate final for func guard if import in indirect infix init inout internal is lazy let macro mutating nil nonisolated nonmutating open operator optional override package postfix precedencegroup prefix private protocol public repeat required rethrows return self static struct subscript super switch throw throws true try typealias unowned var weak where while willSet",
   ),
   suppress: /(?<![\w-])(swiftlint:disable(?::next|:this|:previous)?|swift-format-ignore(?:-file)?|ast-grep-ignore)(?![\w-])/,
+  declares: /\bfunc\s+$/,
   stop: /\b(?<at>raise)\s*\(\s*SIGTRAP\s*\)/,
   print: /(?<![\w.])(?<at>print|debugPrint|dump)\s*\(/,
 };
@@ -190,6 +212,7 @@ const GO: Lang = {
     "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var",
   ),
   suppress: /(?<![\w-])(nolint|ast-grep-ignore)(?![\w-])/,
+  declares: /\bfunc\s*(?:\([^()]*\)\s*)?$/,
   stop: /\b(?<at>runtime)\s*\.\s*Breakpoint\s*\(/,
   print: /(?<![\w.])(?<at>fmt\s*\.\s*Print(?:ln|f)?|print(?:ln)?)\s*\(/,
 };
@@ -197,40 +220,62 @@ const RUST: Lang = {
   line: ["//"],
   block: C_BLOCK,
   nests: true,
+  shebang: true,
   quote: rustQuote,
   keyword: keywords(
     null,
-    "Self as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self static struct super trait true type unsafe use where while",
+    "Self as async await break const continue crate dyn else enum extern false fn for if impl in let loop macro_rules match mod move mut pub ref return self static struct super trait true type union unsafe use where while",
   ),
   suppress: AST_GREP,
   attribute: /#!?\[\s*allow\s*\((?<body>[^)]*)\)\s*\]/,
   stop: /\b(?<at>dbg)!\s*[([{]/,
   print: /\b(?<at>e?print(?:ln)?)!\s*[([{]/,
 };
+/**
+ * A shell command begins at a line start or after `;`, `&`, `|`, `(`, `{`,
+ * `!`, or a reserved word that a command follows. A name followed by `()`
+ * defines a function instead.
+ */
+const SHELL_COMMAND = String.raw`(?:^|[;&|()!]|(?<!\$)\{|(?<![\w$-])(?:then|do|else|elif|if|while|until|time)(?![\w-]))[ \t]*`;
 /** Shell strings span lines; ANSI-C quotes take escapes. */
 const SHELL: Lang = {
   line: ["#"],
+  hashAfter: /[\s;&|()<>]/,
+  shebang: true,
   quote: quotes(q("$'", { multiline: true }), q('"', { multiline: true }), q("'", { escape: false, multiline: true })),
   heredoc: true,
-  keyword: keywords(/^(local|export)\s+\w+=|^set\s+-/, "case coproc do done elif else esac exit fi for function if in return select shift then time unset until while"),
+  keyword: keywords(
+    /^(local|export)\s+\w+=|^set\s+-/,
+    "case coproc declare do done elif else esac exit export fi for function if in local readonly return select shift then time typeset unset until while",
+  ),
   suppress: AST_GREP,
+  declares: /\bfunction\s+$/,
   stop: null,
-  print: /^[ \t]*(?<at>echo|printf)\b/,
+  print: new RegExp(`${SHELL_COMMAND}(?<at>echo|printf)(?![\\w-])(?![ \\t]*\\()`),
 };
 const YAML: Lang = { line: ["#"], quote: quotes(q('"'), q("'", { escape: false })), keyword: /^-?\s*[\w.-]+:(\s+\S+)?$/, suppress: AST_GREP, stop: null, print: null };
 const TOML: Lang = {
   line: ["#"],
+  hashAfter: /[\s\S]/,
   quote: quotes(q('"""', { multiline: true }), q("'''", { escape: false, multiline: true }), q('"'), q("'", { escape: false })),
   keyword: /^\[[\w.-]+\]$|^[\w.-]+\s*=\s*\S/,
   suppress: AST_GREP,
   stop: null,
   print: null,
 };
-const CSS: Lang = { line: [], block: C_BLOCK, quote: quotes(q('"'), q("'")), keyword: /^@(media|import|supports|keyframes)\b/, suppress: AST_GREP, stop: null, print: null };
+const CSS: Lang = {
+  line: [],
+  block: C_BLOCK,
+  quote: quotes(q('"'), q("'")),
+  keyword: /^@(charset|container|counter-style|font-face|font-feature-values|font-palette-values|import|keyframes|layer|media|namespace|page|property|scope|starting-style|supports)\b/,
+  suppress: AST_GREP,
+  stop: null,
+  print: null,
+};
 const HTML: Lang = { line: [], block: ["<!--", "-->"], quote: quotes(q('"', { escape: false })), keyword: /^<\/?[a-zA-Z][\w-]*(\s|>|\/>|$)/, suppress: AST_GREP, stop: null, print: null };
 
 const LANGS: Record<string, Lang> = {
-  ".ts": JS, ".tsx": JS, ".mts": JS, ".cts": JS, ".js": JS, ".jsx": JS, ".mjs": JS, ".cjs": JS,
+  ".ts": TS, ".tsx": TSX, ".mts": TS, ".cts": TS, ".js": JS, ".jsx": JSX, ".mjs": JS, ".cjs": JS,
   ".py": PYTHON, ".swift": SWIFT, ".go": GO, ".rs": RUST,
   ".sh": SHELL, ".bash": SHELL, ".zsh": SHELL,
   ".yml": YAML, ".yaml": YAML, ".toml": TOML, ".css": CSS, ".html": HTML, ".htm": HTML,
@@ -594,12 +639,21 @@ function closes(text: string, from: number, quote: Quote): boolean {
   return false;
 }
 
-/** A comment token counts at the start, after whitespace, or, for a slash token, after anything but a colon or a backslash. */
-function tokenAt(text: string, at: number, token: string): boolean {
+/**
+ * A comment token counts at the start, after whitespace, or, for a slash
+ * token, after anything but a colon or a backslash. A `#` token counts after
+ * what its language allows: anywhere outside a string in Python and TOML,
+ * at a word start in shell.
+ */
+function tokenAt(text: string, at: number, token: string, lang: Lang): boolean {
   if (!text.startsWith(token, at)) return false;
   if (at === 0 || /\s/.test(text[at - 1])) return true;
+  if (token === "#") return lang.hashAfter?.test(text[at - 1]) ?? false;
   return token.startsWith("/") || token.startsWith("<") ? !/[:\\/]/.test(text[at - 1]) : false;
 }
+
+/** A `#!` interpreter line: line 1 of a script, `#!` then a path or a program name. Rust's `#![...]` is an inner attribute. */
+const SHEBANG = /^#![ \t]*[\w.~/-]/;
 
 /**
  * What is open where a line ends, innermost last: a string, code interpolated
@@ -610,7 +664,27 @@ type Frame =
   | { kind: "string"; quote: Quote }
   | { kind: "interp"; interp: Interp; depth: number }
   | { kind: "block"; depth: number; blank: boolean }
-  | { kind: "heredoc"; end: string; tabs: boolean };
+  | { kind: "heredoc"; end: string; tabs: boolean }
+  /** A JSX element: `depth` elements open, inside a tag or in the display text between tags. */
+  | { kind: "jsx"; depth: number; tag: boolean; closing: boolean };
+
+const JSX_EXPR: Interp = { open: "{", close: "}", nest: ["{", "}"] };
+const JSX_ATTR = q('"', { escape: false, multiline: true });
+/** A type parameter list in a .tsx file, `<T,>` or `<T extends U>`, which opens no element. */
+const TYPE_PARAMS = /<\s*[A-Za-z_$][\w$]*\s*(?:,|extends\b|>\s*\()/y;
+
+/**
+ * True when a `<` opens a JSX element: a name or `>` follows, and it stands
+ * where an expression starts, at the start of the code or after an operator,
+ * an opening bracket, `return`, or `=>`.
+ */
+function opensJsx(text: string, at: number, before: string): boolean {
+  if (!/[A-Za-z_$>]/.test(text[at + 1] ?? "")) return false;
+  TYPE_PARAMS.lastIndex = at;
+  if (TYPE_PARAMS.test(text)) return false;
+  const prior = before.trimEnd();
+  return prior === "" || /[(,=:?&|!{[;>]$/.test(prior) || /(?<![\w$.])(?:return|yield|default)$/.test(prior);
+}
 
 /** A line split into its code part, the same length as the text before any line comment, and its comment part. */
 type Split = { code: string; comment: string; starts: number[]; state: Frame[] };
@@ -683,6 +757,46 @@ function splitLine(text: string, lang: Lang, carried: Frame[]): Split {
       }
       continue;
     }
+    if (top?.kind === "jsx") {
+      // Tags and display text are masked; `{...}` holds code, and an attribute's string is masked as a string.
+      if (text[i] === "{") {
+        code += "{";
+        i++;
+        stack.push({ kind: "interp", interp: JSX_EXPR, depth: 0 });
+      } else if (top.tag && (text[i] === '"' || text[i] === "'")) {
+        code += text[i];
+        stack.push({ kind: "string", quote: { ...JSX_ATTR, open: text[i], close: text[i] } });
+        i++;
+      } else if (top.tag && (text.startsWith("/>", i) || text[i] === ">")) {
+        const selfClosing = text[i] === "/";
+        code += selfClosing ? "__" : "_";
+        i += selfClosing ? 2 : 1;
+        if (selfClosing || top.closing) top.depth--;
+        top.tag = false;
+        top.closing = false;
+        if (top.depth === 0) stack.pop();
+      } else if (!top.tag && text.startsWith("</", i)) {
+        code += "__";
+        i += 2;
+        top.tag = true;
+        top.closing = true;
+      } else if (!top.tag && text[i] === "<" && /[A-Za-z_$>]/.test(text[i + 1] ?? "")) {
+        code += "_";
+        i++;
+        top.depth++;
+        top.tag = true;
+      } else {
+        code += "_";
+        i++;
+      }
+      continue;
+    }
+    if (lang.jsx && text[i] === "<" && opensJsx(text, i, code)) {
+      code += "_";
+      i++;
+      stack.push({ kind: "jsx", depth: 1, tag: true, closing: false });
+      continue;
+    }
     if (top?.kind === "interp") {
       if (top.depth === 0 && text.startsWith(top.interp.close, i)) {
         code += top.interp.close;
@@ -700,14 +814,14 @@ function splitLine(text: string, lang: Lang, carried: Frame[]): Split {
       stack.push({ kind: "string", quote });
       continue;
     }
-    if (open !== "" && tokenAt(text, i, open)) {
+    if (open !== "" && tokenAt(text, i, open, lang)) {
       toComment(open);
       starts.push(comment.length);
       i += open.length;
       stack.push({ kind: "block", depth: 1, blank: true });
       continue;
     }
-    const token = lang.line.find((t) => tokenAt(text, i, t));
+    const token = lang.line.find((t) => tokenAt(text, i, t, lang));
     if (token !== undefined) {
       const at = comment.length;
       comment += text.slice(i);
@@ -740,48 +854,50 @@ const ATX = /^ {0,3}#{1,6}(\s|$)/;
 const UNDERLINE = /^ {0,3}(=+|-+)\s*$/;
 const BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const QUOTE_MARK = /^ {0,3}> ?/;
-const ITEM_MARK = /^ {0,3}([-*+]|\d{1,9}[.)])(?:[ \t]+|$)/;
+const ITEM_MARK = /^( {0,3})([-*+]|\d{1,9}[.)])( +|$)/;
 
-/** The block quote and list item marks a Markdown line opens with, as a key such as ">-", and the content after them. */
-function containers(t: string): { key: string; quotes: number; item: boolean; content: string } {
-  let key = "";
-  let quotes = 0;
-  let item = false;
-  let rest = t;
-  for (;;) {
-    const quote = QUOTE_MARK.exec(rest);
-    if (quote !== null) {
-      key += ">";
-      quotes++;
-      rest = rest.slice(quote[0].length);
-      continue;
-    }
-    const list = BREAK.test(rest) ? null : ITEM_MARK.exec(rest);
-    if (list === null) break;
-    key += /\d/.test(list[1]) ? "1" : list[1];
-    item = true;
-    rest = rest.slice(list[0].length);
-  }
-  return { key, quotes, item, content: rest };
+/** An open Markdown container: a block quote, or a list item whose content starts `indent` columns in. */
+type Container = { quote: true } | { quote: false; indent: number };
+
+/** A line with its tabs expanded to the next multiple of four columns, as Markdown reads indentation. */
+function expandTabs(t: string): string {
+  let out = "";
+  for (const ch of t) out += ch === "\t" ? " ".repeat(4 - (out.length % 4)) : ch;
+  return out;
 }
 
-/** The line with its first `n` block quote marks taken off, or null when it has fewer. */
-function unquote(t: string, n: number): string | null {
-  let rest = t;
-  for (let k = 0; k < n; k++) {
+/** The rest of a line after an open container, or null when the line does not continue it. A blank line continues a list item. */
+function within(rest: string, c: Container): string | null {
+  if (c.quote) {
     const quote = QUOTE_MARK.exec(rest);
-    if (quote === null) return null;
-    rest = rest.slice(quote[0].length);
+    return quote === null ? null : rest.slice(quote[0].length);
   }
-  return rest;
+  if (rest.trim() === "") return "";
+  return rest.search(/\S/) >= c.indent ? rest.slice(c.indent) : null;
+}
+
+/** The block quote or list item a line's rest opens, with the content after its mark, or null. */
+function opener(rest: string): { container: Container; rest: string } | null {
+  if (/^ {4}/.test(rest)) return null;
+  const quote = QUOTE_MARK.exec(rest);
+  if (quote !== null) return { container: { quote: true }, rest: rest.slice(quote[0].length) };
+  const item = BREAK.test(rest) ? null : ITEM_MARK.exec(rest);
+  if (item === null) return null;
+  const mark = item[1].length + item[2].length;
+  const after = rest.slice(item[0].length);
+  // An empty item, or content indented five or more, starts its content one column after the mark.
+  if (after.trim() === "" || item[3].length >= 5) return { container: { quote: false, indent: mark + 1 }, rest: rest.slice(mark + 1) };
+  return { container: { quote: false, indent: item[0].length }, rest: after };
 }
 
 /**
  * Sorts the lines of a Markdown file into blank, heading, and other lines.
  * A heading is an ATX heading or the text above a setext underline, also in
- * a block quote or list item. An underline counts only in its paragraph's
- * container. Front matter and fenced code hold none; a fence closes with its
- * own mark, at least as long, or with its block quote.
+ * a block quote or list item. Each line first continues the open containers:
+ * a block quote by its mark, a list item by its content indentation. An
+ * underline counts only when it continues every container of its paragraph,
+ * never as a lazy continuation line. Front matter and fenced code hold none;
+ * a fence closes with its own mark, at least as long, or with its container.
  */
 function markdownLines(text: string): Line[] {
   const all = splitLines(text);
@@ -791,38 +907,58 @@ function markdownLines(text: string): Line[] {
     const end = all.findIndex((t, j) => j > 0 && /^(---|\.\.\.)\s*$/.test(t));
     if (end !== -1) i = end + 1;
   }
-  let fence: { mark: string; quotes: number } | null = null;
+  let stack: Container[] = [];
+  let fence: { mark: string; depth: number } | null = null;
   let paragraph: number[] = [];
-  let paraKey = "";
   for (; i < all.length; i++) {
-    const t = all[i];
+    let rest = expandTabs(all[i]);
+    let matched = 0;
+    for (const c of stack) {
+      const inner = within(rest, c);
+      if (inner === null) break;
+      rest = inner;
+      matched++;
+    }
     if (fence !== null) {
-      const inner = unquote(t, fence.quotes);
-      if (inner !== null) {
-        const close = /^\s*(`{3,}|~{3,})\s*$/.exec(inner)?.[1];
+      if (matched >= fence.depth) {
+        const close = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(rest)?.[1];
         if (close !== undefined && close[0] === fence.mark[0] && close.length >= fence.mark.length) fence = null;
         continue;
       }
       fence = null;
     }
-    const { key, quotes, item, content } = containers(t);
-    const mark = FENCE.exec(content)?.[1];
-    if (item || content.trim() === "" || mark !== undefined) paragraph = [];
-    if (mark !== undefined) fence = { mark, quotes };
-    else if (content.trim() === "") continue;
-    else if (ATX.test(content)) {
+    const opened: Container[] = [];
+    for (let next = opener(rest); next !== null; next = opener(rest)) {
+      opened.push(next.container);
+      rest = next.rest;
+    }
+    const mark = FENCE.exec(rest)?.[1];
+    if (opened.length === 0 && matched < stack.length) {
+      // A lazy line continues a paragraph without its containers; it can never underline it.
+      if (paragraph.length > 0 && rest.trim() !== "" && mark === undefined && !ATX.test(rest) && !BREAK.test(rest)) {
+        paragraph.push(i);
+        continue;
+      }
+      stack = stack.slice(0, matched);
+      paragraph = [];
+    }
+    if (opened.length > 0) {
+      stack = [...stack.slice(0, matched), ...opened];
+      paragraph = [];
+    }
+    if (rest.trim() === "") paragraph = [];
+    else if (mark !== undefined) {
+      fence = { mark, depth: stack.length };
+      paragraph = [];
+    } else if (ATX.test(rest)) {
       lines[i].kind = "heading";
       paragraph = [];
-    } else if (paragraph.length > 0 && key === paraKey && UNDERLINE.test(content)) {
+    } else if (paragraph.length > 0 && UNDERLINE.test(rest)) {
       for (const j of paragraph) lines[j].kind = "heading";
       paragraph = [];
-    } else if (BREAK.test(content)) paragraph = [];
-    else if (paragraph.length > 0 && paraKey.startsWith(key)) paragraph.push(i);
-    else if (/^ {4}/.test(content)) paragraph = [];
-    else {
-      paragraph = [i];
-      paraKey = key;
-    }
+    } else if (BREAK.test(rest)) paragraph = [];
+    else if (paragraph.length > 0) paragraph.push(i);
+    else if (!/^ {4}/.test(rest)) paragraph = [i];
   }
   return lines;
 }
@@ -838,7 +974,7 @@ function classify(text: string, lang: Lang | null, markdown: boolean): Line[] {
     const startsInBlock = state.at(-1)?.kind === "block";
     let kind: Kind = "code";
     let parts: Pick<Split, "code" | "comment" | "starts"> = { code: t, comment: "", starts: [] };
-    if (i === 0 && s.startsWith("#!")) {
+    if (i === 0 && lang?.shebang === true && SHEBANG.test(t)) {
       kind = "shebang";
       parts = { code: "", comment: "", starts: [] };
     } else if (lang !== null) {
@@ -979,15 +1115,22 @@ function stream(lines: Line[]): Stream {
 }
 
 /** A match on the code stream: the lines it spans, from its `at` group, or its start, to its end. */
-type Span = { from: number; to: number; match: RegExpExecArray };
+type Span = { from: number; to: number; at: number; match: RegExpExecArray };
 
 function spans(s: Stream, pattern: RegExp): Span[] {
   const out: Span[] = [];
   for (const m of s.text.matchAll(new RegExp(pattern.source, "gmd"))) {
     const at = m.indices?.groups?.at?.[0] ?? m.index;
-    out.push({ from: s.lineOf(at), to: s.lineOf(m.index + Math.max(m[0].length - 1, 0)), match: m });
+    out.push({ from: s.lineOf(at), to: s.lineOf(m.index + Math.max(m[0].length - 1, 0)), at, match: m });
   }
   return out;
+}
+
+/** The spans of a call pattern that are calls: a name that a declaration keyword stands before, such as `def breakpoint():`, is defined, not called. */
+function calls(s: Stream, pattern: RegExp | null, lang: Lang): Span[] {
+  if (pattern === null) return [];
+  const { declares } = lang;
+  return spans(s, pattern).filter((span) => declares === undefined || !declares.test(s.text.slice(Math.max(0, span.at - 200), span.at)));
 }
 
 /** The line a span is reported on when one of its lines is new: its first line when new, else its first new line. */
@@ -1019,7 +1162,8 @@ function attributeUnexplained(s: Stream, span: Span, lines: Line[]): boolean {
 }
 
 const emojiSite = (line: Line): boolean => line.kind === "comment" || line.kind === "directive" || line.kind === "licence" || line.kind === "heading";
-const readsAsCode = (note: string, lang: Lang): boolean => note !== "" && !DOC_TAG.test(note) && (/[;{})]$/.test(note) || lang.keyword.test(note));
+/** A doc tag such as `@param x` is prose, except in CSS, where `@media` and its kin open rules. */
+const readsAsCode = (note: string, lang: Lang): boolean => note !== "" && (lang === CSS || !DOC_TAG.test(note)) && (/[;{})]$/.test(note) || lang.keyword.test(note));
 
 type Profile = { comments: number; nonBlank: number; prints: boolean; emoji: boolean };
 
@@ -1030,7 +1174,7 @@ function profile(lines: Line[], lang: Lang | null): Profile {
     if (line.kind === "comment") p.comments++;
     if (emojiSite(line) && EMOJI.test(line.text)) p.emoji = true;
   }
-  if (lang?.print) p.prints = spans(stream(lines), lang.print).length > 0;
+  if (lang?.print) p.prints = calls(stream(lines), lang.print, lang).length > 0;
   return p;
 }
 
@@ -1086,7 +1230,7 @@ function fileHits(c: Changed, baseline: Snapshot, ctx: Context, neighbours: (pat
     const isNew = new Set(c.newLines);
     const code = stream(lines);
     const stops = new Set<number>();
-    for (const span of lang.stop === null ? [] : spans(code, lang.stop)) {
+    for (const span of calls(code, lang.stop, lang)) {
       const n = newLineOf(span, isNew);
       if (n !== null && !stops.has(n)) {
         stops.add(n);
@@ -1094,7 +1238,7 @@ function fileHits(c: Changed, baseline: Snapshot, ctx: Context, neighbours: (pat
       }
     }
     const prints = new Set<number>();
-    for (const span of lang.print === null || printsAllowed ? [] : spans(code, lang.print)) {
+    for (const span of printsAllowed ? [] : calls(code, lang.print, lang)) {
       const n = newLineOf(span, isNew);
       if (n !== null && !stops.has(n) && !prints.has(n)) {
         prints.add(n);

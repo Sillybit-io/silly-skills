@@ -833,3 +833,129 @@ describe("slop-scan leaves binary files out wherever it profiles bytes", () => {
     expect([isBinary(Buffer.from("text\n")), isBinary(binary), isBinary(Buffer.concat([Buffer.alloc(8000, 97), Buffer.from([0])]))]).toEqual([false, true, false]);
   });
 });
+
+describe("slop-scan reports a debug call, not a declaration or display text", () => {
+  const clean = (root: string): void => expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
+
+  test.each([
+    ["tool.py", "x = 1", ["def breakpoint():", "    return None", "async def print(value):", "    return value"]],
+    ["main.go", "package main", ["func print(v any) {}", "func (r *R) println(v any) {}"]],
+    ["app.swift", "let a = 1", ["func print(_ value: Any) {}", "func dump(_ value: Any) {}"]],
+    ["run.sh", "x=1", ["echo() { :; }", "function printf { :; }", "printf_all=1"]],
+    ["src/app.tsx", "export const a = 1;", ["export const Help = () => (", "  <code>", `    ${PRINT}(value)`, "  </code>", ");", `export const Tip = () => <p>run ${PRINT}(value) first</p>;`]],
+    ["src/app.jsx", "export const a = 1;", ["export function Help() {", `  return <pre className="x">{"a"} ${PRINT}(value)</pre>;`, "}"]],
+    ["README.md", "# Fixture", ["", "Run `console.log(value)` to see it.", "", "    console.log(value)"]],
+    ["page.html", "<p>x</p>", [`<p>${PRINT}(value)</p>`]],
+  ])("debug: %s, a declaration or display text is clean", (path, first, added) => {
+    const { root } = project({ [path]: text(first) });
+    put(root, path, text(first, ...added));
+    clean(root);
+  });
+
+  test.each([
+    ["tool.py", "x = 1", ["def stop():", "    breakpoint()"], 3],
+    ["main.go", "package main", ["func run() { print(1) }"], 2],
+    ["src/app.tsx", "export const a = 1;", [`export const B = () => <button onClick={() => ${PRINT}("x")}>go</button>;`], 2],
+    ["src/app.tsx", "export const a = 1;", ["export const L = () => (", "  <ul>", `    {[1].map((n) => <li key={n}>{${PRINT}(n)}</li>)}`, "  </ul>", ");"], 4],
+    ["src/app.tsx", "export const a = 1;", ["export const id = <T,>(x: T): T => x;", `${PRINT}("after a type parameter")`], 3],
+    ["run.sh", "x=1", ['if true; then printf "%s" ready; fi'], 2],
+    ["run.sh", "x=1", ["true && echo ok", "false || printf x", "ls | echo"], 2],
+    ["run.sh", "x=1", ["for f in a; do echo $f; done"], 2],
+    ["run.sh", "x=1", ["( echo sub )", "{ echo group; }"], 2],
+    ["run.sh", "x=1", ["case $x in", "  1) echo one ;;", "esac"], 3],
+  ])("debug: %s, a call is a hit", (path, first, added, line) => {
+    const { root } = project({ [path]: text(first) });
+    put(root, path, text(first, ...added));
+    expect(hits(scan(root).out)[0]).toBe(`${path}:${line} debug`);
+  });
+
+  test("commit form: a declaration and JSX text land; a print after a shell keyword holds the commit", () => {
+    const { root } = project({ "tool.py": "x = 1\n", "src/app.tsx": text("export const a = 1;"), "run.sh": text("x=1") });
+    put(root, "tool.py", text("x = 1", "def breakpoint():", "    return None"));
+    put(root, "src/app.tsx", text("export const a = 1;", `export const C = () => <code>${PRINT}(value)</code>;`));
+    const landed = chain(root, "feat(app): add the samples");
+    expect([landed.code, landed.moved]).toEqual([0, true]);
+    put(root, "run.sh", text("x=1", 'if true; then printf "%s" ready; fi'));
+    const held = chain(root, "feat(app): print when ready");
+    expect([held.code, held.moved]).toEqual([1, false]);
+    expect(held.out).toContain("run.sh:2 debug");
+  });
+});
+
+describe("slop-scan finds a suppression at its language's comment boundary", () => {
+  test("suppression: a Rust inner attribute on line 1 is no shebang; a reason keeps it clean", () => {
+    const { root } = project({ "lib.rs": text("fn main() {}") });
+    put(root, "lib.rs", text("#![allow(dead_code)]", "fn main() {}"));
+    expect(hits(scan(root).out)).toEqual(["lib.rs:1 suppression"]);
+    put(root, "lib.rs", text('#![allow(dead_code, reason = "kept for tests")]', "fn main() {}"));
+    expect(scan(root).code).toBe(0);
+    put(root, "lib.rs", text("#![allow(dead_code)] // kept for the tests", "fn main() {}"));
+    expect(scan(root).code).toBe(0);
+  });
+
+  test("a shebang is #! and a path or a program name on line 1 of a script; it is no comment", () => {
+    const { root } = project({ "tool.py": "x = 1\n", "run.sh": text("x=1"), "src/cli.ts": text("export const a = 1;") });
+    put(root, "tool.py", text("#!/usr/bin/env python3", "x = 1"));
+    put(root, "run.sh", text("#! /bin/sh", "x=1"));
+    put(root, "src/cli.ts", text("#!/usr/bin/env bun", "export const a = 1;"));
+    expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
+  });
+
+  test("suppression: Python's # opens a comment anywhere outside a string; shell's only at a word start", () => {
+    const { root } = project({ "tool.py": "x = 1\n", "run.sh": text("x=1"), "conf.toml": text("a = 1") });
+    put(root, "tool.py", text("x = 1", "x += 1# noqa", "y = 2;# type: ignore"));
+    expect(hits(scan(root).out)).toEqual(["tool.py:2 suppression", "tool.py:3 suppression"]);
+    put(root, "tool.py", text("x = 1", 'x += 1# noqa: E501 the url cannot wrap', 'y = "a# noqa"'));
+    put(root, "run.sh", text("x=1", "y=a# ast-grep-ignore", "n=${#x}"));
+    expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
+    put(root, "run.sh", text("x=1", "true;# ast-grep-ignore"));
+    put(root, "conf.toml", text("a = 1", "b = 2# ast-grep-ignore"));
+    expect(hits(scan(root).out)).toEqual(["conf.toml:2 suppression", "run.sh:2 suppression"]);
+  });
+});
+
+describe("slop-scan gives TypeScript its own keywords", () => {
+  test.each([
+    ["src/a.ts", "// abstract parse(): string", "// abstract visit(): string"],
+    ["src/a.ts", "// declare const x: number", "// readonly name: string"],
+    ["src/a.tsx", "// namespace Shapes", "// type Point = Pair"],
+    ["src/a.mts", "// override run(): void", "// keyof Shape"],
+    ["app.swift", "// final class Store", "// lazy var cache = Cache"],
+    ["lib.rs", "// macro_rules! twice", "// union Bits"],
+    ["tool.py", "# match command", "# case 'go'"],
+    ["run.sh", "# declare -a list", "# readonly name"],
+    ["style.css", "/* @layer base */", "/* @font-face */"],
+  ])("dead-code: %s comment lines that open with a keyword of the language", (path, first, second) => {
+    const { root } = project({ [path]: text("x") });
+    put(root, path, text("x", first, second));
+    expect(hits(scan(root).out)).toEqual([`${path}:2 dead-code`]);
+  });
+
+  test.each([
+    ["src/a.js", "// abstract parse(): string", "// abstract visit(): string"],
+    ["src/a.js", "// type the name here", "// declare the value"],
+    ["src/a.mjs", "// readonly views stay", "// namespace rules differ"],
+  ])("dead-code: %s, TypeScript's words are no JavaScript keywords", (path, first, second) => {
+    const { root } = project({ [path]: text("x") });
+    put(root, path, text("x", first, second));
+    expect(scan(root).code).toBe(0);
+  });
+});
+
+describe("slop-scan carries Markdown containers across continuation lines", () => {
+  test("emoji: a setext or ATX heading on a continuation line of a list item or block quote", () => {
+    const { root } = project({ "README.md": text("# Fixture") });
+    put(
+      root,
+      "README.md",
+      text("# Fixture", "", "- Ship 🚀", "  ===", "", "10. item", "", "    # Wide 🚀", "", "- > Quoted 🚀", "  > ---", "", "> - Nested 🚀", ">   ===", "", "-\tTabbed 🚀", "\t==="),
+    );
+    expect(hits(scan(root).out)).toEqual(["README.md:3 emoji", "README.md:8 emoji", "README.md:10 emoji", "README.md:13 emoji", "README.md:16 emoji"]);
+  });
+
+  test("emoji: a lazy line, a new item, or code in an item is no heading", () => {
+    const { root } = project({ "README.md": text("# Fixture") });
+    put(root, "README.md", text("# Fixture", "", "- item 🚀", "- ===", "", "- Ship 🚀", "===", "", "- item", "", "      # code 🚀", "", "> - Nested 🚀", "> ==="));
+    expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
+  });
+});
