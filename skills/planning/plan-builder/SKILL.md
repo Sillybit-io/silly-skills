@@ -3,10 +3,10 @@ name: plan-builder
 description: Builds a reviewed plan from the main session, which coordinates while a fresh child session builds each todo, keeping a durable, resumable record of one receipt per todo. Captures a byte-exact baseline snapshot before touching anything, requires each todo's real Acceptance and QA, commits only that todo's owned paths, and never claims Done without a passed receipt. Resumes an interrupted build from its last record. Runs an independent result review with at most two rounds before reporting complete. Use when asked to build this plan, implement this reviewed plan, or resume this plan.
 license: CC-BY-ND-4.0
 metadata:
-  version: "3.1.0"
+  version: "4.0.0"
   category: planning
   suggested-model: anthropic/claude-opus-5-5
-  suggested-effort: max
+  suggested-effort: high
 ---
 
 # plan-builder
@@ -44,9 +44,9 @@ Do NOT use plan-builder when you:
    - `errors` holds `SPEC_CHANGED` or `APPROVAL_CHANGED`: the plan changed outside step 10. Go to its record part, ahead of `recoveryRequired`, which a changed plan can also set.
    - `sliceStart` true: follow the reference's Slices section before you launch a child.
    - `recoveryRequired`: launch a todo child for `nextTodo` in recovery mode, with the `drift` list.
+   - The last receipt is `blocked`: stop with a CHECKPOINT that names what the child said is missing.
    - `nextTodo` is a todo: launch a todo child with the plan path, the project root, the todo id, the run directory, and any `requiredRechecks` for it. Nothing else.
    - `nextTodo` is a final gate: go to step 5.
-   - The last receipt is `blocked`: stop with a CHECKPOINT that names what the child said is missing.
 4. When a child replies, run the resume command again. An error on the new receipt, such as `MISSING_CHECK`, means the todo is not done: launch a fresh child for the same todo with the validator's error. After two such retries, stop with a CHECKPOINT. A receipt line ending `; slice review S<m>` is a recorded pass, never a retry. An `OWNER` reply: ask the owner once and act on the answer, as the reference's Assumptions and owner checks section says. Otherwise return to step 3, without asking for a continue.
 5. **Final wave.** Launch one final-wave child for F1, F2, F3, every gate `F5` onward, and the automated UI QA todo when `ui: yes`. Then launch a fresh `plan-result-reviewer` child for F4 with the plan path and the project root only. Read the verdict line of the newest `### Result round` in `<stem>.reviews.md`.
 6. **After the result review.**
@@ -67,8 +67,8 @@ Do NOT use plan-builder when you:
 
 ### Children
 
-- **Todo child.** Run `validate-plan.ts <plan> --todo <id> --root <project>` and read only that, the files it references, and what the work needs. In recovery mode, investigate the drift first, as the reference's Recovery section says, and record a `recovery` receipt. Record any required recheck. Make the todo's edits. Run its Acceptance and every labelled QA part for real, and fix the implementation until they pass. Commit when it says `Commit: yes`, with its owned paths and the plan directory only; the reference's Commits section says when the plan directory stays out. Then run `record-receipt.ts` once for the `pass` receipt, with a check for each id `--todo` printed, and reply with the `TODO-RESULT` line. When it cannot finish, record a `block` receipt that names what is missing.
-- **Final-wave child.** Run each gate as the reference's Final wave section describes, mark each box Done when its work is done, and fix a failure in place: re-run the affected checks, then run `record-receipt.ts` for a `fix` receipt that names the gate.
+- **Todo child.** Run `validate-plan.ts <plan> --todo <id> --root <project>` and read only that, the files it references, and what the work needs. In recovery mode, investigate the drift first, as the reference's Recovery section says, and record a `recovery` receipt. Record any required recheck. Make the todo's edits. Run its Acceptance and every labelled QA part for real, even where a rule says not to run checks twice, and fix the implementation until they pass. Commit when it says `Commit: yes`, with its owned paths and the plan directory only; the reference's Commits section says when the plan directory stays out. Start the commit command with `bun <this-skill-base>/scripts/slop-scan.ts <plan> --message <message> &&`, and do what it prints. Then run `record-receipt.ts` once for the `pass` receipt, with a check for each id `--todo` printed, and reply with the `TODO-RESULT` line. When it cannot finish, record a `block` receipt that names what is missing.
+- **Final-wave child.** Run each gate as the reference's Final wave section describes, F2 with [references/slop.md](references/slop.md), mark each box Done when its work is done, and fix a failure in place: re-run the affected checks, then run `record-receipt.ts` for a `fix` receipt that names the gate.
 - **Fix child.** Read the blocking differences of the given round in `<stem>.reviews.md`, and nothing the round only recorded. Fix each one, re-run the checks it affects and the todo checks of every todo it touches, commit, and run `record-receipt.ts` for one `fix` receipt with `F4` as its todo.
 - Every child replies with one line, nothing else.
 
@@ -100,6 +100,8 @@ When git ignores the plan directory, the DONE reply takes its second form:
 PLAN-BUILD: DONE
 <plan path>. All todos and final gates are Done. F4 result review: PLAN-RESULT: <MATCH | ACCEPTED (<n> recorded)> (round <n>). Baseline: `<snapshot>`. Branch: `<branch>`. Commits: <n>; git ignores the plan directory, so no commit holds it. <Todos built inline because no child was available: none | T<n>, ...>
 ```
+
+DONE ends with the final wave's kept clause, if any.
 
 ```markdown
 PLAN-BUILD: SLICE (S<n> built; next S<m>)
@@ -171,6 +173,7 @@ NEVER:
 - NEVER write or review a plan change as coordinator, even when the host refuses the writer or the reviewer; stop with a CHECKPOINT that names the sessions the owner must run.
 - NEVER replay a commit or another irreversible command because its outcome was not recorded; investigate the real current state first.
 - NEVER push.
+- NEVER skip a hook (`--no-verify`, `LEFTHOOK=0`); one that still fails after one fix round is a `block` receipt.
 - NEVER add the plan directory with force when git ignores it.
 - NEVER switch to an existing branch, run `git switch -c` a second time, or undo a branch git created. Create a new branch only as the reference's Branch section says; between slices, the owner creates and switches branches.
 - NEVER mark a todo Done without its own durable passed receipt.

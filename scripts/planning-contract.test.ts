@@ -33,13 +33,21 @@
  * that it reaches the Branch section before the baseline, and check that each
  * reply block of a branch stop is found once in the skill and not in a copy
  * without it.
+ *
+ * The `slop flow` tests hold plan-builder's SKILL.md and receipts reference to
+ * their byte budget, and check the slop reference, the todo child's scan, the
+ * order of step 3, and the NEVER line on hooks, each against a broken copy.
+ *
+ * The `quality config` tests check that plan-result-review weighs a weakened
+ * lint, hook, or CI check as blocking and names those files as strict, and
+ * that step 5 of plan-writer names `quality-gates` when a project lacks them.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parsePlan, requiredCheckIds, validatePlan } from "./validate-plan.ts";
 import { CATEGORIES, FOOTER, parseFrontmatter, validate } from "./validate.ts";
 
@@ -141,9 +149,9 @@ describe("planning packages", () => {
 const BODY_BYTE_CAPS: Record<string, number> = {
   "plan-review": 25377 + 1800, // budget: 1800 bytes
   "plan-writer": 39703 + 1500, // budget: 1500 bytes
-  "plan-builder": 20611 + 900, // budget: 900 bytes
+  "plan-builder": 20611 + 1141, // budget: 1141 bytes
   "plan-loop": 9317 + 300, // budget: 300 bytes
-  "plan-result-review": 14682 + 0, // budget: none
+  "plan-result-review": 14682 + 13, // budget: 13 bytes
   "plan-scout": 8284 + 0, // budget: none
 };
 
@@ -613,4 +621,183 @@ test("plan-builder: a copy without a branch reply block is reported", () => {
     expect({ verdict, blocks: fencedBlocks(copy).length }).toEqual({ verdict, blocks: fencedBlocks(text).length - 1 });
     expect({ verdict, skill: replyBlocks(text, verdict).length, copy: replyBlocks(copy, verdict).length }).toEqual({ verdict, skill: 1, copy: 0 });
   }
+});
+
+/** The most bytes plan-builder's SKILL.md and references/receipts.md may hold together. */
+const BUILDER_BYTE_BUDGET = 50713;
+
+/** The size the slop reference stays under, in bytes. */
+const SLOP_REFERENCE_CAP = 3072;
+
+/** The two forms of skipping a hook that the NEVER list must forbid. */
+const HOOK_SKIP_FORMS = ["--no-verify", "LEFTHOOK=0"];
+
+const builderDir = join(repo, "skills/planning/plan-builder");
+
+function builderFile(path: string): string {
+  return readFileSync(join(builderDir, path), "utf8");
+}
+
+/** The excess over the byte budget of the skill and the receipts reference, in bytes. */
+function budgetGaps(skill: string, receipts: string): string[] {
+  const bytes = Buffer.byteLength(skill, "utf8") + Buffer.byteLength(receipts, "utf8");
+  return bytes <= BUILDER_BYTE_BUDGET ? [] : [`SKILL.md and references/receipts.md are ${bytes - BUILDER_BYTE_BUDGET} bytes over ${BUILDER_BYTE_BUDGET}`];
+}
+
+/** What the todo child lacks: the scan by its installed path, and the rule on running checks twice. */
+function todoChildGaps(text: string): string[] {
+  const line = text.split("\n").find((l) => l.startsWith("- **Todo child.**"));
+  if (line === undefined) return ["no Todo child line"];
+  const gaps: string[] = [];
+  if (!line.includes("`bun <this-skill-base>/scripts/slop-scan.ts <plan> --message <message> &&`")) gaps.push("the Todo child does not name the scan");
+  if (!line.includes("even where a rule says not to run checks twice")) gaps.push("the Todo child does not hold the rule on running checks twice");
+  return gaps;
+}
+
+/** Whether step 3 lists the bullet on a `blocked` receipt before the first bullet on `nextTodo`. */
+function stepThreeGaps(text: string): string[] {
+  const step = workflowSteps(text).find((s) => s.number === 3);
+  if (!step) return ["no step 3"];
+  const lines = step.text.split("\n");
+  const blocked = lines.findIndex((l) => l.startsWith("- The last receipt is `blocked`"));
+  const next = lines.findIndex((l) => l.startsWith("- `nextTodo`"));
+  if (blocked < 0) return ["step 3 has no bullet on a `blocked` receipt"];
+  return next >= 0 && blocked > next ? ["step 3 lists the `blocked` bullet after the first `nextTodo` bullet"] : [];
+}
+
+/** The hook skip forms that no NEVER line names. */
+function hookSkipGaps(text: string): string[] {
+  const never = text.split("\n").filter((l) => l.startsWith("- NEVER "));
+  return HOOK_SKIP_FORMS.filter((form) => !never.some((l) => l.includes(`\`${form}\``))).map((form) => `the NEVER list does not name \`${form}\``);
+}
+
+/** The links of a reference that point at a file of its own folder. */
+function ownFolderLinks(text: string, dir: string): string[] {
+  return [...text.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)]
+    .map((m) => m[1])
+    .filter((link) => !/^[a-z]+:/i.test(link) && dirname(resolve(dir, link)) === dir);
+}
+
+describe("plan-builder: slop flow", () => {
+  test("SKILL.md and references/receipts.md stay within their byte budget", () => {
+    expect(budgetGaps(builderFile("SKILL.md"), builderFile("references/receipts.md"))).toEqual([]);
+  });
+
+  test("the budget check reports the excess in bytes when 700 bytes are added to the skill", () => {
+    const skill = builderFile("SKILL.md");
+    const receipts = builderFile("references/receipts.md");
+    const excess = Buffer.byteLength(skill, "utf8") + 700 + Buffer.byteLength(receipts, "utf8") - BUILDER_BYTE_BUDGET;
+    expect(excess).toBeGreaterThan(0);
+    expect(budgetGaps(skill + "x".repeat(700), receipts)).toEqual([`SKILL.md and references/receipts.md are ${excess} bytes over ${BUILDER_BYTE_BUDGET}`]);
+  });
+
+  test("references/slop.md is small, linked from SKILL.md, and names the four things of the judgment read", () => {
+    const slop = builderFile("references/slop.md");
+    expect(Buffer.byteLength(slop, "utf8")).toBeLessThan(SLOP_REFERENCE_CAP);
+    expect(builderFile("SKILL.md")).toContain("[references/slop.md](references/slop.md)");
+    for (const part of ["a defensive check that is abnormal for its area", "deep nesting", "a new function that repeats an existing one", "style that differs from its file"]) {
+      expect({ part, found: slop.includes(part) }).toEqual({ part, found: true });
+    }
+  });
+
+  test("the todo child names the scan and the rule on running checks twice", () => {
+    expect(todoChildGaps(builderFile("SKILL.md"))).toEqual([]);
+  });
+
+  test("step 3 stops on a blocked receipt before it launches a todo", () => {
+    expect(stepThreeGaps(builderFile("SKILL.md"))).toEqual([]);
+  });
+
+  test("a copy with the blocked bullet below the nextTodo bullets is reported", () => {
+    const lines = builderFile("SKILL.md").split("\n");
+    const blocked = lines.findIndex((l) => l.trim().startsWith("- The last receipt is `blocked`"));
+    const gate = lines.findIndex((l) => l.trim().startsWith("- `nextTodo` is a final gate"));
+    expect(blocked).toBeGreaterThan(-1);
+    expect(gate).toBeGreaterThan(blocked);
+    const moved = [...lines.slice(0, blocked), ...lines.slice(blocked + 1, gate + 1), lines[blocked], ...lines.slice(gate + 1)];
+    expect(moved.length).toBe(lines.length);
+    expect(stepThreeGaps(moved.join("\n"))).toEqual(["step 3 lists the `blocked` bullet after the first `nextTodo` bullet"]);
+  });
+
+  test("the NEVER list forbids both forms of skipping a hook", () => {
+    expect(hookSkipGaps(builderFile("SKILL.md"))).toEqual([]);
+  });
+
+  test("a copy without the NEVER line on hooks reports both forms as missing", () => {
+    const text = builderFile("SKILL.md");
+    const copy = text
+      .split("\n")
+      .filter((l) => !l.startsWith("- NEVER skip a hook"))
+      .join("\n");
+    expect(copy.length).toBeLessThan(text.length);
+    expect(hookSkipGaps(copy)).toEqual(HOOK_SKIP_FORMS.map((form) => `the NEVER list does not name \`${form}\``));
+  });
+
+  test("references/receipts.md links to no file of its own folder", () => {
+    const dir = join(builderDir, "references");
+    expect(ownFolderLinks(builderFile("references/receipts.md"), dir)).toEqual([]);
+    // A link to a file beside it is found.
+    expect(ownFolderLinks("See [slop](slop.md) and [contract](../../plan-review/references/validator-contract.md).", dir)).toEqual(["slop.md"]);
+  });
+});
+
+/** The rows of the `## Weight` table in a differences reference, each with its weight. */
+function weightRows(text: string): { difference: string; weight: string }[] {
+  const lines = text.split("\n");
+  const start = lines.findIndex((l) => l.trim() === "## Weight");
+  if (start < 0) return [];
+  const rows: { difference: string; weight: string }[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^## /.test(line)) break;
+    const row = /^\| (.+?) \| ([a-z]+) \|$/.exec(line);
+    if (row) rows.push({ difference: row[1], weight: row[2] });
+  }
+  return rows;
+}
+
+/** What the plan-result-review and plan-writer texts lack of the rules on lint, hook, and CI configuration. */
+function qualityConfigGaps(differences: string, resultReview: string, writer: string): string[] {
+  const gaps: string[] = [];
+  const row = weightRows(differences).find((r) => /lint/.test(r.difference) && /hook/.test(r.difference) && /CI/.test(r.difference));
+  if (!row) gaps.push("the Weight table has no row for lint, hook, and CI configuration");
+  else if (row.weight !== "blocking") gaps.push(`the lint, hook, and CI row is ${row.weight}, not blocking`);
+  const five = workflowSteps(resultReview).find((s) => s.number === 5);
+  if (!five?.text.includes("deploy, CI, lint, and hook files")) gaps.push("step 5 of plan-result-review does not name lint and hook files as strict");
+  const baseline = workflowSteps(writer).find((s) => s.number === 5);
+  if (!baseline?.text.includes("`quality-gates`")) gaps.push("step 5 of plan-writer does not name `quality-gates`");
+  else if (!baseline.text.includes("run or install nothing")) gaps.push("step 5 of plan-writer does not say to run or install nothing");
+  return gaps;
+}
+
+describe("quality config", () => {
+  const differences = () => readFileSync(join(repo, "skills/planning/plan-result-review/references/differences.md"), "utf8");
+
+  test("plan-result-review weighs a weakened lint, hook, or CI check as blocking, and plan-writer names quality-gates in its baseline", () => {
+    expect(qualityConfigGaps(differences(), skillText("plan-result-review"), skillText("plan-writer"))).toEqual([]);
+  });
+
+  test("a copy without the Weight row, or with the row weighed as recorded, is reported", () => {
+    const text = differences();
+    const rows = weightRows(text).length;
+    const without = text
+      .split("\n")
+      .filter((l) => !l.startsWith("| A check weakened in lint, hook, or CI configuration |"))
+      .join("\n");
+    // The copy drops that one row and keeps every other row.
+    expect(weightRows(without).length).toBe(rows - 1);
+    expect(qualityConfigGaps(without, skillText("plan-result-review"), skillText("plan-writer"))).toEqual([
+      "the Weight table has no row for lint, hook, and CI configuration",
+    ]);
+    const recorded = text.replace("| A check weakened in lint, hook, or CI configuration | blocking |", "| A check weakened in lint, hook, or CI configuration | recorded |");
+    expect(qualityConfigGaps(recorded, skillText("plan-result-review"), skillText("plan-writer"))).toEqual(["the lint, hook, and CI row is recorded, not blocking"]);
+  });
+
+  test("copies without the strict files or without quality-gates are reported", () => {
+    const review = skillText("plan-result-review").replace("deploy, CI, lint, and hook files", "deploy and CI files");
+    const writer = skillText("plan-writer").replace(/ When the project has no lint command[^.]*\./, "");
+    expect(qualityConfigGaps(differences(), review, writer)).toEqual([
+      "step 5 of plan-result-review does not name lint and hook files as strict",
+      "step 5 of plan-writer does not name `quality-gates`",
+    ]);
+  });
 });

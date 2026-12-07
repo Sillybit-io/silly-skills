@@ -34,6 +34,7 @@ A recorded difference is rendered as one line: its id, kind, clause, and locatio
 | --- | --- |
 | A test, Acceptance, or QA check fails or cannot run | blocking |
 | Anything in a strict area: security, sign-in, and permissions; production and shared services | blocking |
+| A check weakened in lint, hook, or CI configuration | blocking |
 | A UI todo with no browser check | blocking |
 | Owner work from before the build was changed or lost (`owner-work-changed`) | blocking |
 | A todo or Must Have with nothing built (`missing`) | blocking |

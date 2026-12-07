@@ -1,7 +1,7 @@
 ---
 description: Builds a reviewed plan by following the plan-builder skill. Switch to it to coordinate a build, or launch it as a child for one todo, the final wave, or one fix.
 mode: all
-model: anthropic/claude-opus-5-5#max
+model: anthropic/claude-opus-5-5#high
 permissions:
   - action: read
     resource: "*"
