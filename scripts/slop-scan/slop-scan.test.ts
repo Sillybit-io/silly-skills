@@ -5,10 +5,10 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { addedLines, normal, readInside, scan as scanExport } from "../../skills/planning/plan-builder/scripts/slop-scan.ts";
+import { addedLines, isBinary, normal, readInside, scan as scanExport } from "../../skills/planning/plan-builder/scripts/slop-scan.ts";
 
 setDefaultTimeout(60_000);
 
@@ -641,6 +641,18 @@ describe("slop-scan chained to git commit", () => {
     expect(held.out).toContain("src/app.ts:7 debug");
   });
 
+  test("a breakpoint call closed on the next line holds the commit; echo inside a shell string or here-document lands", () => {
+    const { root } = project({ "tool.py": "x = 1\n", "run.sh": text("x=1") });
+    put(root, "tool.py", text("x = 1", "breakpoint(", ")"));
+    const held = chain(root, "feat(app): add a stop");
+    expect([held.code, held.moved]).toEqual([1, false]);
+    expect(held.out).toContain("tool.py:2 debug");
+    put(root, "tool.py", "x = 1\n");
+    put(root, "run.sh", text("x=1", 'HELP="', "echo example", '"', "cat <<EOF", "echo inside", "EOF"));
+    const landed = chain(root, "feat(app): add the help text");
+    expect([landed.code, landed.moved]).toEqual([0, true]);
+  });
+
   test("a missing build file lets the commit land", () => {
     const { root } = project({ "src/app.ts": text(...APP) });
     rmSync(join(root, BUILD));
@@ -659,5 +671,165 @@ describe("slop-scan chained to git commit", () => {
     expect(r.out).toContain("slop: clean");
     expect(r.out).toContain("PRE-COMMIT FAILED");
     expect(readFileSync(join(root, "src/app.ts"), "utf8")).toContain("export const a = 1;");
+  });
+});
+
+describe("slop-scan declines a read it cannot show is inside the project", () => {
+  test("no kernel name for the open file stops the read; a wrong name is a change; the right name reads", () => {
+    const { root } = project({ "lib/a.ts": text(...APP) });
+    const none = (): string => {
+      throw Object.assign(new Error("no /proc"), { code: "ENOENT" });
+    };
+    expect(() => readInside(root, "lib/a.ts", { fdName: none })).toThrow("cannot show that lib/a.ts is inside the project: ENOENT");
+    expect(() => readInside(root, "lib/a.ts", { fdName: () => "/elsewhere/lib/a.ts" })).toThrow("lib/a.ts changed while the scan read it");
+    expect(readInside(root, "lib/a.ts", { fdName: () => join(realpathSync(root), "lib/a.ts") })?.toString()).toBe(text(...APP));
+  });
+});
+
+describe("slop-scan checks the build record before any --build output", () => {
+  test("--build and --build --diff both stop on a pass with no slop check, and both run with one", () => {
+    const { root, baseline } = project({ "src/app.ts": text(...APP) });
+    put(root, "src/app.ts", text(...APP, "export const a = 1;"));
+    const t1 = capture(root, "2-T1", [baseline]);
+    const pass = (checks: unknown[]) => ({ seq: 2, todo: "T1", event: "pass", before: baseline, after: t1, checks, note: "" });
+    writeBuild(root, baseline, [pass([])]);
+    for (const args of [["--build"], ["--build", "--diff"], ["--build", "--keep"], ["--diff", "--build"]]) {
+      expect(scan(root, ...args)).toEqual({ code: 2, out: ["error: the pass receipt seq 2 has no slop check"] });
+    }
+    writeBuild(root, baseline, [pass([{ id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed: "clean; 1 changed lines, 1 files" }])]);
+    expect(scan(root, "--build").code).toBe(0);
+    const diff = scan(root, "--build", "--diff");
+    expect(diff.code).toBe(0);
+    expect(diff.out[0]).toBe("diff -- src/app.ts");
+  });
+});
+
+describe("slop-scan reads calls and strings across lines", () => {
+  test.each([
+    ["tool.py", "x = 1", ["breakpoint(", ")"], 2],
+    ["tool.py", "x = 1", ["import pdb", "pdb.set_trace(", ")"], 3],
+    ["src/a.ts", "export const x = 1;", ["console", '  .log("x");'], 2],
+    ["src/a.ts", "export const x = 1;", ["export function f(): void {", "  debugger", "}"], 3],
+    ["lib.rs", "fn main() {}", ["fn g() { dbg!", "(1); }"], 2],
+    ["run.sh", "x=1", ["y=$((1 << x))", "echo done"], 3],
+    ["run.sh", "x=1", ["cat <<-'END'", "\techo inside", "\tEND", "echo after"], 5],
+  ])("debug: %s, a call that spans lines", (path, first, added, line) => {
+    const { root } = project({ [path]: text(first) });
+    put(root, path, text(first, ...added));
+    expect(hits(scan(root).out)).toEqual([`${path}:${line} debug`]);
+  });
+
+  test.each([
+    ["tool.py", "x = 1", ["self.breakpoint()", "breakpoint_count = (1)", "HELP = '''", "breakpoint(", "'''"]],
+    ["run.sh", "x=1", ['HELP="', "echo example", '"']],
+    ["run.sh", "x=1", ["HELP='", "printf example", "'"]],
+    ["run.sh", "x=1", ["HELP=$'it\\'s", "echo example'"]],
+    ["run.sh", "x=1", ["cat <<EOF", "echo inside", "EOF", 'cat <<"END" > out.txt', "printf inside", "END"]],
+  ])("debug: %s, text across lines is no call", (path, first, added) => {
+    const { root } = project({ [path]: text(first) });
+    put(root, path, text(first, ...added));
+    expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
+  });
+});
+
+describe("slop-scan reads a directive only where its tool does", () => {
+  test("suppression: a Rust allow attribute takes its reason from reason = \"...\", on one line or several", () => {
+    const { root } = project({ "lib.rs": text("fn main() {}") });
+    const ok = [
+      '#[allow(dead_code, reason = "used by integration tests")]',
+      "fn a() {}",
+      "#[allow(",
+      "    unused_variables,",
+      '    reason = "the fixture keeps the name"',
+      ")]",
+      "fn b() {}",
+      '#[allow(dead_code, reason = r#"kept for "the" next release"#)]',
+      "fn c() {}",
+    ];
+    put(root, "lib.rs", text("fn main() {}", ...ok));
+    expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
+    put(root, "lib.rs", text("fn main() {}", '#[allow(dead_code, reason = "tests")]', "fn a() {}", "#[allow(", "    dead_code,", ")]", "fn b() {}"));
+    expect(hits(scan(root).out)).toEqual(["lib.rs:2 suppression", "lib.rs:4 suppression"]);
+  });
+
+  test("suppression: a directive counts where a comment begins, not inside prose", () => {
+    const { root } = project({ "src/app.ts": text(...APP), "tool.py": "x = 1\n", "app.swift": text("let a = 1") });
+    put(root, "src/app.ts", text(...APP, "// Added documentation about eslint-disable", "export const a = 1;", "// see the eslint-disable-next-line notes", "export const b = 1;"));
+    put(root, "tool.py", text("x = 1", "# the noqa marker is documented here", "y = 2"));
+    put(root, "app.swift", text("let a = 1", "// the docs mention swiftlint:disable here", "let b = 2"));
+    expect(hits(scan(root).out)).toEqual(["src/app.ts:4 narration"]);
+    put(root, "src/app.ts", text(...APP, "export const a = 1; /* eslint-disable-line */", "/*", "  eslint-disable no-console", "*/", "export const b = 1;"));
+    put(root, "tool.py", text("x = 1", "y = 2  # a long url  # noqa", "z = 3  # type: ignore"));
+    put(root, "app.swift", text("let a = 1", "let b = 2 // swiftlint:disable:this force_cast"));
+    expect(hits(scan(root).out)).toEqual(["app.swift:2 suppression", "src/app.ts:4 suppression", "src/app.ts:6 suppression", "tool.py:2 suppression", "tool.py:3 suppression"]);
+  });
+});
+
+describe("slop-scan keywords follow each language's spelling", () => {
+  test.each([
+    ["tool.py", "# True and enabled", "# False or ready"],
+    ["tool.py", "# None if empty", "# return value"],
+    ["app.swift", "// Self.shared.start", "// Any value"],
+    ["lib.rs", "// Self::new", "// Self { first }"],
+  ])("dead-code: %s comment lines that open with a capitalised keyword", (path, first, second) => {
+    const { root } = project({ [path]: text("x") });
+    put(root, path, text("x", first, second));
+    expect(hits(scan(root).out)).toEqual([`${path}:2 dead-code`]);
+  });
+
+  test.each([
+    ["tool.py", "# Nonetheless the value", "# Truthy values pass"],
+    ["tool.py", "# true and enabled", "# false or ready"],
+    ["app.swift", "// Anything goes here", "// Selfie mode works"],
+    ["lib.rs", "// Selfish code", "// SELF is not a keyword"],
+  ])("dead-code: %s comment lines whose first word is no keyword as spelled", (path, first, second) => {
+    const { root } = project({ [path]: text("x") });
+    put(root, path, text("x", first, second));
+    expect(scan(root).code).toBe(0);
+  });
+});
+
+describe("slop-scan finds headings inside Markdown containers", () => {
+  test("emoji: a heading in a block quote or a list item, and a fence that ends with its quote", () => {
+    const { root } = project({ "README.md": text("# Fixture") });
+    put(root, "README.md", text("# Fixture", "", "> ## Quoted heading 🚀", "", "> > # Deep 🚀", "", "- ## Item heading 🚀", "", "1. # Numbered 🚀", "", "> Quoted 🚀", "> ===", "", "> ```", "# After the quote 🚀"));
+    expect(hits(scan(root).out)).toEqual(["README.md:3 emoji", "README.md:5 emoji", "README.md:7 emoji", "README.md:9 emoji", "README.md:11 emoji", "README.md:15 emoji"]);
+  });
+
+  test("emoji: quoted or listed prose is no heading", () => {
+    const { root } = project({ "README.md": text("# Fixture") });
+    put(
+      root,
+      "README.md",
+      text("# Fixture", "", "> Quoted prose 🚀", "", "> quote 🚀", "---", "", "- item 🚀", "- ===", "", "> quote", "lazy 🚀", "===", "", "> ```", "> # fenced 🚀", "> ```", "", "* * *", "> - item 🚀", "> ---"),
+    );
+    expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
+  });
+});
+
+describe("slop-scan leaves binary files out wherever it profiles bytes", () => {
+  const binary = Buffer.concat([Buffer.from(`${PRINT}("x");\n// one\n// two\n// three\n`), Buffer.from([0, 1, 2])]);
+
+  test("a new file whose only neighbour is binary takes no print from it; a text neighbour's print counts", () => {
+    const { root } = project({ "src/bin.ts": binary });
+    put(root, "src/new.ts", text(`${PRINT}("start");`));
+    expect(hits(scan(root).out)).toEqual(["src/new.ts:1 debug"]);
+    const { root: other } = project({ "src/bin.ts": binary, "src/log.ts": text(`${PRINT}("ready");`) });
+    put(other, "src/new.ts", text(`${PRINT}("start");`));
+    expect(scan(other).code).toBe(0);
+  });
+
+  test("a file that was binary at the baseline takes the share of its neighbours, not of its bytes", () => {
+    const { root, baseline } = project({ "src/data.ts": binary });
+    put(root, "src/data.ts", text("export const a = 1;"));
+    const t1 = capture(root, "2-T1", [baseline]);
+    const slop = { id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed: "clean; 1 changed lines, 1 files" };
+    writeBuild(root, baseline, [{ seq: 2, todo: "T1", event: "pass", before: baseline, after: t1, checks: [slop], note: "" }]);
+    put(root, "src/data.ts", text("export const a = 1;", "// keeps one", "// keeps two", "// keeps three", "// keeps four"));
+    expect(hits(scan(root).out)).toEqual(["src/data.ts:5 comment-share"]);
+  });
+
+  test("isBinary is git's test: a NUL in the first 8000 bytes", () => {
+    expect([isBinary(Buffer.from("text\n")), isBinary(binary), isBinary(Buffer.concat([Buffer.alloc(8000, 97), Buffer.from([0])]))]).toEqual([false, true, false]);
   });
 });

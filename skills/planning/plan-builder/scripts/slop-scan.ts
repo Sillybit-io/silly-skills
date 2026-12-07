@@ -52,8 +52,9 @@ size line, and one line that says what to do.
 
 Exit codes: 0 clean, or hits kept with --keep; 1 hits; 2 a bad argument, a
 missing build file, a last pass, fix, or amend receipt with no
-after-snapshot, with --build a pass or fix receipt with no slop check, an
-unreadable snapshot, or a file the scan cannot read. With --message: 1 on a hit in
+after-snapshot, with --build, also with --diff, a pass or fix receipt with
+no slop check, an unreadable snapshot, or a file the scan cannot read or
+cannot show is inside the project. With --message: 1 on a hit in
 the message, or on a file hit without --keep; 0 otherwise.`;
 
 type V = typeof Validator;
@@ -92,9 +93,13 @@ type Lang = {
   nests?: boolean;
   /** The string literal that opens at an index of a line, or null. Its contents are masked before a code part is matched. */
   quote: (text: string, at: number) => Quote | null;
+  /** True when `<<WORD` opens a here-document. */
+  heredoc?: boolean;
   keyword: RegExp;
   suppress: RegExp;
+  /** A suppression attribute; its `body` group may hold a `reason = "..."`. */
   attribute?: RegExp;
+  /** Matched on the whole file's code, so a call may span lines; `at` marks its start. */
   stop: RegExp | null;
   print: RegExp | null;
 };
@@ -102,7 +107,7 @@ type Lang = {
 const AST_GREP = /(?<![\w-])ast-grep-ignore(?![\w-])/;
 const C_BLOCK: [string, string] = ["/*", "*/"];
 
-/** A comment reads as code when it has the given shape, or opens with one of the language's keywords, in lower case. */
+/** A comment reads as code when it has the given shape, or opens with one of the language's keywords, spelled as the language spells it. */
 const keywords = (shape: RegExp | null, words: string): RegExp =>
   new RegExp(`${shape === null ? "" : `${shape.source}|`}^(?:${words.trim().split(/\s+/).join("|")})(?![\\w$-])`);
 
@@ -149,19 +154,19 @@ const JS: Lang = {
     "as async await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try type typeof var void while with yield",
   ),
   suppress: /(?<![\w-])(biome-ignore(?:-all|-start|-end)?|eslint-disable(?:-next-line|-line)?|@ts-ignore|@ts-expect-error|@ts-nocheck|ast-grep-ignore)(?![\w-])/,
-  stop: /(?:^|[;{})])\s*debugger\s*(?:[;}]|$)/,
-  print: /\bconsole\.(?:log|debug|info|trace|dir|table)\s*\(/,
+  stop: /(?:^|[;{})])\s*(?<at>debugger)\s*(?:[;}]|$)/,
+  print: /\b(?<at>console)\s*\.\s*(?:log|debug|info|trace|dir|table)\s*\(/,
 };
 const PYTHON: Lang = {
   line: ["#"],
   quote: pythonQuote,
   keyword: keywords(
     /^from\s+\S+\s+import\b/,
-    "and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield",
+    "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield",
   ),
   suppress: /(?<![\w-])(noqa|type:\s*ignore|ast-grep-ignore)(?![\w-])/,
-  stop: /(?<![\w.])(breakpoint\s*\(\s*\)|i?pdb\.set_trace\s*\()/,
-  print: /(?<![\w.])print\s*\(/,
+  stop: /(?<![\w.])(?<at>breakpoint\s*\(|i?pdb\s*\.\s*set_trace\s*\()/,
+  print: /(?<![\w.])(?<at>print)\s*\(/,
 };
 const SWIFT: Lang = {
   line: ["//"],
@@ -170,11 +175,11 @@ const SWIFT: Lang = {
   quote: quotes(q('"""', { multiline: true, interp: SWIFT_INTERP }), q('"', { interp: SWIFT_INTERP })),
   keyword: keywords(
     null,
-    "as associatedtype await break case catch class continue default defer deinit do else enum extension fallthrough false fileprivate for func guard if import in init inout internal is let nil open operator precedencegroup private protocol public repeat rethrows return self static struct subscript super switch throw throws true try typealias var where while",
+    "Any Self as associatedtype await borrowing break case catch class consuming continue default defer deinit do else enum extension fallthrough false fileprivate for func guard if import in init inout internal is let nil nonisolated open operator precedencegroup private protocol public repeat rethrows return self static struct subscript super switch throw throws true try typealias var where while",
   ),
   suppress: /(?<![\w-])(swiftlint:disable(?::next|:this|:previous)?|swift-format-ignore(?:-file)?|ast-grep-ignore)(?![\w-])/,
-  stop: /\braise\s*\(\s*SIGTRAP\s*\)/,
-  print: /(?<![\w.])(print|debugPrint|dump)\s*\(/,
+  stop: /\b(?<at>raise)\s*\(\s*SIGTRAP\s*\)/,
+  print: /(?<![\w.])(?<at>print|debugPrint|dump)\s*\(/,
 };
 const GO: Lang = {
   line: ["//"],
@@ -185,8 +190,8 @@ const GO: Lang = {
     "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var",
   ),
   suppress: /(?<![\w-])(nolint|ast-grep-ignore)(?![\w-])/,
-  stop: /\bruntime\.Breakpoint\s*\(/,
-  print: /\bfmt\.Print(?:ln|f)?\s*\(|(?<![\w.])print(?:ln)?\s*\(/,
+  stop: /\b(?<at>runtime)\s*\.\s*Breakpoint\s*\(/,
+  print: /(?<![\w.])(?<at>fmt\s*\.\s*Print(?:ln|f)?|print(?:ln)?)\s*\(/,
 };
 const RUST: Lang = {
   line: ["//"],
@@ -195,20 +200,22 @@ const RUST: Lang = {
   quote: rustQuote,
   keyword: keywords(
     null,
-    "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self static struct super trait true type unsafe use where while",
+    "Self as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self static struct super trait true type unsafe use where while",
   ),
   suppress: AST_GREP,
-  attribute: /#!?\[allow\([^)]*\)\]/,
-  stop: /\bdbg!\s*\(/,
-  print: /\be?print(?:ln)?!\s*\(/,
+  attribute: /#!?\[\s*allow\s*\((?<body>[^)]*)\)\s*\]/,
+  stop: /\b(?<at>dbg)!\s*[([{]/,
+  print: /\b(?<at>e?print(?:ln)?)!\s*[([{]/,
 };
+/** Shell strings span lines; ANSI-C quotes take escapes. */
 const SHELL: Lang = {
   line: ["#"],
-  quote: quotes(q('"'), q("'", { escape: false })),
+  quote: quotes(q("$'", { multiline: true }), q('"', { multiline: true }), q("'", { escape: false, multiline: true })),
+  heredoc: true,
   keyword: keywords(/^(local|export)\s+\w+=|^set\s+-/, "case coproc do done elif else esac exit fi for function if in return select shift then time unset until while"),
   suppress: AST_GREP,
   stop: null,
-  print: /^\s*(echo|printf)\b/,
+  print: /^[ \t]*(?<at>echo|printf)\b/,
 };
 const YAML: Lang = { line: ["#"], quote: quotes(q('"'), q("'", { escape: false })), keyword: /^-?\s*[\w.-]+:(\s+\S+)?$/, suppress: AST_GREP, stop: null, print: null };
 const TOML: Lang = {
@@ -243,6 +250,10 @@ const isText = (x: unknown): x is string => typeof x === "string" && x.trim() !=
 const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
 const printable = (path: string): string => path.replace(/[\x00-\x1f\x7f]/g, "?");
 const byPath = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+/** Git's test for a binary file: a NUL byte in the first 8000 bytes. Every place that compares or profiles bytes leaves such a file out. */
+export const isBinary = (bytes: Buffer): boolean => bytes.subarray(0, 8000).includes(0);
+/** The text of bytes the scan may profile, or null for none or a binary file. */
+const textOf = (bytes: Buffer | null): string | null => (bytes === null || isBinary(bytes) ? null : bytes.toString("utf8"));
 
 function refOf(x: unknown): Ref | null {
   if (!isObject(x) || !isText(x.snapshot) || typeof x.manifestSha256 !== "string" || typeof x.stateDigest !== "string") return null;
@@ -381,32 +392,37 @@ function entryKind(root: string, path: string): "file" | "dir" | "other" | null 
   return null;
 }
 
+/** Test hooks around the open: `fdName` stands in for the kernel's name of an open file. */
+export type ReadHooks = { beforeOpen?: () => void; afterOpen?: () => void; fdName?: (fd: number) => string };
+
+const procName = (fd: number): string => readlinkSync(`/proc/self/fd/${fd}`);
+
 /**
- * True when the open file is the regular file at the path now, under real
- * directories only: the same device and inode and, where Linux names an open
- * file in /proc, the same name.
+ * True when the open file is the regular file at the path: the kernel's name
+ * for the open file is the path under the real root. Where the kernel names
+ * no open file, nothing proves containment, so the scan cannot run.
  */
-function contained(root: string, path: string, fd: number, opened: { dev: number; ino: number }): boolean {
+function contained(root: string, path: string, fd: number, opened: { dev: number; ino: number }, fdName: (fd: number) => string): boolean {
+  let name: string;
+  let realRoot: string;
+  try {
+    name = fdName(fd);
+    realRoot = realpathSync(root);
+  } catch (error) {
+    throw new ScanError(`cannot show that ${printable(path)} is inside the project: ${codeOf(error) || "the system names no open file"}`);
+  }
+  if (name !== join(realRoot, path)) return false;
   if (entryKind(root, path) !== "file") return false;
   const now = lstatSync(join(root, path));
-  if (now.dev !== opened.dev || now.ino !== opened.ino) return false;
-  let name: string;
-  try {
-    name = readlinkSync(`/proc/self/fd/${fd}`);
-  } catch {
-    return true;
-  }
-  return name === join(realpathSync(root), path);
+  return now.dev === opened.dev && now.ino === opened.ino;
 }
 
 /**
  * The working-tree bytes of a path, or null when it is absent or no regular
- * file. The file is opened without following a link, and its bytes are read
- * only after the open file is shown to be the one at the path, so a directory
- * swapped for a link around the open cannot widen what the scan reads. A path
- * it cannot read throws. `race` runs around the open, for tests.
+ * file. The open follows no link, and the bytes are read only once the open
+ * file is shown to be the one at the path. A path it cannot read throws.
  */
-export function readInside(root: string, path: string, race: { beforeOpen?: () => void; afterOpen?: () => void } = {}): Buffer | null {
+export function readInside(root: string, path: string, race: ReadHooks = {}): Buffer | null {
   if (entryKind(root, path) !== "file") return null;
   race.beforeOpen?.();
   let fd: number;
@@ -420,7 +436,7 @@ export function readInside(root: string, path: string, race: { beforeOpen?: () =
     const st = fstatSync(fd);
     if (!st.isFile()) return null;
     race.afterOpen?.();
-    if (!contained(root, path, fd, st)) throw new ScanError(`${printable(path)} changed while the scan read it; run the scan again`);
+    if (!contained(root, path, fd, st, race.fdName ?? procName)) throw new ScanError(`${printable(path)} changed while the scan read it; run the scan again`);
     return readFileSync(fd);
   } catch (error) {
     throw error instanceof ScanError ? error : unreadable(path, error);
@@ -533,6 +549,7 @@ function compare(ctx: Context, base: Snapshot, includes: string[]): Changed[] {
     if (current === null && baseSha === undefined) continue;
     if (current !== null && baseSha === ctx.v.sha256(current)) continue;
     const baseBytes = snapshotBytes(ctx, base, path);
+    if ((current !== null && isBinary(current)) || (baseBytes !== null && isBinary(baseBytes))) continue;
     const left = baseSha === undefined ? "/dev/null" : join(base.dir, "objects", baseSha);
     const numstat = gitDiff(ctx.root, ["--numstat"], left, current).split("\n")[0] ?? "";
     const [a, r] = numstat.split("\t");
@@ -549,8 +566,8 @@ function compare(ctx: Context, base: Snapshot, includes: string[]): Changed[] {
 /* ── reading a file ──────────────────────────────────────────────────────── */
 
 type Kind = "blank" | "code" | "comment" | "directive" | "licence" | "shebang" | "heading";
-/** A line, with its code part (string contents masked) and its comment part. */
-type Line = { text: string; kind: Kind; note: string; code: string; comment: string };
+/** A line, with its code part (string contents masked), its comment part, and where in it a comment's text begins. */
+type Line = { text: string; kind: Kind; note: string; code: string; comment: string; starts: number[] };
 /** How a line meets block comments: inside one at its start. */
 type Edges = { startsInBlock: boolean };
 
@@ -584,18 +601,46 @@ function tokenAt(text: string, at: number, token: string): boolean {
   return token.startsWith("/") || token.startsWith("<") ? !/[:\\/]/.test(text[at - 1]) : false;
 }
 
-/** What is open where a line ends: a string, code interpolated in a string, or a block comment, innermost last. */
-type Frame = { kind: "string"; quote: Quote } | { kind: "interp"; interp: Interp; depth: number } | { kind: "block"; depth: number };
+/**
+ * What is open where a line ends, innermost last: a string, code interpolated
+ * in a string, a block comment (`blank` while it holds nothing but space and
+ * stars), or a here-document.
+ */
+type Frame =
+  | { kind: "string"; quote: Quote }
+  | { kind: "interp"; interp: Interp; depth: number }
+  | { kind: "block"; depth: number; blank: boolean }
+  | { kind: "heredoc"; end: string; tabs: boolean };
+
+/** A line split into its code part, the same length as the text before any line comment, and its comment part. */
+type Split = { code: string; comment: string; starts: number[]; state: Frame[] };
+
+const HEREDOC = /(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][\w.-]*))/y;
+const count = (text: string, mark: string): number => text.split(mark).length - 1;
 
 /**
- * Splits a line into its code part, with string contents masked, and its
- * comment part. Strings, the code they interpolate, and block comments carry
- * across lines; a string that cannot span lines ends with its line.
+ * Splits a line into its code part, string contents masked and comments
+ * blanked, and its comment part. Strings, interpolated code, block comments,
+ * and here-documents carry across lines. `starts` holds where a comment's
+ * text begins, the only place a tool reads a directive; in a `#` comment,
+ * also after each further `#`, as noqa reads it.
  */
-function splitLine(text: string, lang: Lang, carried: Frame[]): { code: string; comment: string; state: Frame[] } {
+function splitLine(text: string, lang: Lang, carried: Frame[]): Split {
   const stack: Frame[] = carried.map((f) => ({ ...f }));
+  const starts: number[] = [];
+  const first = stack.at(-1);
+  if (first?.kind === "heredoc") {
+    if ((first.tabs ? text.replace(/^\t+/, "") : text) === first.end) stack.pop();
+    return { code: text.replace(/\S/g, "_"), comment: "", starts, state: stack };
+  }
+  if (first?.kind === "block" && first.blank) starts.push(0);
   let code = "";
   let comment = "";
+  const pending: Frame[] = [];
+  const toComment = (part: string): void => {
+    comment += part;
+    code += " ".repeat(part.length);
+  };
   let i = 0;
   const [open, close] = lang.block ?? ["", ""];
   while (i < text.length) {
@@ -603,13 +648,16 @@ function splitLine(text: string, lang: Lang, carried: Frame[]): { code: string; 
     if (top?.kind === "block") {
       if (lang.nests && text.startsWith(open, i)) {
         top.depth++;
-        comment += open;
+        toComment(open);
         i += open.length;
       } else if (text.startsWith(close, i)) {
-        comment += close;
+        toComment(close);
         i += close.length;
         if (--top.depth === 0) stack.pop();
-      } else comment += text[i++];
+      } else {
+        if (!/[\s*]/.test(text[i])) top.blank = false;
+        toComment(text[i++]);
+      }
       continue;
     }
     if (top?.kind === "string") {
@@ -653,78 +701,127 @@ function splitLine(text: string, lang: Lang, carried: Frame[]): { code: string; 
       continue;
     }
     if (open !== "" && tokenAt(text, i, open)) {
-      comment += open;
+      toComment(open);
+      starts.push(comment.length);
       i += open.length;
-      stack.push({ kind: "block", depth: 1 });
+      stack.push({ kind: "block", depth: 1, blank: true });
       continue;
     }
-    if (lang.line.some((token) => tokenAt(text, i, token))) {
+    const token = lang.line.find((t) => tokenAt(text, i, t));
+    if (token !== undefined) {
+      const at = comment.length;
       comment += text.slice(i);
+      starts.push(at + token.length);
+      if (token === "#") for (let j = at + 1; j < comment.length; j++) if (comment[j] === "#") starts.push(j + 1);
       break;
+    }
+    if (lang.heredoc && text.startsWith("<<", i) && text[i + 2] !== "<" && text[i - 1] !== "<" && count(code, "((") <= count(code, "))")) {
+      HEREDOC.lastIndex = i + 2;
+      const m = HEREDOC.exec(text);
+      if (m !== null) {
+        pending.push({ kind: "heredoc", end: m[2] ?? m[3] ?? m[4], tabs: m[1] === "-" });
+        code += text.slice(i, HEREDOC.lastIndex);
+        i = HEREDOC.lastIndex;
+        continue;
+      }
     }
     code += text[i];
     i++;
   }
   const cut = stack.findIndex((f) => f.kind === "string" && !f.quote.multiline);
   if (cut !== -1) stack.length = cut;
-  return { code, comment, state: stack };
+  // The first here-document of a line is read first, so it goes on top.
+  stack.push(...pending.reverse());
+  return { code, comment, starts, state: stack };
 }
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const ATX = /^ {0,3}#{1,6}(\s|$)/;
 const UNDERLINE = /^ {0,3}(=+|-+)\s*$/;
 const BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-/** A line that opens a block no underline can turn into a heading: a list item or a quote. */
-const LIST_OR_QUOTE = /^ {0,3}([-*+]|\d{1,9}[.)])(\s|$)|^ {0,3}>/;
+const QUOTE_MARK = /^ {0,3}> ?/;
+const ITEM_MARK = /^ {0,3}([-*+]|\d{1,9}[.)])(?:[ \t]+|$)/;
+
+/** The block quote and list item marks a Markdown line opens with, as a key such as ">-", and the content after them. */
+function containers(t: string): { key: string; quotes: number; item: boolean; content: string } {
+  let key = "";
+  let quotes = 0;
+  let item = false;
+  let rest = t;
+  for (;;) {
+    const quote = QUOTE_MARK.exec(rest);
+    if (quote !== null) {
+      key += ">";
+      quotes++;
+      rest = rest.slice(quote[0].length);
+      continue;
+    }
+    const list = BREAK.test(rest) ? null : ITEM_MARK.exec(rest);
+    if (list === null) break;
+    key += /\d/.test(list[1]) ? "1" : list[1];
+    item = true;
+    rest = rest.slice(list[0].length);
+  }
+  return { key, quotes, item, content: rest };
+}
+
+/** The line with its first `n` block quote marks taken off, or null when it has fewer. */
+function unquote(t: string, n: number): string | null {
+  let rest = t;
+  for (let k = 0; k < n; k++) {
+    const quote = QUOTE_MARK.exec(rest);
+    if (quote === null) return null;
+    rest = rest.slice(quote[0].length);
+  }
+  return rest;
+}
 
 /**
  * Sorts the lines of a Markdown file into blank, heading, and other lines.
- * A heading is an ATX heading, indented at most three spaces, or the text of
- * a setext heading above its "===" or "---" underline. Front matter and
- * fenced code hold none; a fence closes with its own mark, at least as long.
+ * A heading is an ATX heading or the text above a setext underline, also in
+ * a block quote or list item. An underline counts only in its paragraph's
+ * container. Front matter and fenced code hold none; a fence closes with its
+ * own mark, at least as long, or with its block quote.
  */
 function markdownLines(text: string): Line[] {
   const all = splitLines(text);
-  const lines: Line[] = all.map((t) => ({ text: t, kind: t.trim() === "" ? "blank" : "code", note: "", code: t, comment: "" }));
+  const lines: Line[] = all.map((t) => ({ text: t, kind: t.trim() === "" ? "blank" : "code", note: "", code: t, comment: "", starts: [] }));
   let i = 0;
   if (/^---\s*$/.test(all[0] ?? "")) {
     const end = all.findIndex((t, j) => j > 0 && /^(---|\.\.\.)\s*$/.test(t));
     if (end !== -1) i = end + 1;
   }
-  let fence: string | null = null;
-  let block: "none" | "paragraph" | "other" = "none";
+  let fence: { mark: string; quotes: number } | null = null;
   let paragraph: number[] = [];
+  let paraKey = "";
   for (; i < all.length; i++) {
     const t = all[i];
-    const mark = FENCE.exec(t)?.[1];
     if (fence !== null) {
-      if (mark !== undefined && mark[0] === fence[0] && mark.length >= fence.length && t.trim() === mark) fence = null;
-      continue;
+      const inner = unquote(t, fence.quotes);
+      if (inner !== null) {
+        const close = /^\s*(`{3,}|~{3,})\s*$/.exec(inner)?.[1];
+        if (close !== undefined && close[0] === fence.mark[0] && close.length >= fence.mark.length) fence = null;
+        continue;
+      }
+      fence = null;
     }
-    if (mark !== undefined) {
-      fence = mark;
-      block = "none";
-      paragraph = [];
-    } else if (t.trim() === "") {
-      block = "none";
-      paragraph = [];
-    } else if (ATX.test(t)) {
+    const { key, quotes, item, content } = containers(t);
+    const mark = FENCE.exec(content)?.[1];
+    if (item || content.trim() === "" || mark !== undefined) paragraph = [];
+    if (mark !== undefined) fence = { mark, quotes };
+    else if (content.trim() === "") continue;
+    else if (ATX.test(content)) {
       lines[i].kind = "heading";
-      block = "none";
       paragraph = [];
-    } else if (block === "paragraph" && UNDERLINE.test(t)) {
+    } else if (paragraph.length > 0 && key === paraKey && UNDERLINE.test(content)) {
       for (const j of paragraph) lines[j].kind = "heading";
-      block = "none";
       paragraph = [];
-    } else if (BREAK.test(t)) {
-      block = "none";
-      paragraph = [];
-    } else if (LIST_OR_QUOTE.test(t) || (block === "none" && /^ {4}/.test(t))) {
-      block = "other";
-      paragraph = [];
-    } else if (block !== "other") {
-      block = "paragraph";
-      paragraph.push(i);
+    } else if (BREAK.test(content)) paragraph = [];
+    else if (paragraph.length > 0 && paraKey.startsWith(key)) paragraph.push(i);
+    else if (/^ {4}/.test(content)) paragraph = [];
+    else {
+      paragraph = [i];
+      paraKey = key;
     }
   }
   return lines;
@@ -740,9 +837,11 @@ function classify(text: string, lang: Lang | null, markdown: boolean): Line[] {
     const s = t.trim();
     const startsInBlock = state.at(-1)?.kind === "block";
     let kind: Kind = "code";
-    let parts = { code: t, comment: "" };
-    if (i === 0 && s.startsWith("#!")) kind = "shebang";
-    else if (lang !== null) {
+    let parts: Pick<Split, "code" | "comment" | "starts"> = { code: t, comment: "", starts: [] };
+    if (i === 0 && s.startsWith("#!")) {
+      kind = "shebang";
+      parts = { code: "", comment: "", starts: [] };
+    } else if (lang !== null) {
       const split = splitLine(t, lang, state);
       state = split.state;
       parts = split;
@@ -750,8 +849,8 @@ function classify(text: string, lang: Lang | null, markdown: boolean): Line[] {
       else if (split.code.trim() === "") kind = "comment";
     } else if (s === "") kind = "blank";
     const note = kind === "comment" ? noteOf(s) : "";
-    if (kind === "comment" && lang !== null && (DIRECTIVE.test(note) || lang.suppress.test(note))) kind = "directive";
-    lines.push({ text: t, kind, note, code: parts.code, comment: parts.comment });
+    if (kind === "comment" && lang !== null && (DIRECTIVE.test(note) || directiveIn(parts.comment, parts.starts, lang.suppress) !== null)) kind = "directive";
+    lines.push({ text: t, kind, note, code: parts.code, comment: parts.comment, starts: parts.starts });
     edges.push({ startsInBlock });
   }
   markLicence(lines, edges, lang);
@@ -822,15 +921,101 @@ function hasReason(directive: string, rest: string): boolean {
   return words.filter((w) => /\p{L}/u.test(w)).length >= 3;
 }
 
+/**
+ * The directive at a place where a comment's text begins, after the stars,
+ * slashes, and space of its opening, with the text after it; null when none
+ * begins there. A directive named inside prose is no directive.
+ */
+function directiveIn(comment: string, starts: number[], suppress: RegExp): { directive: string; rest: string } | null {
+  const sticky = new RegExp(suppress.source, "y");
+  for (const start of starts) {
+    let at = start;
+    while (at < comment.length && /[\s*/!]/.test(comment[at])) at++;
+    sticky.lastIndex = at;
+    const m = sticky.exec(comment);
+    if (m !== null) return { directive: m[1] ?? m[0], rest: comment.slice(sticky.lastIndex) };
+  }
+  return null;
+}
+
+/** True when a line is a comment line with text, which can give the reason for a suppression below it; a bare "/*" gives none. */
+const reasonAbove = (line: Line | undefined): boolean => line?.kind === "comment" && line.note !== "";
+
+/** True when the suppression comment on a line has no reason: three words after it, or a comment line above. */
 function suppressionAt(lines: Line[], i: number, lang: Lang): boolean {
-  const line = lines[i];
-  let found: { directive: string; rest: string } | null = null;
-  const hit = lang.suppress.exec(line.comment);
-  if (hit) found = { directive: hit[1] ?? hit[0], rest: line.comment.slice(hit.index + hit[0].length) };
-  else if (lang.attribute?.test(line.code)) found = { directive: "allow", rest: line.comment };
+  const found = directiveIn(lines[i].comment, lines[i].starts, lang.suppress);
   if (found === null) return false;
-  const above = i > 0 ? lines[i - 1] : null;
-  return !(hasReason(found.directive, found.rest) || above?.kind === "comment");
+  return !(hasReason(found.directive, found.rest) || reasonAbove(lines[i - 1]));
+}
+
+/** The code of a whole file, string contents masked and comments blanked, as one text, with a way back to the lines. */
+type Stream = { text: string; lineOf: (offset: number) => number; rawAt: (offset: number) => string };
+
+function stream(lines: Line[]): Stream {
+  const starts: number[] = [];
+  let text = "";
+  for (const line of lines) {
+    starts.push(text.length);
+    text += `${line.code}\n`;
+  }
+  const index = (offset: number): number => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  return {
+    text,
+    lineOf: (offset) => index(offset) + 1,
+    rawAt: (offset) => {
+      const n = index(offset);
+      return lines[n].text[offset - starts[n]] ?? "\n";
+    },
+  };
+}
+
+/** A match on the code stream: the lines it spans, from its `at` group, or its start, to its end. */
+type Span = { from: number; to: number; match: RegExpExecArray };
+
+function spans(s: Stream, pattern: RegExp): Span[] {
+  const out: Span[] = [];
+  for (const m of s.text.matchAll(new RegExp(pattern.source, "gmd"))) {
+    const at = m.indices?.groups?.at?.[0] ?? m.index;
+    out.push({ from: s.lineOf(at), to: s.lineOf(m.index + Math.max(m[0].length - 1, 0)), match: m });
+  }
+  return out;
+}
+
+/** The line a span is reported on when one of its lines is new: its first line when new, else its first new line. */
+function newLineOf(span: Span, isNew: Set<number>): number | null {
+  if (isNew.has(span.from)) return span.from;
+  for (let n = span.from + 1; n <= span.to; n++) if (isNew.has(n)) return n;
+  return null;
+}
+
+const RUST_REASON = /\breason\s*=\s*(?:b?r(#*))?"(?<text>[^"]*)"\1/d;
+
+/**
+ * True when a suppression attribute has no reason: a `reason = "..."` of
+ * three words or more inside it, a comment of three words after it, or a
+ * comment line directly above it.
+ */
+function attributeUnexplained(s: Stream, span: Span, lines: Line[]): boolean {
+  const body = span.match.indices?.groups?.body;
+  if (body !== undefined) {
+    const r = RUST_REASON.exec(s.text.slice(body[0], body[1]));
+    const text = r?.indices?.groups?.text;
+    if (text !== undefined) {
+      let reason = "";
+      for (let k = body[0] + text[0]; k < body[0] + text[1]; k++) reason += s.rawAt(k);
+      if (hasReason("reason", reason)) return false;
+    }
+  }
+  return !(hasReason("allow", lines[span.to - 1].comment) || reasonAbove(lines[span.from - 2]));
 }
 
 const emojiSite = (line: Line): boolean => line.kind === "comment" || line.kind === "directive" || line.kind === "licence" || line.kind === "heading";
@@ -844,29 +1029,33 @@ function profile(lines: Line[], lang: Lang | null): Profile {
     if (line.kind !== "blank") p.nonBlank++;
     if (line.kind === "comment") p.comments++;
     if (emojiSite(line) && EMOJI.test(line.text)) p.emoji = true;
-    if (lang?.print && line.kind === "code" && lang.print.test(line.code)) p.prints = true;
   }
+  if (lang?.print) p.prints = spans(stream(lines), lang.print).length > 0;
   return p;
 }
 
 /* ── the scan ────────────────────────────────────────────────────────────── */
 
-type Prepared = { ctx: Context; baseline: Snapshot; changed: Changed[] };
+type Prepared = { ctx: Context; baseline: Snapshot; changed: Changed[]; kept: ScanResult["kept"] };
 
+/** Reads the build and compares the files. With `build`, the receipts are checked first, whatever the output. */
 function prepare(plan: string, root: string, build: boolean): Prepared {
   const ctx = open(plan, root);
+  const kept = build ? keptHits(ctx.receipts) : [];
   const baseline = loadSnapshot(ctx, ctx.baselineRef);
   const base = build ? baseline : loadSnapshot(ctx, ctx.baseRef);
   const includes = [...new Set([...baseline.includes, ...base.includes])];
-  return { ctx, baseline, changed: compare(ctx, base, includes) };
+  return { ctx, baseline, changed: compare(ctx, base, includes), kept };
 }
 
 function fileHits(c: Changed, baseline: Snapshot, ctx: Context, neighbours: (path: string, lang: Lang) => Profile): Hit[] {
   if (c.current === null || c.newLines.length === 0) return [];
   if (c.lang === null && !c.markdown) return [];
-  const lines = classify(c.current.toString("utf8"), c.lang, c.markdown);
-  const baseLines = c.base === null ? null : classify(c.base.toString("utf8"), c.lang, c.markdown);
-  const baseProfile = baseLines === null ? null : profile(baseLines, c.lang);
+  const current = textOf(c.current);
+  if (current === null) return [];
+  const lines = classify(current, c.lang, c.markdown);
+  const baseText = textOf(c.base);
+  const baseProfile = baseText === null ? null : profile(classify(baseText, c.lang, c.markdown), c.lang);
   const hits: Hit[] = [];
   const hit = (line: number, signal: Signal, fix: string): void => {
     hits.push({ path: printable(c.path), line, signal, fix });
@@ -875,10 +1064,10 @@ function fileHits(c: Changed, baseline: Snapshot, ctx: Context, neighbours: (pat
 
   if (!c.markdown && c.lang !== null) {
     const lang = c.lang;
-    const atBaseline = snapshotBytes(ctx, baseline, c.path);
+    const atBaseline = textOf(snapshotBytes(ctx, baseline, c.path));
     let share: number;
     if (atBaseline !== null) {
-      const p = profile(classify(atBaseline.toString("utf8"), lang, false), lang);
+      const p = profile(classify(atBaseline, lang, false), lang);
       share = p.nonBlank === 0 ? 0 : p.comments / p.nonBlank;
     } else {
       const n = neighbours(c.path, lang);
@@ -893,11 +1082,28 @@ function fileHits(c: Changed, baseline: Snapshot, ctx: Context, neighbours: (pat
       if (line === undefined) continue;
       if (line.kind === "comment" && NARRATION.test(line.note)) hit(n, "narration", "describe the code, not the change");
       if (suppressionAt(lines, n - 1, lang)) hit(n, "suppression", "fix the cause, or give a reason of three words or more");
-      if (line.kind === "code") {
-        const code = line.code;
-        if (lang.stop?.test(code)) hit(n, "debug", "remove the debugger or breakpoint call");
-        else if (lang.print?.test(code) && !printsAllowed) hit(n, "debug", "remove the print call; this file had none");
+    }
+    const isNew = new Set(c.newLines);
+    const code = stream(lines);
+    const stops = new Set<number>();
+    for (const span of lang.stop === null ? [] : spans(code, lang.stop)) {
+      const n = newLineOf(span, isNew);
+      if (n !== null && !stops.has(n)) {
+        stops.add(n);
+        hit(n, "debug", "remove the debugger or breakpoint call");
       }
+    }
+    const prints = new Set<number>();
+    for (const span of lang.print === null || printsAllowed ? [] : spans(code, lang.print)) {
+      const n = newLineOf(span, isNew);
+      if (n !== null && !stops.has(n) && !prints.has(n)) {
+        prints.add(n);
+        hit(n, "debug", "remove the print call; this file had none");
+      }
+    }
+    for (const span of lang.attribute === undefined ? [] : spans(code, lang.attribute)) {
+      const n = newLineOf(span, isNew);
+      if (n !== null && attributeUnexplained(code, span, lines)) hit(n, "suppression", "fix the cause, or give a reason of three words or more");
     }
     let run: number[] = [];
     const flush = (): void => {
@@ -943,7 +1149,7 @@ function keptHits(receipts: Record<string, unknown>[]): ScanResult["kept"] {
  * run. It checks no commit message.
  */
 export function scan(plan: string, options: { root?: string; build?: boolean } = {}): ScanResult {
-  const { ctx, baseline, changed } = prepare(plan, options.root ?? ".", options.build === true);
+  const { ctx, baseline, changed, kept } = prepare(plan, options.root ?? ".", options.build === true);
   const cache = new Map<string, Profile>();
   const neighbours = (path: string, lang: Lang): Profile => {
     const dir = dirname(path);
@@ -954,9 +1160,9 @@ export function scan(plan: string, options: { root?: string; build?: boolean } =
     const total: Profile = { comments: 0, nonBlank: 0, prints: false, emoji: false };
     for (const [other, row] of baseline.rows) {
       if (other === path || row.worktree.state !== "file" || dirname(other) !== dir || extname(other).toLowerCase() !== ext || leftOut(other, ctx.planDir)) continue;
-      const bytes = snapshotBytes(ctx, baseline, other);
-      if (bytes === null) continue;
-      const p = profile(classify(bytes.toString("utf8"), lang, false), lang);
+      const body = textOf(snapshotBytes(ctx, baseline, other));
+      if (body === null) continue;
+      const p = profile(classify(body, lang, false), lang);
       total.comments += p.comments;
       total.nonBlank += p.nonBlank;
       total.prints ||= p.prints;
@@ -968,7 +1174,7 @@ export function scan(plan: string, options: { root?: string; build?: boolean } =
   const counts = Object.fromEntries(SIGNALS.map((s) => [s, hits.filter((h) => h.signal === s).length])) as Record<Signal, number>;
   const lines = changed.reduce((sum, c) => sum + c.added + c.removed, 0);
   const size: Size = { lines, files: changed.length, large: lines > 400 || changed.length > 10 };
-  return { hits, counts, size, kept: options.build === true ? keptHits(ctx.receipts) : [] };
+  return { hits, counts, size, kept };
 }
 
 /** The hits of a commit message: its subject form and length, its body, and any emoji. */

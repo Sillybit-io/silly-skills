@@ -190,7 +190,7 @@ Run this list before you hand the block back.
 
 - [ ] The diff was read with `git diff <base>...HEAD`, `gh pr diff <number>`, or `glab mr diff <id>`.
 - [ ] For a new description, a template found in step 11 is filled above the block, with every heading, checkbox, and comment in order.
-- [ ] Every ticked box is proved by the diff or by a result the request states.
+- [ ] Every box this run ticked is proved by the diff or by a result the request states; a box a human ticked stays as it was.
 - [ ] All seven sections are present, in order, between the two marker comments.
 - [ ] The classification verdict follows the six answers, and mixed answers gave Critical.
 - [ ] The credit line for the six-question structure is present.
