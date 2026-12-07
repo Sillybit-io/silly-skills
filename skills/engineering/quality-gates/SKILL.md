@@ -3,7 +3,7 @@ name: quality-gates
 description: Sets up deterministic checks in an existing project. Detects its languages and tools, shows one table of gaps, and after the owner's yes writes only files, namely a lefthook config with commit hooks, one check and one fix command, a CI workflow, an ast-grep rule pack against narrating comments, emoji, debug leftovers, and new suppressions, and a short rules block. It installs nothing and runs no hook, check, or install, and ends with the commands for the owner to run. Use when you set up quality gates, add pre-commit hooks and CI checks, add lint and format checks to this project, or stop agents from committing sloppy code.
 license: CC-BY-ND-4.0
 metadata:
-  version: "0.1.1"
+  version: "0.2.0"
   category: engineering
   suggested-model: anthropic/claude-sonnet-5-5
   suggested-effort: high
@@ -56,7 +56,7 @@ The table, shown before any change:
 | Row | Gap | Tool and version | Source, licence, maintainer | Runs in | Needs | Writes |
 | --- | --- | --- | --- | --- | --- | --- |
 | R1 | Hook config | lefthook <version> | npm `lefthook`, MIT, Evil Martians | — | — | `lefthook.yml` |
-| R2 | Format and lint | Biome <version> | npm `@biomejs/biome`, MIT OR Apache-2.0, Biome core team | pre-commit, check, CI | R1 | `lefthook.yml` jobs, `biome.json` |
+| R2 | Format and lint | Biome <version> | npm `@biomejs/biome`, MIT OR Apache-2.0, Biome core team | pre-commit, check, CI | R1 | `lefthook.yml` jobs, `biome.jsonc` |
 
 Kept as they are: <tools the project has, with their configs>.
 Checked by path although `.ignore` hides them: <ignoreHidden, or none>.

@@ -44,6 +44,9 @@ pre-commit:
     - name: ast-grep
       glob: "**/*.{ts,cts,mts,md,markdown}"
       run: out=$(bun --bun ast-grep scan {staged_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
+    - name: markdownlint
+      glob: "**/*.{md,markdown}"
+      run: out=$(bun --bun markdownlint-cli2 --no-globs {staged_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
 
 commit-msg:
   jobs:
@@ -79,6 +82,9 @@ check:
     - name: ast-grep
       glob: "**/*.{ts,cts,mts,md,markdown}"
       run: out=$(bun --bun ast-grep scan {all_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
+    - name: markdownlint
+      glob: "**/*.{md,markdown}"
+      run: out=$(bun --bun markdownlint-cli2 --no-globs {all_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
 
 fix:
   files: git ls-files --modified --others --exclude-standard --deduplicate
@@ -88,3 +94,6 @@ fix:
     - name: biome
       glob: "**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,json,jsonc}"
       run: bun --bun biome check --write --no-errors-on-unmatched {files}
+    - name: markdownlint
+      glob: "**/*.{md,markdown}"
+      run: bun --bun markdownlint-cli2 --no-globs --fix {files}
