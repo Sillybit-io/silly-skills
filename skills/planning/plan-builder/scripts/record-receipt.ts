@@ -19,6 +19,9 @@
  * validator installed beside this skill
  * (`../../plan-review/scripts/validate-plan.ts`). The snapshot comes from the
  * `run` function of capture-build-state.ts.
+ *
+ * A pass or a fix gets a `slop` check from the `scan` of slop-scan.ts, over
+ * the files only. Hits that stay need --note, at most 200 characters.
  */
 
 import { spawnSync } from "node:child_process";
@@ -26,6 +29,7 @@ import { appendFileSync, closeSync, existsSync, openSync, readFileSync, truncate
 import { dirname, join, resolve, sep } from "node:path";
 import type * as Validator from "../../plan-review/scripts/validate-plan.ts";
 import { run as capture } from "./capture-build-state.ts";
+import { type ScanResult, scan } from "./slop-scan.ts";
 
 const VALIDATOR = resolve(dirname(import.meta.path), "../../plan-review/scripts/validate-plan.ts");
 
@@ -58,6 +62,13 @@ its todo.
   --log <path>       A log file you wrote. Its path is recorded, not opened.
   --root <dir>       Project root. Default: cwd.
   --help             Show this message.
+
+A pass or a fix also gets a "slop" check that the script writes itself: it
+runs the slop scan over the files changed since the last pass, fix, or amend
+receipt, and records "clean" or "<n> kept", then the changed lines and files.
+A --check named "slop" is refused. Hits that stay need --note, at most 200
+characters, as their reason; without one the call is refused. A scan that
+cannot run is recorded as "not run: <reason>" and refuses nothing.
 
 An amend takes no --todo, --check, or --recheck: its receipt names "plan" and
 takes its approval from the validator's review mode. It is refused, in this
@@ -442,6 +453,27 @@ function amendRefusals(v: V, args: Args, loaded: Loaded): Parts | { reason: stri
   return { checks: [], prerequisites: [], commit: commit.commit, approval };
 }
 
+type Scan = (plan: string, options: { root?: string }) => ScanResult;
+
+const KEEP_CAP = 200;
+
+/** The `slop` check of a pass or a fix, or the refusal of hits kept without a reason. A scan that throws is recorded as not run. */
+function slopCheck(args: Args, loaded: Loaded, run: Scan): Check | { reason: string } {
+  let result: ScanResult;
+  try {
+    result = run(loaded.planRel, { root: loaded.root });
+  } catch (error) {
+    const why = oneLine(error instanceof Error ? error.message : String(error)) || "the scan failed";
+    return { id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed: `not run: ${why.length > 180 ? `${why.slice(0, 180)}…` : why}` };
+  }
+  const n = result.hits.length;
+  if (n > 0 && (!isText(args.note) || args.note.length > KEEP_CAP)) {
+    return { reason: `${n} slop hits stay; fix them, or give the reason as --note, at most ${KEEP_CAP} characters` };
+  }
+  const size = `${result.size.lines} changed lines, ${result.size.files} files${result.size.large ? ", large" : ""}`;
+  return { id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed: `${n === 0 ? "clean" : `${n} kept`}; ${size}` };
+}
+
 /** The full id of the commit a revision names, or null. The revision is one argument to git, never an option. */
 function commitOf(root: string, revision: string): string | null {
   if (revision === "" || revision.startsWith("-") || revision.includes("\0")) return null;
@@ -564,7 +596,7 @@ function reopenGates(path: string, plan: Validator.ParsedPlan): void {
   }
 }
 
-export function main(argv: string[], write: (text: string) => void = (t) => console.log(t)): number {
+export function main(argv: string[], write: (text: string) => void = (t) => console.log(t), runScan: Scan = scan): number {
   const args = parseArgs(argv);
   if (args === "help") {
     write(USAGE);
@@ -596,6 +628,12 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
 
   const parts = args.event === "amend" ? amendRefusals(v, args, loaded) : refusal(v, args, loaded);
   if ("reason" in parts) return refuse(parts.reason);
+  if (args.event === "pass" || args.event === "fix") {
+    if (parts.checks.some((c) => c.id === "slop")) return refuse('the check "slop" is written by this command; do not pass it with --check');
+    const slop = slopCheck(args, loaded, runScan);
+    if ("reason" in slop) return refuse(slop.reason);
+    parts.checks.push(slop);
+  }
   const seq = loaded.receipts.length + 1;
   const snap = captureAfter(v, loaded, seq, args.todo, parts.approval?.specDigest ?? String(approvalInForce(loaded).specDigest ?? ""));
   if ("reason" in snap) return refuse(snap.reason);

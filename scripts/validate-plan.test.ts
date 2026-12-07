@@ -27,6 +27,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { main as recordMain } from "../skills/planning/plan-builder/scripts/record-receipt.ts";
 import {
   amendRefusal,
   canonicalJson,
@@ -3535,6 +3536,12 @@ describe("record-receipt", () => {
   const boxes = (root: string, ids: string[]): string[] =>
     ids.map((id) => new RegExp(`\\n### ${id} — [^\\n]+\\n\\n- \\[[ x]\\] (Open|Done)\\n`).exec(read(root, PLAN))?.[1] ?? "none");
   const manifestOf = (root: string, ref: { snapshot: string }) => JSON.parse(read(root, `.git/${ref.snapshot}/manifest.json`));
+  const slopCheck = (observed: string) => ({ id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed });
+  const lastCheck = (r: { checks: { id: string; observed?: string }[] }) => r.checks[r.checks.length - 1];
+  /** A narrating comment the scan reports as one hit. */
+  const addHit = (root: string): void => writeFileSync(join(root, "src/app.ts"), `${read(root, "src/app.ts")}// Added validation\n`);
+  const SCAN = join(repo, "skills/planning/plan-builder/scripts/slop-scan.ts");
+  const buildScan = (root: string): string[] => spawnSync("bun", [SCAN, PLAN, "--root", root, "--build"], { encoding: "utf8" }).stdout.split("\n");
 
   test("record-receipt records a pass", () => {
     const { root } = buildScenario({ stopAfter: "T0" });
@@ -3544,12 +3551,90 @@ describe("record-receipt", () => {
     expect(Object.keys(t1)).toEqual(["seq", "todo", "event", "state", "prev", "before", "after", "checks", "prerequisites", "commit", "note", "todoDigest"]);
     expect([t1.seq, t1.todo, t1.event, t1.state, t1.prev, t1.before]).toEqual([2, "T1", "pass", "passed", sha(canon(t0)), t0.after]);
     expect(t1.after.snapshot).toBe("silly-skills/plan-builds/run/2-T1");
-    expect(t1.checks).toEqual(["acceptance", "qa:happy", "qa:failure"].map((id) => ({ id, command: "bun test", exit: 0, expectedExit: 0, passed: true })));
+    expect(t1.checks).toEqual([...["acceptance", "qa:happy", "qa:failure"].map((id) => ({ id, command: "bun test", exit: 0, expectedExit: 0, passed: true })), slopCheck("clean; 2 changed lines, 1 files")]);
     expect([t1.prerequisites, t1.commit, t1.note]).toEqual([[], { none: "no commit" }, ""]);
     expect(read(root, PLAN)).toContain("### T1 — Add the greeting\n\n- [x] Done");
     const result = resume(root);
     expect(result.errors).toEqual([]);
     expect([result.resumeEligible, result.nextTodo]).toEqual([true, "T2"]);
+  });
+
+  test("record-receipt refuses slop hits that stay without a reason, and records them as kept with one", () => {
+    const { root } = buildScenario({ stopAfter: "T0" });
+    editT1(root);
+    addHit(root);
+    const line = refused(root, "T1", "pass", ...CHECKS);
+    expect(line).toStartWith("RECEIPT: REFUSED T1 pass; 1 slop hits stay");
+    expect(line).toBe("RECEIPT: REFUSED T1 pass; 1 slop hits stay; fix them, or give the reason as --note, at most 200 characters");
+    expect(refused(root, "T1", "pass", ...CHECKS, ...NOTE("x".repeat(201)))).toContain("1 slop hits stay");
+    expect(refused(root, "T1", "pass", ...CHECKS, ...NOTE("   "))).toContain("1 slop hits stay");
+    // A child's own slop check is refused: the command writes that check itself.
+    expect(refused(root, "T1", "pass", ...CHECKS, ...arg("slop"), ...NOTE("kept"))).toContain('the check "slop" is written by this command');
+    const reason = "the comment names the rule the validator follows";
+    expect(call(root, "T1", "pass", ...CHECKS, ...NOTE(reason))).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible true; next T2" });
+    const t1 = recorded(root)[1];
+    expect(lastCheck(t1)).toEqual(slopCheck("1 kept; 3 changed lines, 1 files"));
+    expect(t1.note).toBe(reason);
+    expect(resume(root).errors).toEqual([]);
+    expect(buildScan(root)).toContain(`kept T1: ${reason}`);
+  });
+
+  test("record-receipt accepts a reason of exactly 200 characters", () => {
+    const { root } = buildScenario({ stopAfter: "T0" });
+    editT1(root);
+    addHit(root);
+    expect(call(root, "T1", "pass", ...CHECKS, ...NOTE("r".repeat(200))).code).toBe(0);
+    expect(lastCheck(recorded(root)[1]).observed).toStartWith("1 kept");
+  });
+
+  test("record-receipt records a scan that throws as not run, and a missing build record exits 2 before any scan", () => {
+    const { root } = buildScenario({ stopAfter: "T0" });
+    editT1(root);
+    const out: string[] = [];
+    const failing = () => {
+      throw new Error("git is missing");
+    };
+    expect(recordMain([PLAN, "--root", root, "--todo", "T1", "--event", "pass", ...CHECKS], (t) => out.push(t), failing)).toBe(0);
+    expect(out).toEqual(["RECEIPT: T1 pass seq 2; resumeEligible true; next T2"]);
+    expect(lastCheck(recorded(root)[1])).toEqual(slopCheck("not run: git is missing"));
+    expect(resume(root).errors).toEqual([]);
+    // Without a build record, nothing scans and nothing is recorded.
+    rmSync(join(root, BUILD));
+    let scans = 0;
+    const counting = () => {
+      scans++;
+      throw new Error("not reached");
+    };
+    const printed: string[] = [];
+    expect(recordMain([PLAN, "--root", root, "--todo", "T2", "--event", "pass", ...CHECKS], (t) => printed.push(t), counting)).toBe(2);
+    expect(scans).toBe(0);
+    expect(printed[0]).toStartWith("error: cannot read the build record");
+  });
+
+  test("record-receipt records a block after a failing pre-commit hook, with no slop check, and resume stops at the todo", () => {
+    const { root } = buildScenario({ stopAfter: "T0", t1Commit: true });
+    editT1(root);
+    const hook = join(root, ".git/hooks/pre-commit");
+    mkdirSync(dirname(hook), { recursive: true });
+    writeFileSync(hook, "#!/bin/sh\necho 'lint: src/app.ts: 1 error, unsafe template'\nexit 1\n", { mode: 0o755 });
+    const head = git(root, "rev-parse", "HEAD").toString().trim();
+    const messages: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const p = spawnSync("git", ["-c", "commit.gpgSign=false", "commit", "-q", "-am", "feat(app): greet"], { cwd: root, env: GIT_ENV, encoding: "utf8" });
+      expect(p.status).toBe(1);
+      messages.push(`${p.stdout}${p.stderr}`.trim());
+    }
+    expect(git(root, "rev-parse", "HEAD").toString().trim()).toBe(head);
+    expect(messages[1]).toBe(messages[0]);
+    const note = `pre-commit failed twice: ${messages[0]}`;
+    expect(call(root, "T1", "block", ...NOTE(note))).toEqual({ code: 0, out: "RECEIPT: T1 block seq 2; resumeEligible false; next T1" });
+    const block = recorded(root)[1];
+    expect([block.event, block.checks, block.note]).toEqual(["block", [], note]);
+    const runs = [resume(root), resume(root)].map((r) => [r.resumeEligible, r.nextTodo]);
+    expect(runs).toEqual([
+      [false, "T1"],
+      [false, "T1"],
+    ]);
   });
 
   test("record-receipt refuses a pass without a required check", () => {
@@ -3586,6 +3671,8 @@ describe("record-receipt", () => {
     expect(refused(root, "T1", "pass", ...CHECKS, "--commit", "--output=x")).toContain("does not resolve to a commit");
     expect(call(root, "T1", "pass", ...CHECKS, "--commit", "HEAD").out).toBe("RECEIPT: T1 pass seq 2; resumeEligible true; next T2");
     expect(recorded(root)[1].commit).toEqual({ sha: git(root, "rev-parse", "HEAD").toString().trim() });
+    // The receipt checks no commit message: the subject `feat: greet` has no scope, and the scan stays clean.
+    expect(lastCheck(recorded(root)[1])).toEqual(slopCheck("clean; 2 changed lines, 1 files"));
     expect(resume(root).errors).toEqual([]);
   });
 
@@ -3632,7 +3719,9 @@ describe("record-receipt", () => {
     const ACCEPTANCE = 'bun test scripts/validate-plan.test.ts -t "prior copy"';
     // The happy check is a negative check: it passes when grep finds nothing and exits 1.
     const HAPPY = "grep -c 'it'\\''s \"$HOME\" `id`' src/app.ts";
-    const INPUTS: Record<string, string> = { "<their words>": WORDS, "<Acceptance command>": ACCEPTANCE, "<happy command>": HAPPY, "<happy exit>": "1" };
+    // The reason for a kept slop hit, with spaces, double quotes, an apostrophe, `$`, and backticks.
+    const KEEP = 'it\'s the "rule" text: $HOME and `id` stay';
+    const INPUTS: Record<string, string> = { "<their words>": WORDS, "<Acceptance command>": ACCEPTANCE, "<happy command>": HAPPY, "<happy exit>": "1", "<keep reason>": KEEP };
     // The commands themselves hold no input: no placeholder for one appears on a command line.
     for (const line of handoff.split("\n").filter((l) => l.trim().startsWith("bun "))) for (const input of Object.keys(INPUTS)) expect(line).not.toContain(input);
     const runDirectory = (root: string): string => join(root, ".git/silly-skills/plan-builds/owner");
@@ -3646,9 +3735,10 @@ describe("record-receipt", () => {
         ] as [string, string][]
       ).reduce((w, [from, to]) => w.replaceAll(from, to), text);
     /** Does a branch's file writes, as an agent's file tool does: each `<input> ... to <run directory>/...` names a value and its file. */
-    const writeInputs = (root: string, branch: string): string[] => {
+    const writeInputs = (root: string, branch: string, kept = false): string[] => {
       const written: string[] = [];
-      for (const m of branch.matchAll(/(<their words>|<Acceptance command>|<happy command>|<happy exit>)(?: with its file tool)? to (<run directory>\/[\w/<>]+(?:\.\w+)*)/g)) {
+      for (const m of branch.matchAll(/(<their words>|<Acceptance command>|<happy command>|<happy exit>|<keep reason>)(?: with its file tool)? to (<run directory>\/[\w/<>]+(?:\.\w+)*)/g)) {
+        if (m[1] === "<keep reason>" && !kept) continue;
         const path = fill(root, m[2]);
         mkdirSync(dirname(path), { recursive: true });
         writeFileSync(path, `${INPUTS[m[1]]}\n`);
@@ -3698,8 +3788,34 @@ describe("record-receipt", () => {
       ["acceptance", ACCEPTANCE, 0, 0, undefined],
       ["qa:happy", HAPPY, 1, 1, undefined],
       ["qa:owner", "owner check", 0, 0, `owner: yes — ${WORDS}`],
+      ["slop", "slop-scan", 0, 0, "clean; 2 changed lines, 1 files"],
     ]);
+    expect(passes[0].note).toBe("");
     expect(boxes(yesRoot, ["T1"])).toEqual(["Done"]);
+
+    // Yes, with a kept slop hit: one owner answer, one commit, and one pass whose note is the note file's text.
+    const keptRoot = scenario().root;
+    addHit(keptRoot);
+    const keptHead = git(keptRoot, "rev-parse", "HEAD").toString().trim();
+    git(keptRoot, "commit", "-q", "-am", "feat: greet");
+    expect(git(keptRoot, "rev-list", "--count", `${keptHead}..HEAD`).toString().trim()).toBe("1");
+    expect(writeInputs(keptRoot, yes, true)).toEqual([
+      "<run directory>/owner/T<n>/words",
+      "<run directory>/owner/T<n>/checks/acceptance",
+      "<run directory>/owner/T<n>/checks/qa.happy",
+      "<run directory>/owner/T<n>/exits/qa.happy",
+      "<run directory>/owner/T<n>/note",
+    ]);
+    const keptCommands = commands(keptRoot, yes);
+    expect(keptCommands.length).toBe(1);
+    expect(runCommand(keptRoot, keptCommands[0])).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible true; next T2" });
+    const keptPasses = recorded(keptRoot).filter((r) => r.todo === "T1");
+    expect(keptPasses.map((r) => r.event)).toEqual(["pass"]);
+    expect(keptPasses[0].checks.map((c: { id: string }) => c.id)).toEqual(["acceptance", "qa:happy", "qa:owner", "slop"]);
+    expect(lastCheck(keptPasses[0])).toEqual(slopCheck("1 kept; 3 changed lines, 1 files"));
+    expect(keptPasses[0].note).toBe(KEEP);
+    expect(readFileSync(join(runDirectory(keptRoot), "owner/T1/note"), "utf8")).toBe(`${KEEP}\n`);
+    expect(boxes(keptRoot, ["T1"])).toEqual(["Done"]);
 
     // No: the coordinator writes the words, and its block command exits 0, records them as given, and leaves the box Open.
     const noRoot = scenario().root;
@@ -3743,7 +3859,24 @@ describe("record-receipt", () => {
     expect(refused(s.root, "F4", "fix")).toContain("a fix needs a check");
     expect(call(s.root, "F4", "fix", ...arg("blocking:D1"), "--commit", "HEAD")).toEqual({ code: 0, out: "RECEIPT: F4 fix seq 4; resumeEligible true; next F1" });
     expect(recorded(s.root)[3]).toMatchObject({ todo: "F4", event: "fix", state: "passed", commit: { sha: git(s.root, "rev-parse", "HEAD").toString().trim() } });
+    expect(recorded(s.root)[3].checks).toEqual([{ id: "blocking:D1", command: "bun test", exit: 0, expectedExit: 0, passed: true }, slopCheck("clean; 0 changed lines, 0 files")]);
     expect(resume(s.root).errors).toEqual([]);
+  });
+
+  test("record-receipt records a fix for F4 that keeps a hit after a clean F2, and the scan's --build form lists it", () => {
+    const s = buildScenario();
+    s.record.receipts = receipts(s.baseline, [...s.inputs, { todo: "T2", event: "pass", after: "same" }]);
+    writeBuild(s.root, s.record);
+    setBoxes(s.root, ["T2", "F1", "F2", "F3"]);
+    const before = buildScan(s.root);
+    expect(before[0]).toStartWith("slop: clean");
+    expect(before.some((l) => l.startsWith("kept "))).toBe(false);
+    addHit(s.root);
+    expect(refused(s.root, "F4", "fix", ...arg("blocking:D1"))).toContain("1 slop hits stay");
+    const reason = "the comment explains why the greeting validates";
+    expect(call(s.root, "F4", "fix", ...arg("blocking:D1"), ...NOTE(reason))).toEqual({ code: 0, out: "RECEIPT: F4 fix seq 4; resumeEligible true; next F4" });
+    expect(lastCheck(recorded(s.root)[3])).toEqual(slopCheck("1 kept; 1 changed lines, 1 files"));
+    expect(buildScan(s.root)).toContain(`kept F4: ${reason}`);
   });
 
   test("record-receipt carries every earlier snapshot into the capture", () => {
