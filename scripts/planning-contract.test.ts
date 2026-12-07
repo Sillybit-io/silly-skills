@@ -48,8 +48,8 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { parsePlan, requiredCheckIds, validatePlan } from "./validate-plan.ts";
 import { CATEGORIES, FOOTER, parseFrontmatter, validate } from "./validate.ts";
+import { parsePlan, requiredCheckIds, validatePlan } from "./validate-plan.ts";
 
 const repo = join(import.meta.dir, "..");
 const dirs: string[] = [];
@@ -112,14 +112,8 @@ describe("planning packages", () => {
       cpSync(found.dir, join(root, "skills", found.category, skill), { recursive: true });
       const personas = personasFor(skill);
       for (const persona of personas) cpSync(join(repo, "agents", persona), join(root, "agents", persona), { recursive: true });
-      const agentBadge =
-        personas.length > 0
-          ? `![Agents: ${personas.length}](https://img.shields.io/badge/agents-${personas.length}-blue)\n`
-          : "";
-      writeFileSync(
-        join(root, "README.md"),
-        `# Catalogue\n\n![Skills: 1](https://img.shields.io/badge/skills-1-blue)\n${agentBadge}`,
-      );
+      const agentBadge = personas.length > 0 ? `![Agents: ${personas.length}](https://img.shields.io/badge/agents-${personas.length}-blue)\n` : "";
+      writeFileSync(join(root, "README.md"), `# Catalogue\n\n![Skills: 1](https://img.shields.io/badge/skills-1-blue)\n${agentBadge}`);
 
       const result = validate(root);
       expect(result.errors).toEqual([]);
@@ -673,9 +667,7 @@ function hookSkipGaps(text: string): string[] {
 
 /** The links of a reference that point at a file of its own folder. */
 function ownFolderLinks(text: string, dir: string): string[] {
-  return [...text.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)]
-    .map((m) => m[1])
-    .filter((link) => !/^[a-z]+:/i.test(link) && dirname(resolve(dir, link)) === dir);
+  return [...text.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)].map((m) => m[1]).filter((link) => !/^[a-z]+:/i.test(link) && dirname(resolve(dir, link)) === dir);
 }
 
 describe("plan-builder: slop flow", () => {
@@ -785,9 +777,7 @@ describe("quality config", () => {
       .join("\n");
     // The copy drops that one row and keeps every other row.
     expect(weightRows(without).length).toBe(rows - 1);
-    expect(qualityConfigGaps(without, skillText("plan-result-review"), skillText("plan-writer"))).toEqual([
-      "the Weight table has no row for lint, hook, and CI configuration",
-    ]);
+    expect(qualityConfigGaps(without, skillText("plan-result-review"), skillText("plan-writer"))).toEqual(["the Weight table has no row for lint, hook, and CI configuration"]);
     const recorded = text.replace("| A check weakened in lint, hook, or CI configuration | blocking |", "| A check weakened in lint, hook, or CI configuration | recorded |");
     expect(qualityConfigGaps(recorded, skillText("plan-result-review"), skillText("plan-writer"))).toEqual(["the lint, hook, and CI row is recorded, not blocking"]);
   });
@@ -795,9 +785,6 @@ describe("quality config", () => {
   test("copies without the strict files or without quality-gates are reported", () => {
     const review = skillText("plan-result-review").replace("deploy, CI, lint, and hook files", "deploy and CI files");
     const writer = skillText("plan-writer").replace(/ When the project has no lint command[^.]*\./, "");
-    expect(qualityConfigGaps(differences(), review, writer)).toEqual([
-      "step 5 of plan-result-review does not name lint and hook files as strict",
-      "step 5 of plan-writer does not name `quality-gates`",
-    ]);
+    expect(qualityConfigGaps(differences(), review, writer)).toEqual(["step 5 of plan-result-review does not name lint and hook files as strict", "step 5 of plan-writer does not name `quality-gates`"]);
   });
 });

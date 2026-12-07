@@ -29,40 +29,9 @@ afterEach(() => {
 type Tool = "claude-code" | "opencode" | "cursor";
 
 const WRAPPER_BODY: Record<Tool, string> = {
-  "claude-code": [
-    "---",
-    "name: plan-review",
-    "description: Reviews a plan.",
-    "model: opus",
-    "effort: max",
-    "skills: [plan-review]",
-    "---",
-    "",
-    "Body.",
-    "",
-  ].join("\n"),
-  opencode: [
-    "---",
-    "description: Reviews a plan.",
-    "mode: subagent",
-    "model: openai/gpt-6-astra",
-    "reasoningEffort: max",
-    "---",
-    "",
-    "Body.",
-    "",
-  ].join("\n"),
-  cursor: [
-    "---",
-    "name: plan-review",
-    "description: Reviews a plan.",
-    "model: gpt-6-astra[effort=max]",
-    "readonly: false",
-    "---",
-    "",
-    "Body.",
-    "",
-  ].join("\n"),
+  "claude-code": ["---", "name: plan-review", "description: Reviews a plan.", "model: opus", "effort: max", "skills: [plan-review]", "---", "", "Body.", ""].join("\n"),
+  opencode: ["---", "description: Reviews a plan.", "mode: subagent", "model: openai/gpt-6-astra", "reasoningEffort: max", "---", "", "Body.", ""].join("\n"),
+  cursor: ["---", "name: plan-review", "description: Reviews a plan.", "model: gpt-6-astra[effort=max]", "readonly: false", "---", "", "Body.", ""].join("\n"),
 };
 
 /** Writes agentsDir/<persona>/<tool>.md for the given tools. */
@@ -89,16 +58,7 @@ describe("agent-install.sh", () => {
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["claude-code"]);
 
-    const result = run([
-      "--tool",
-      "claude-code",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-    ]);
+    const result = run(["--tool", "claude-code", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest]);
 
     expect(result.code).toBe(0);
     const written = readFileSync(join(dest, "plan-review.md"), "utf8");
@@ -111,16 +71,7 @@ describe("agent-install.sh", () => {
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["opencode"]);
 
-    const result = run([
-      "--tool",
-      "opencode",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-    ]);
+    const result = run(["--tool", "opencode", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest]);
 
     expect(result.code).toBe(0);
     const written = readFileSync(join(dest, "plan-review.md"), "utf8");
@@ -133,16 +84,7 @@ describe("agent-install.sh", () => {
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["cursor"]);
 
-    const result = run([
-      "--tool",
-      "cursor",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-    ]);
+    const result = run(["--tool", "cursor", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest]);
 
     expect(result.code).toBe(0);
     const written = readFileSync(join(dest, "plan-review.md"), "utf8");
@@ -169,18 +111,7 @@ describe("agent-install.sh", () => {
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["claude-code"]);
 
-    const result = run([
-      "--tool",
-      "claude-code",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-      "--model",
-      "sonnet",
-    ]);
+    const result = run(["--tool", "claude-code", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest, "--model", "sonnet"]);
 
     expect(result.code).toBe(0);
     const written = readFileSync(join(dest, "plan-review.md"), "utf8");
@@ -193,18 +124,7 @@ describe("agent-install.sh", () => {
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["claude-code"]);
 
-    const result = run([
-      "--tool",
-      "claude-code",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-      "--effort",
-      "high",
-    ]);
+    const result = run(["--tool", "claude-code", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest, "--effort", "high"]);
 
     expect(result.code).toBe(0);
     expect(readFileSync(join(dest, "plan-review.md"), "utf8")).toContain("effort: high");
@@ -215,18 +135,7 @@ describe("agent-install.sh", () => {
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["opencode"]);
 
-    const result = run([
-      "--tool",
-      "opencode",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-      "--effort",
-      "low",
-    ]);
+    const result = run(["--tool", "opencode", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest, "--effort", "low"]);
 
     expect(result.code).toBe(0);
     const written = readFileSync(join(dest, "plan-review.md"), "utf8");
@@ -239,25 +148,10 @@ describe("agent-install.sh", () => {
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["cursor"]);
 
-    const result = run([
-      "--tool",
-      "cursor",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-      "--model",
-      "claude-opus-5-5",
-      "--effort",
-      "high",
-    ]);
+    const result = run(["--tool", "cursor", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest, "--model", "claude-opus-5-5", "--effort", "high"]);
 
     expect(result.code).toBe(0);
-    expect(readFileSync(join(dest, "plan-review.md"), "utf8")).toContain(
-      "model: claude-opus-5-5[effort=high]",
-    );
+    expect(readFileSync(join(dest, "plan-review.md"), "utf8")).toContain("model: claude-opus-5-5[effort=high]");
   });
 
   test("--effort alone preserves the cursor model and replaces only the bracket", () => {
@@ -265,39 +159,17 @@ describe("agent-install.sh", () => {
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["cursor"]);
 
-    const result = run([
-      "--tool",
-      "cursor",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-      "--effort",
-      "high",
-    ]);
+    const result = run(["--tool", "cursor", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest, "--effort", "high"]);
 
     expect(result.code).toBe(0);
-    expect(readFileSync(join(dest, "plan-review.md"), "utf8")).toContain(
-      "model: gpt-6-astra[effort=high]",
-    );
+    expect(readFileSync(join(dest, "plan-review.md"), "utf8")).toContain("model: gpt-6-astra[effort=high]");
   });
 
   test("a second run without --force exits 1 and does not overwrite", () => {
     const skillsDir = newDir();
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["opencode"]);
-    const args = [
-      "--tool",
-      "opencode",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-    ];
+    const args = ["--tool", "opencode", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest];
 
     expect(run(args).code).toBe(0);
     const second = run(args);
@@ -310,40 +182,20 @@ describe("agent-install.sh", () => {
     const skillsDir = newDir();
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["opencode"]);
-    const base = [
-      "--tool",
-      "opencode",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-    ];
+    const base = ["--tool", "opencode", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest];
 
     expect(run(base).code).toBe(0);
     const second = run([...base, "--model", "openai/gpt-6-sol-fast", "--force"]);
 
     expect(second.code).toBe(0);
-    expect(readFileSync(join(dest, "plan-review.md"), "utf8")).toContain(
-      "model: openai/gpt-6-sol-fast",
-    );
+    expect(readFileSync(join(dest, "plan-review.md"), "utf8")).toContain("model: openai/gpt-6-sol-fast");
   });
 
   test("an unknown tool exits 1", () => {
     const skillsDir = newDir();
     const dest = newDir();
 
-    const result = run([
-      "--tool",
-      "bogus",
-      "--agent",
-      "plan-review",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-    ]);
+    const result = run(["--tool", "bogus", "--agent", "plan-review", "--agents-dir", skillsDir, "--dest", dest]);
 
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("unknown tool");
@@ -354,16 +206,7 @@ describe("agent-install.sh", () => {
     const dest = newDir();
     writeWrapper(skillsDir, "plan-review", ["opencode"]);
 
-    const result = run([
-      "--tool",
-      "opencode",
-      "--agent",
-      "does-not-exist",
-      "--agents-dir",
-      skillsDir,
-      "--dest",
-      dest,
-    ]);
+    const result = run(["--tool", "opencode", "--agent", "does-not-exist", "--agents-dir", skillsDir, "--dest", dest]);
 
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("no opencode.md found for persona");
@@ -386,72 +229,31 @@ describe("agent-install.sh", () => {
 
   test("--dry-run --source prints the raw GitHub URL and does not write", () => {
     const dest = newDir();
-    const result = run([
-      "--tool",
-      "opencode",
-      "--agent",
-      "plan-writer",
-      "--source",
-      "https://github.com/Sillybit-io/silly-skills/tree/main",
-      "--dest",
-      dest,
-      "--dry-run",
-    ]);
+    const result = run(["--tool", "opencode", "--agent", "plan-writer", "--source", "https://github.com/Sillybit-io/silly-skills/tree/main", "--dest", dest, "--dry-run"]);
 
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain(
-      "https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/agents/plan-writer/opencode.md",
-    );
+    expect(result.stdout).toContain("https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/agents/plan-writer/opencode.md");
     expect(() => readFileSync(join(dest, "plan-writer.md"), "utf8")).toThrow();
   });
 
   test("--all --dry-run --source prints the GitHub contents API URL and does not write", () => {
     const dest = newDir();
-    const result = run([
-      "--tool",
-      "opencode",
-      "--all",
-      "--source",
-      "https://github.com/Sillybit-io/silly-skills/tree/feat/branch",
-      "--dest",
-      dest,
-      "--dry-run",
-    ]);
+    const result = run(["--tool", "opencode", "--all", "--source", "https://github.com/Sillybit-io/silly-skills/tree/feat/branch", "--dest", dest, "--dry-run"]);
 
     expect(result.code).toBe(0);
-    expect(result.stdout.trim()).toBe(
-      "https://api.github.com/repos/Sillybit-io/silly-skills/contents/agents?ref=feat%2Fbranch",
-    );
+    expect(result.stdout.trim()).toBe("https://api.github.com/repos/Sillybit-io/silly-skills/contents/agents?ref=feat%2Fbranch");
     expect(() => readFileSync(join(dest, "plan-writer.md"), "utf8")).toThrow();
   });
 
   test("a repository URL ending in .git is the repository root at main", () => {
-    const result = run([
-      "--tool",
-      "opencode",
-      "--agent",
-      "plan-writer",
-      "--source",
-      "https://github.com/Sillybit-io/silly-skills.git",
-      "--dry-run",
-    ]);
+    const result = run(["--tool", "opencode", "--agent", "plan-writer", "--source", "https://github.com/Sillybit-io/silly-skills.git", "--dry-run"]);
 
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain(
-      "https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/agents/plan-writer/opencode.md",
-    );
+    expect(result.stdout).toContain("https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/agents/plan-writer/opencode.md");
   });
 
   test("a non-GitHub --source is rejected", () => {
-    const result = run([
-      "--tool",
-      "opencode",
-      "--agent",
-      "plan-writer",
-      "--source",
-      "https://example.com/owner/repo",
-      "--dry-run",
-    ]);
+    const result = run(["--tool", "opencode", "--agent", "plan-writer", "--source", "https://example.com/owner/repo", "--dry-run"]);
 
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("github.com");
@@ -459,20 +261,7 @@ describe("agent-install.sh", () => {
 });
 
 describe("agent-install.sh model variants and overrides", () => {
-  const V2 = [
-    "---",
-    "description: Reviews a plan.",
-    "mode: all",
-    "model: openai/gpt-6-astra#high",
-    "permissions:",
-    "  - action: read",
-    "    resource: \"*\"",
-    "    effect: allow",
-    "---",
-    "",
-    "Body. model: in prose stays. reasoningEffort: in prose stays.",
-    "",
-  ].join("\n");
+  const V2 = ["---", "description: Reviews a plan.", "mode: all", "model: openai/gpt-6-astra#high", "permissions:", "  - action: read", '    resource: "*"', "    effect: allow", "---", "", "Body. model: in prose stays. reasoningEffort: in prose stays.", ""].join("\n");
   const LEGACY = WRAPPER_BODY.opencode;
   const NO_EFFORT = V2.replace("model: openai/gpt-6-astra#high", "model: anthropic/claude-haiku-4-5");
 
@@ -537,7 +326,12 @@ describe("agent-install.sh model variants and overrides", () => {
   });
 
   test("no override copies every tool's wrapper byte for byte", () => {
-    for (const [tool, body] of [["opencode", V2], ["opencode", LEGACY], ["claude-code", WRAPPER_BODY["claude-code"]], ["cursor", WRAPPER_BODY.cursor]] as [Tool, string][]) {
+    for (const [tool, body] of [
+      ["opencode", V2],
+      ["opencode", LEGACY],
+      ["claude-code", WRAPPER_BODY["claude-code"]],
+      ["cursor", WRAPPER_BODY.cursor],
+    ] as [Tool, string][]) {
       const { result, text } = install(body, [], tool);
       expect(result.code).toBe(0);
       expect(text).toBe(body);

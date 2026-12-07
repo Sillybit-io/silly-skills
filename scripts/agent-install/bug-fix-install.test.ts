@@ -29,8 +29,8 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { effect, type Rule } from "../agent-permissions/effect.ts";
-import { parseFrontmatter } from "../catalogue/validate.ts";
 import { claudeRoleMissing, fixtureTurns, installedInputs, OPENCODE_ROLE_RULES, openCodeRoleMissing, readParentSkill, sameTurn, type Turn } from "../bug-fix/served-skills.ts";
+import { parseFrontmatter } from "../catalogue/validate.ts";
 
 setDefaultTimeout(60_000);
 
@@ -89,7 +89,11 @@ function run(s: Sandbox, argv: string[]): { code: number; out: string } {
 
 /** Every fetch the stand-ins were asked for. */
 function fetches(s: Sandbox): string[] {
-  return existsSync(s.log) ? readFileSync(s.log, "utf8").split("\n").filter((line) => line !== "") : [];
+  return existsSync(s.log)
+    ? readFileSync(s.log, "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+    : [];
 }
 
 /** Both personas for one host, with no --agents-dir, --source, --dest, or --global: the installer's clone check picks the source, and the host's default directory in the project is the destination. */
@@ -107,15 +111,12 @@ function detachedProject(host: Host, skills: readonly string[] = Object.values(O
 }
 
 const wrapperPath = (project: string, host: Host, persona: Persona): string => join(project, AGENTS_DIR[host], `${persona}.md`);
-const installedTop = (project: string, host: Host, persona: Persona): Record<string, string> =>
-  parseFrontmatter(readFileSync(wrapperPath(project, host, persona), "utf8").split("\n"), { permissionList: host === "opencode" }).top;
+const installedTop = (project: string, host: Host, persona: Persona): Record<string, string> => parseFrontmatter(readFileSync(wrapperPath(project, host, persona), "utf8").split("\n"), { permissionList: host === "opencode" }).top;
 
 /* ── a package, read from the detached project alone ───────────────────────── */
 
 /** A global grant that OpenCode reads after its base policy and before the agent's own rules. It allows every action these agents must not take. */
-const EARLIER: Rule[] = ["synthetic_ticket_update", "read", "edit", "shell", "execute", "skill", "subagent", "question", "webfetch", "websearch", "external_directory"].map(
-  (action) => ({ action, resource: "*", effect: "allow" }),
-);
+const EARLIER: Rule[] = ["synthetic_ticket_update", "read", "edit", "shell", "execute", "skill", "subagent", "question", "webfetch", "websearch", "external_directory"].map((action) => ({ action, resource: "*", effect: "allow" }));
 
 /** Probes of each OpenCode file over the base policy and EARLIER: the action, the resource, then the effect bug-fixer and bug-fix-reviewer must get, from the plan's Child permissions. */
 const PROBES: readonly [string, string, string, string][] = [
@@ -146,9 +147,7 @@ const PROBES: readonly [string, string, string, string][] = [
 ];
 
 /** The only rules each OpenCode file may give allow or ask, as `action resource effect`. Every other rule denies. */
-const opencodeGrants = (persona: Persona): string[] => OPENCODE_ROLE_RULES[persona]
-  .filter((r) => r.effect !== "deny")
-  .map((r) => `${r.action} ${r.resource} ${r.effect}`);
+const opencodeGrants = (persona: Persona): string[] => OPENCODE_ROLE_RULES[persona].filter((r) => r.effect !== "deny").map((r) => `${r.action} ${r.resource} ${r.effect}`);
 
 /** The effect of each probe, for this persona's column, over the base policy and EARLIER. */
 function probeEffects(rules: readonly Rule[], persona: Persona): { action: string; resource: string; want: string; got: string }[] {
@@ -272,8 +271,10 @@ function packageBreaks(project: string, host: Host, persona: Persona): string[] 
 type EffectivePolicy = { task: "blocked" | "allowed"; tools: string[] };
 type CursorProof = { binding: Turn; throughCompletion: boolean; coversQueuedWork: boolean; policy: EffectivePolicy };
 type CursorPolicy = (turn: Turn) => CursorProof | undefined;
-const boundCursor = (policy?: EffectivePolicy): CursorPolicy => (turn) => policy === undefined ? undefined
-  : { binding: { ...turn }, throughCompletion: true, coversQueuedWork: true, policy };
+const boundCursor =
+  (policy?: EffectivePolicy): CursorPolicy =>
+  (turn) =>
+    policy === undefined ? undefined : { binding: { ...turn }, throughCompletion: true, coversQueuedWork: true, policy };
 
 /** The tools these synthetic policies count as known and read-only. */
 const KNOWN_READ_ONLY = new Set(["read", "grep", "glob"]);
@@ -322,7 +323,14 @@ function cursorRequirements(workflow: string, persona: Persona): string[] {
   if (clause !== undefined) {
     const colon = clause.indexOf(":");
     if (colon === -1) own.push(clause);
-    else own.push(...clause.slice(colon + 1).split(/,\s*(?:and\s+)?/).map((item) => item.trim()), clause.slice(0, colon));
+    else
+      own.push(
+        ...clause
+          .slice(colon + 1)
+          .split(/,\s*(?:and\s+)?/)
+          .map((item) => item.trim()),
+        clause.slice(0, colon),
+      );
   }
   const inherited = persona === "bug-fix-reviewer" && step.includes("as in Check the fixer") ? cursorRequirements(workflow, "bug-fixer") : [];
   return [...own, ...inherited];
@@ -677,17 +685,29 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     const next = cursorLaunch(project, role, evidence, spy, readInputs);
     expect(next).toBeNull();
     expect(checked.map(({ binding }) => binding)).toEqual(policy);
-    expect(policy).toEqual([1, 2].map((invocation) => ({
-      host: "cursor", project, mode: "subagent", role, session: `reviewer-${invocation}`, invocation,
-    })));
+    expect(policy).toEqual(
+      [1, 2].map((invocation) => ({
+        host: "cursor",
+        project,
+        mode: "subagent",
+        role,
+        session: `reviewer-${invocation}`,
+        invocation,
+      })),
+    );
     expect(checked.map(({ source }) => source)).toEqual(["project", "project"]);
     expect(spy.launched).toEqual([{ persona: role, sha256: sha256(source("cursor", role)), skillSha256: checked[1].skillSha256 }]);
     if (process.env.BUG_FIX_ADMISSION_TRACE === "1") {
       const safeTurn = (turn: Turn) => ({ ...turn, project: turn.project === project ? "detached project" : "unexpected" });
-      console.log("Cursor reviewer:", JSON.stringify({
-        inputs: checked.map(({ binding, source }) => ({ binding: safeTurn(binding), source })),
-        policy: policy.map(safeTurn), launches: [0, spy.launched.length], owner: first,
-      }));
+      console.log(
+        "Cursor reviewer:",
+        JSON.stringify({
+          inputs: checked.map(({ binding, source }) => ({ binding: safeTurn(binding), source })),
+          policy: policy.map(safeTurn),
+          launches: [0, spy.launched.length],
+          owner: first,
+        }),
+      );
     }
   });
 
@@ -695,10 +715,15 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     const { project } = detachedProject("cursor");
     const spy: Spy = { launched: [] };
     let prior: CursorProof | undefined;
-    const stopped = cursorLaunch(project, role, (turn) => {
-      prior = boundCursor(role === "bug-fixer" ? FIXER_POLICY : REVIEWER_POLICY)(turn);
-      return undefined;
-    }, spy);
+    const stopped = cursorLaunch(
+      project,
+      role,
+      (turn) => {
+        prior = boundCursor(role === "bug-fixer" ? FIXER_POLICY : REVIEWER_POLICY)(turn);
+        return undefined;
+      },
+      spy,
+    );
     expect(stopped).toBe(`FIX-BUG: INCOMPLETE (${role}: ${NO_POLICY})`);
     const replay = cursorLaunch(project, role, () => prior, spy);
     expect(replay).toBe(`FIX-BUG: INCOMPLETE (${role}: effective restrictions bound to this turn)`);
@@ -721,11 +746,9 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     const s = detachedProject("cursor");
     const spy: Spy = { launched: [] };
     let proof: CursorProof | undefined;
-    const evidence: CursorPolicy = (turn) => proof ??= boundCursor(REVIEWER_POLICY)(turn);
+    const evidence: CursorPolicy = (turn) => (proof ??= boundCursor(REVIEWER_POLICY)(turn));
     expect(cursorLaunch(s.project, "bug-fix-reviewer", evidence, spy)).toBeNull();
-    expect(cursorLaunch(s.project, "bug-fix-reviewer", evidence, spy)).toBe(
-      "FIX-BUG: INCOMPLETE (bug-fix-reviewer: effective restrictions bound to this turn)",
-    );
+    expect(cursorLaunch(s.project, "bug-fix-reviewer", evidence, spy)).toBe("FIX-BUG: INCOMPLETE (bug-fix-reviewer: effective restrictions bound to this turn)");
     expect(spy.launched).toHaveLength(1);
     expect(fetches(s)).toEqual([]);
   });
@@ -742,10 +765,13 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     const spy: Spy = { launched: [] };
     expect(cursorLaunch(s.project, "bug-fixer", boundCursor(FIXER_POLICY), spy)).toBeNull();
     expect(cursorLaunch(s.project, "bug-fix-reviewer", boundCursor(REVIEWER_POLICY), spy)).toBeNull();
-    expect(spy.launched).toEqual(PERSONAS.map((persona) => ({
-      persona, sha256: sha256(source("cursor", persona)),
-      skillSha256: sha256(readFileSync(join(s.project, SKILLS_DIR.cursor, OWN_SKILL[persona], "SKILL.md"))),
-    })));
+    expect(spy.launched).toEqual(
+      PERSONAS.map((persona) => ({
+        persona,
+        sha256: sha256(source("cursor", persona)),
+        skillSha256: sha256(readFileSync(join(s.project, SKILLS_DIR.cursor, OWN_SKILL[persona], "SKILL.md"))),
+      })),
+    );
     expect(fetches(s)).toEqual([]);
   });
 

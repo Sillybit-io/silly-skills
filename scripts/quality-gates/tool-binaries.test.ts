@@ -9,14 +9,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import {
-  astGrepBin,
-  astGrepPackage,
-  hostLibc,
-  lefthookBin,
-  lefthookPackage,
-  REPO_ROOT,
-} from "./tool-binaries.ts";
+import { astGrepBin, astGrepPackage, hostLibc, lefthookBin, lefthookPackage, REPO_ROOT } from "./tool-binaries.ts";
 
 const emptyRoot = mkdtempSync(join(tmpdir(), "tool-binaries-"));
 

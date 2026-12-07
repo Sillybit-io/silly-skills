@@ -18,18 +18,7 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { lefthookBin, REPO_ROOT } from "./tool-binaries";
@@ -77,8 +66,7 @@ function keysOf(value: unknown): string[] {
 }
 
 /** The capture form of Design, Hook frame, with the tool command and its file list taken out. */
-const CAPTURE =
-  /^out=\$\((.+) 2>&1\); code=\$\?; \[ -z "\$out" \] \|\| printf '%s\\n' "\$out" \| head -n 20; exit \$code$/;
+const CAPTURE = /^out=\$\((.+) 2>&1\); code=\$\?; \[ -z "\$out" \] \|\| printf '%s\\n' "\$out" \| head -n 20; exit \$code$/;
 
 /** A fix, write, or stage step: none may run in a hook that only checks. */
 const FIXES = /--fix\b|--write\b|--apply\b|--unsafe\b|(^|\s)-w(\s|$)|\bgit (add|stash|commit)\b|stage_fixed/;
@@ -256,10 +244,7 @@ describe("quality.yml workflow", () => {
 
   test("pins every action to a full commit once filled, and leaves no floating tag", () => {
     const sha = "0123456789abcdef0123456789abcdef01234567";
-    const filled = text
-      .replaceAll("<commit>", sha)
-      .replaceAll("<tag>", "v1.2.3")
-      .replaceAll("<setup action>", "oven-sh/setup-bun");
+    const filled = text.replaceAll("<commit>", sha).replaceAll("<tag>", "v1.2.3").replaceAll("<setup action>", "oven-sh/setup-bun");
     const parsed = Bun.YAML.parse(filled) as typeof workflow;
     const pinned = Object.values(parsed.jobs ?? {})
       .flatMap((job) => job.steps ?? [])
@@ -462,16 +447,7 @@ describe("the frame in a disposable repository", () => {
       writeFileSync(message, text);
       return f.lefthook("run", "commit-msg", message).exit;
     };
-    const pass = [
-      "feat(x): ok\n",
-      "fix: a bug\n\nThe body: bad message.\n",
-      "feat(api)!: drop the old route\n",
-      "chore(deps): pin ast-grep and lefthook\n",
-      "Merge branch 'feat/a' into main\n",
-      'Revert "feat(x): ok"\n',
-      "fixup! feat(x): ok\n",
-      "squash! feat(x): ok\n",
-    ];
+    const pass = ["feat(x): ok\n", "fix: a bug\n\nThe body: bad message.\n", "feat(api)!: drop the old route\n", "chore(deps): pin ast-grep and lefthook\n", "Merge branch 'feat/a' into main\n", 'Revert "feat(x): ok"\n', "fixup! feat(x): ok\n", "squash! feat(x): ok\n"];
     const refuse = ["bad message\n", "feat:no space\n", "Feat: capital\n", "feat(x) ok\n", "wip\n\nfeat(x): ok\n", "\n"];
     for (const text of pass) expect([text, check(text)]).toEqual([text, 0]);
     for (const text of refuse) expect([text, check(text) === 0]).toEqual([text, false]);
@@ -745,10 +721,7 @@ function rulesBlock(text: string): string {
 }
 
 function fillRulesBlock(block: string, values: { check: string; fix: string; lefthook: string }): string {
-  return block
-    .replaceAll("<check command>", values.check)
-    .replaceAll("<fix command>", values.fix)
-    .replaceAll("<lefthook>", values.lefthook);
+  return block.replaceAll("<check command>", values.check).replaceAll("<fix command>", values.fix).replaceAll("<lefthook>", values.lefthook);
 }
 
 /** What breaks the rules block's contract: the markers, one heading, at most five lines, no table, the cap. */
@@ -766,15 +739,7 @@ function rulesBlockErrors(block: string): string[] {
 }
 
 /** The ways a project may call lefthook; none downloads what it runs. */
-const LEFTHOOK_CALLS = [
-  "lefthook",
-  "bun --bun lefthook",
-  "pnpm exec lefthook",
-  "npm exec -- lefthook",
-  "uv run lefthook",
-  "go tool lefthook",
-  "mise exec -- lefthook",
-];
+const LEFTHOOK_CALLS = ["lefthook", "bun --bun lefthook", "pnpm exec lefthook", "npm exec -- lefthook", "uv run lefthook", "go tool lefthook", "mise exec -- lefthook"];
 
 function longest(values: string[]): string {
   return values.reduce((a, b) => (Buffer.byteLength(b) > Buffer.byteLength(a) ? b : a));

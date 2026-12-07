@@ -17,9 +17,7 @@ export type Libc = "gnu" | "musl";
 
 /** The libc of the running Linux host: glibc unless the host shows musl. */
 export function hostLibc(): Libc {
-  const report = process.report?.getReport?.() as
-    | { header?: { glibcVersionRuntime?: string } }
-    | undefined;
+  const report = process.report?.getReport?.() as { header?: { glibcVersionRuntime?: string } } | undefined;
   if (typeof report?.header?.glibcVersionRuntime === "string") {
     return "gnu";
   }
@@ -49,9 +47,7 @@ export function astGrepPackage(platform: string, arch: string, libc: Libc): stri
     case "linux":
       return arch === "arm64" || arch === "x64" ? `@ast-grep/cli-linux-${arch}-${libc}` : null;
     case "win32":
-      return arch === "arm64" || arch === "ia32" || arch === "x64"
-        ? `@ast-grep/cli-win32-${arch}-msvc`
-        : null;
+      return arch === "arm64" || arch === "ia32" || arch === "x64" ? `@ast-grep/cli-win32-${arch}-msvc` : null;
     default:
       return null;
   }

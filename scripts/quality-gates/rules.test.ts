@@ -119,11 +119,11 @@ describe("ast-grep test", () => {
 /** One file per language; each line breaks exactly one rule. */
 const BREAKING: Record<string, string> = {
   "break.ts": "// Now we loop over the users\n// Done ✅\n// @ts-ignore\nfunction f() { debugger; }\n",
-  "break.tsx": "// Now we render the list\n// Looks great 🎉\n// eslint-disable-next-line\nit.only(\"renders\", () => render(<List />));\n",
-  "break.js": "// Here we read the file\n// Fast path 🚀\n/* eslint-disable */\ntest.only(\"reads\", () => {});\n",
+  "break.tsx": '// Now we render the list\n// Looks great 🎉\n// eslint-disable-next-line\nit.only("renders", () => render(<List />));\n',
+  "break.js": '// Here we read the file\n// Fast path 🚀\n/* eslint-disable */\ntest.only("reads", () => {});\n',
   "break.py": "# Now we sort the rows\n# Sorted ✅\nimport os  # noqa: F401\nbreakpoint()\n",
   "break.swift": "// Now we load the items\n// Loaded 🚀\n// swiftlint:disable:next force_cast\ndump(items)\n",
-  "break.go": "package main\n\n// Now we close the body\n// Closed ✅\nfunc main() {\n\tprintln(\"done\") //nolint:all\n}\n",
+  "break.go": 'package main\n\n// Now we close the body\n// Closed ✅\nfunc main() {\n\tprintln("done") //nolint:all\n}\n',
   "break.rs": "// Now we clone the name\n// Cloned ✅\n#[allow(dead_code)]\nfn main() { dbg!(1); }\n",
   "break.md": "# Setup 🚀\n\nRun the check first.\n",
 };

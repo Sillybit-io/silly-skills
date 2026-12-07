@@ -384,9 +384,7 @@ describe("bug-fix docs: QA", () => {
     expect(README).toContain(right);
     const copy = README.replace(right, "[bug-fix-review](skills/engineering/fix-bug/SKILL.md)");
     expect(copy).not.toBe(README);
-    expect(skillLinkDifferences(copy)).toEqual([
-      "bug-fix-reviewer: the bug-fix-review link opens skills/engineering/fix-bug/SKILL.md, the fix-bug skill of bug-fixer",
-    ]);
+    expect(skillLinkDifferences(copy)).toEqual(["bug-fix-reviewer: the bug-fix-review link opens skills/engineering/fix-bug/SKILL.md, the fix-bug skill of bug-fixer"]);
   });
 
   test("failure: a start row that sends OpenCode to bug-fixer is reported", () => {
@@ -396,20 +394,12 @@ describe("bug-fix docs: QA", () => {
     const changed = cells(lines[at] as string);
     changed[1] = "bug-fixer";
     lines[at] = `| ${changed.join(" | ")} |`;
-    expect(startRow(lines.join("\n")).differences).toEqual([
-      "OpenCode: the start row says bug-fixer, not the main session",
-      'OpenCode: the start row does not say "fix bug"',
-      "OpenCode: the start row names bug-fixer",
-    ]);
+    expect(startRow(lines.join("\n")).differences).toEqual(["OpenCode: the start row says bug-fixer, not the main session", 'OpenCode: the start row does not say "fix bug"', "OpenCode: the start row names bug-fixer"]);
   });
 
   test("failure: an install example whose personas load one skill twice is not two pairs", () => {
     const { pairs, differences } = examplePairs({ skills: ["fix-bug", "bug-fix-review"], personas: ["bug-fixer", "bug-fixer"], tools: ["opencode"] });
     expect(pairs.map((pair) => pair.skill)).toEqual(["fix-bug", "fix-bug"]);
-    expect(differences).toEqual([
-      "install example: 2 installed personas load fix-bug, not 1",
-      "install example: 0 installed personas load bug-fix-review, not 1",
-      "install example: a persona is listed twice",
-    ]);
+    expect(differences).toEqual(["install example: 2 installed personas load fix-bug, not 1", "install example: 0 installed personas load bug-fix-review, not 1", "install example: a persona is listed twice"]);
   });
 });

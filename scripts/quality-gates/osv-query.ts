@@ -12,11 +12,7 @@ export const OSV_ENDPOINT = "https://api.osv.dev/v1/query";
 export const MAX_PAGE_REQUESTS = 5;
 const REQUEST_TIMEOUT_MS = 30_000;
 
-export type OsvVerdict =
-  | { verdict: "clean" }
-  | { verdict: "advisories"; ids: string[] }
-  | { verdict: "more"; token: string }
-  | { verdict: "error"; reason: string };
+export type OsvVerdict = { verdict: "clean" } | { verdict: "advisories"; ids: string[] } | { verdict: "more"; token: string } | { verdict: "error"; reason: string };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -66,11 +62,7 @@ export function osvVerdict(status: number, body: string): OsvVerdict {
 }
 
 /** Query one package version, following page tokens up to the limit. */
-export async function queryOsv(
-  name: string,
-  version: string,
-  endpoint: string = OSV_ENDPOINT,
-): Promise<Exclude<OsvVerdict, { verdict: "more" }>> {
+export async function queryOsv(name: string, version: string, endpoint: string = OSV_ENDPOINT): Promise<Exclude<OsvVerdict, { verdict: "more" }>> {
   let pageToken: string | undefined;
   for (let request = 0; request <= MAX_PAGE_REQUESTS; request++) {
     const payload: Record<string, unknown> = {

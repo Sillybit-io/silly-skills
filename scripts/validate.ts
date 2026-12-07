@@ -10,6 +10,7 @@
  */
 
 export * from "./catalogue/validate.ts";
+
 import { main } from "./catalogue/validate.ts";
 
 if (import.meta.main) {

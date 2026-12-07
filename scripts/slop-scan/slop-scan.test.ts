@@ -446,19 +446,28 @@ describe("slop-scan reads only what it can show is in the project", () => {
     rmSync(join(root, "src/gone.ts"));
     expect(scan(root)).toEqual({ code: 0, out: ["slop: clean — 3 changed lines, 1 files"] });
     const cases: [string, () => void][] = [
-      ["src/new.ts", () => {
-        put(root, "src/new.ts", text("export const a = 1;"));
-        lock(root, "src/new.ts");
-      }],
-      ["src/old.ts", () => {
-        put(root, "src/old.ts", text(...APP, "export const a = 1;"));
-        lock(root, "src/old.ts");
-      }],
+      [
+        "src/new.ts",
+        () => {
+          put(root, "src/new.ts", text("export const a = 1;"));
+          lock(root, "src/new.ts");
+        },
+      ],
+      [
+        "src/old.ts",
+        () => {
+          put(root, "src/old.ts", text(...APP, "export const a = 1;"));
+          lock(root, "src/old.ts");
+        },
+      ],
       ["src", () => lock(root, "src")],
-      ["fresh", () => {
-        put(root, "fresh/b.ts", text("export const b = 1;"));
-        lock(root, "fresh");
-      }],
+      [
+        "fresh",
+        () => {
+          put(root, "fresh/b.ts", text("export const b = 1;"));
+          lock(root, "fresh");
+        },
+      ],
     ];
     for (const [path, make] of cases) {
       make();
@@ -588,11 +597,7 @@ describe("slop-scan signals by the stated rules", () => {
     const { root } = project({ "README.md": text("# Fixture") });
     put(root, "README.md", text("# Fixture", "", "Ship 🚀", "===", "", "Notes 🚀", "---", "", "   ## Indented 🚀", "", "## Closed 🚀 ##"));
     expect(hits(scan(root).out)).toEqual(["README.md:3 emoji", "README.md:6 emoji", "README.md:9 emoji", "README.md:11 emoji"]);
-    put(
-      root,
-      "README.md",
-      text("# Fixture", "", "A paragraph 🚀", "", "- item 🚀", "---", "", "    # code 🚀", "", "#Tag 🚀", "", "````", "```", "# fenced 🚀", "```", "````", "", "> quote 🚀", "---"),
-    );
+    put(root, "README.md", text("# Fixture", "", "A paragraph 🚀", "", "- item 🚀", "---", "", "    # code 🚀", "", "#Tag 🚀", "", "````", "```", "# fenced 🚀", "```", "````", "", "> quote 🚀", "---"));
     expect(scan(root).code).toBe(0);
     const { root: other } = project({ "NOTES.md": text("---", "title: notes", "---", "", "# Notes") });
     put(other, "NOTES.md", text("---", "title: notes 🚀", "---", "", "# Notes"));
@@ -733,19 +738,9 @@ describe("slop-scan reads calls and strings across lines", () => {
 });
 
 describe("slop-scan reads a directive only where its tool does", () => {
-  test("suppression: a Rust allow attribute takes its reason from reason = \"...\", on one line or several", () => {
+  test('suppression: a Rust allow attribute takes its reason from reason = "...", on one line or several', () => {
     const { root } = project({ "lib.rs": text("fn main() {}") });
-    const ok = [
-      '#[allow(dead_code, reason = "used by integration tests")]',
-      "fn a() {}",
-      "#[allow(",
-      "    unused_variables,",
-      '    reason = "the fixture keeps the name"',
-      ")]",
-      "fn b() {}",
-      '#[allow(dead_code, reason = r#"kept for "the" next release"#)]',
-      "fn c() {}",
-    ];
+    const ok = ['#[allow(dead_code, reason = "used by integration tests")]', "fn a() {}", "#[allow(", "    unused_variables,", '    reason = "the fixture keeps the name"', ")]", "fn b() {}", '#[allow(dead_code, reason = r#"kept for "the" next release"#)]', "fn c() {}"];
     put(root, "lib.rs", text("fn main() {}", ...ok));
     expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
     put(root, "lib.rs", text("fn main() {}", '#[allow(dead_code, reason = "tests")]', "fn a() {}", "#[allow(", "    dead_code,", ")]", "fn b() {}"));
@@ -798,11 +793,7 @@ describe("slop-scan finds headings inside Markdown containers", () => {
 
   test("emoji: quoted or listed prose is no heading", () => {
     const { root } = project({ "README.md": text("# Fixture") });
-    put(
-      root,
-      "README.md",
-      text("# Fixture", "", "> Quoted prose 🚀", "", "> quote 🚀", "---", "", "- item 🚀", "- ===", "", "> quote", "lazy 🚀", "===", "", "> ```", "> # fenced 🚀", "> ```", "", "* * *", "> - item 🚀", "> ---"),
-    );
+    put(root, "README.md", text("# Fixture", "", "> Quoted prose 🚀", "", "> quote 🚀", "---", "", "- item 🚀", "- ===", "", "> quote", "lazy 🚀", "===", "", "> ```", "> # fenced 🚀", "> ```", "", "* * *", "> - item 🚀", "> ---"));
     expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
   });
 });
@@ -905,7 +896,7 @@ describe("slop-scan finds a suppression at its language's comment boundary", () 
     const { root } = project({ "tool.py": "x = 1\n", "run.sh": text("x=1"), "conf.toml": text("a = 1") });
     put(root, "tool.py", text("x = 1", "x += 1# noqa", "y = 2;# type: ignore"));
     expect(hits(scan(root).out)).toEqual(["tool.py:2 suppression", "tool.py:3 suppression"]);
-    put(root, "tool.py", text("x = 1", 'x += 1# noqa: E501 the url cannot wrap', 'y = "a# noqa"'));
+    put(root, "tool.py", text("x = 1", "x += 1# noqa: E501 the url cannot wrap", 'y = "a# noqa"'));
     put(root, "run.sh", text("x=1", "y=a# ast-grep-ignore", "n=${#x}"));
     expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
     put(root, "run.sh", text("x=1", "true;# ast-grep-ignore"));
@@ -945,11 +936,7 @@ describe("slop-scan gives TypeScript its own keywords", () => {
 describe("slop-scan carries Markdown containers across continuation lines", () => {
   test("emoji: a setext or ATX heading on a continuation line of a list item or block quote", () => {
     const { root } = project({ "README.md": text("# Fixture") });
-    put(
-      root,
-      "README.md",
-      text("# Fixture", "", "- Ship 🚀", "  ===", "", "10. item", "", "    # Wide 🚀", "", "- > Quoted 🚀", "  > ---", "", "> - Nested 🚀", ">   ===", "", "-\tTabbed 🚀", "\t==="),
-    );
+    put(root, "README.md", text("# Fixture", "", "- Ship 🚀", "  ===", "", "10. item", "", "    # Wide 🚀", "", "- > Quoted 🚀", "  > ---", "", "> - Nested 🚀", ">   ===", "", "-\tTabbed 🚀", "\t==="));
     expect(hits(scan(root).out)).toEqual(["README.md:3 emoji", "README.md:8 emoji", "README.md:10 emoji", "README.md:13 emoji", "README.md:16 emoji"]);
   });
 

@@ -49,8 +49,7 @@ export type BumpType = (typeof BUMP_TYPES)[number];
  */
 const PLAIN_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 
-export const USAGE =
-  "Usage: bun scripts/bump-skill-version.ts <skill-name> <patch|minor|major> [rootDir]";
+export const USAGE = "Usage: bun scripts/bump-skill-version.ts <skill-name> <patch|minor|major> [rootDir]";
 
 /** An expected, reportable failure. Carries a message meant for the user. */
 export class BumpError extends Error {}
@@ -74,9 +73,7 @@ export function isBumpType(value: string): value is BumpType {
 export function nextVersion(current: string, bump: BumpType): string {
   const parts = PLAIN_SEMVER_RE.exec(current);
   if (parts === null) {
-    throw new BumpError(
-      `metadata.version '${current}' is not a plain x.y.z version, so it cannot be bumped automatically; edit it by hand`,
-    );
+    throw new BumpError(`metadata.version '${current}' is not a plain x.y.z version, so it cannot be bumped automatically; edit it by hand`);
   }
 
   const major = Number(parts[1]);
@@ -108,19 +105,13 @@ function isFile(abs: string): boolean {
  * is handled here rather than silently picking the first.
  */
 export function findSkillFile(root: string, skillName: string): string {
-  const matches = CATEGORIES.map(
-    (category) => `skills/${category}/${skillName}/SKILL.md`,
-  ).filter((rel) => isFile(join(root, rel)));
+  const matches = CATEGORIES.map((category) => `skills/${category}/${skillName}/SKILL.md`).filter((rel) => isFile(join(root, rel)));
 
   if (matches.length === 0) {
-    throw new BumpError(
-      `no skill named '${skillName}' found; looked for skills/<category>/${skillName}/SKILL.md under ${CATEGORIES.join(", ")}`,
-    );
+    throw new BumpError(`no skill named '${skillName}' found; looked for skills/<category>/${skillName}/SKILL.md under ${CATEGORIES.join(", ")}`);
   }
   if (matches.length > 1) {
-    throw new BumpError(
-      `skill name '${skillName}' matches ${matches.length} files (${matches.join(", ")}); resolve the duplicate before bumping`,
-    );
+    throw new BumpError(`skill name '${skillName}' matches ${matches.length} files (${matches.join(", ")}); resolve the duplicate before bumping`);
   }
 
   return matches[0];
@@ -133,11 +124,7 @@ export function findSkillFile(root: string, skillName: string): string {
  * byte for byte; only the substring holding the old version is replaced, which
  * preserves the line's indentation, quoting and any trailing whitespace.
  */
-export function bumpSkillVersion(
-  root: string,
-  skillName: string,
-  bump: BumpType,
-): BumpResult {
+export function bumpSkillVersion(root: string, skillName: string, bump: BumpType): BumpResult {
   const rel = findSkillFile(root, skillName);
   const abs = join(root, rel);
 
@@ -153,9 +140,7 @@ export function bumpSkillVersion(
 
   if (!fm.ok) {
     const first = fm.problems[0];
-    throw new BumpError(
-      `cannot parse the frontmatter of ${rel}: ${first.message} (line ${first.line})`,
-    );
+    throw new BumpError(`cannot parse the frontmatter of ${rel}: ${first.message} (line ${first.line})`);
   }
 
   const oldVersion = fm.nested.metadata?.version;
@@ -168,9 +153,7 @@ export function bumpSkillVersion(
 
   const raw = lines[line - 1];
   if (!/^\s*version:/.test(raw)) {
-    throw new BumpError(
-      `expected a 'version:' key at ${rel}:${line} but found '${raw.trim()}'`,
-    );
+    throw new BumpError(`expected a 'version:' key at ${rel}:${line} but found '${raw.trim()}'`);
   }
 
   const at = raw.indexOf(oldVersion);
@@ -178,8 +161,7 @@ export function bumpSkillVersion(
     throw new BumpError(`cannot locate version '${oldVersion}' on ${rel}:${line}`);
   }
 
-  lines[line - 1] =
-    raw.slice(0, at) + newVersion + raw.slice(at + oldVersion.length);
+  lines[line - 1] = raw.slice(0, at) + newVersion + raw.slice(at + oldVersion.length);
 
   writeFileSync(abs, lines.join("\n"), "utf8");
 
@@ -204,16 +186,12 @@ if (import.meta.main) {
 
     const [skillName, bump, rootArg] = args;
     if (!isBumpType(bump)) {
-      throw new BumpError(
-        `invalid bump type '${bump}'; expected one of ${BUMP_TYPES.join(", ")}`,
-      );
+      throw new BumpError(`invalid bump type '${bump}'; expected one of ${BUMP_TYPES.join(", ")}`);
     }
 
     const result = bumpSkillVersion(rootArg ?? process.cwd(), skillName, bump);
 
-    console.log(
-      `${result.file}:${result.line}  ${result.skillName}  ${result.oldVersion} -> ${result.newVersion}  (${result.bump})`,
-    );
+    console.log(`${result.file}:${result.line}  ${result.skillName}  ${result.oldVersion} -> ${result.newVersion}  (${result.bump})`);
     console.log("");
     console.log("Paste under [Unreleased] in CHANGELOG.md and fill in the description:");
     console.log("");

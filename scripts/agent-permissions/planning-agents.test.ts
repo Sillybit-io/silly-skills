@@ -387,8 +387,7 @@ function suggestedEffort(skill: string): string | undefined {
  * means both match. The OpenCode variant is held by the effort test in
  * scripts/planning-contract.test.ts. */
 function wrapperEffortDifferences(agentsRoot: string, persona: string, effort: string): string[] {
-  const top = (file: string) =>
-    parseFrontmatter(readFileSync(join(agentsRoot, persona, file), "utf8").split(/\r?\n/)).top;
+  const top = (file: string) => parseFrontmatter(readFileSync(join(agentsRoot, persona, file), "utf8").split(/\r?\n/)).top;
   const claude = top("claude-code.md").effort;
   const cursor = /\[effort=([a-z]+)\]$/.exec(top("cursor.md").model ?? "")?.[1];
   const differences: string[] = [];
@@ -434,65 +433,95 @@ describe("planning agents: mutation detection", () => {
   }
 
   test("a primary-only OpenCode writer fixture is detected", () => {
-    withMutated("plan-writer", "opencode.md", (t) => t.replace("mode: all", "mode: primary"), (dir) => {
-      const fm = parseFrontmatter(readFileSync(join(dir, "opencode.md"), "utf8").split(/\r?\n/), { permissionList: true });
-      expect(fm.top.mode).not.toBe("all");
-    });
+    withMutated(
+      "plan-writer",
+      "opencode.md",
+      (t) => t.replace("mode: all", "mode: primary"),
+      (dir) => {
+        const fm = parseFrontmatter(readFileSync(join(dir, "opencode.md"), "utf8").split(/\r?\n/), { permissionList: true });
+        expect(fm.top.mode).not.toBe("all");
+      },
+    );
   });
 
   test("a shell-denied reviewer fixture (no ask, no read-only allowlist) is detected as over-restricted", () => {
-    withMutated("plan-reviewer", "opencode.md", (t) => t.replace(/- action: shell\n\s*resource: "\*"\n\s*effect: ask/, '- action: shell\n    resource: "*"\n    effect: deny'), (dir) => {
-      const fm = parseFrontmatter(readFileSync(join(dir, "opencode.md"), "utf8").split(/\r?\n/), { permissionList: true });
-      expect(effect(fm.permissions, "shell", "*")).toBe("deny");
-      // A reviewer that can never even ask to run a probe cannot satisfy D3's
-      // "run the real integration path in a disposable fixture" requirement.
-      expect(effect(fm.permissions, "shell", "*")).not.toBe("ask");
-    });
+    withMutated(
+      "plan-reviewer",
+      "opencode.md",
+      (t) => t.replace(/- action: shell\n\s*resource: "\*"\n\s*effect: ask/, '- action: shell\n    resource: "*"\n    effect: deny'),
+      (dir) => {
+        const fm = parseFrontmatter(readFileSync(join(dir, "opencode.md"), "utf8").split(/\r?\n/), { permissionList: true });
+        expect(effect(fm.permissions, "shell", "*")).toBe("deny");
+        // A reviewer that can never even ask to run a probe cannot satisfy D3's
+        // "run the real integration path in a disposable fixture" requirement.
+        expect(effect(fm.permissions, "shell", "*")).not.toBe("ask");
+      },
+    );
   });
 
   test("a claude-code wrapper missing the question-routing sentence is detected", () => {
-    withMutated("plan-writer", "claude-code.md", (t) => t.replace(/You cannot ask the owner a question here[^.]*\.\s*/, ""), (dir) => {
-      const body = readFileSync(join(dir, "claude-code.md"), "utf8");
-      expect(/cannot ask (the owner|the user)/.test(body)).toBe(false);
-    });
+    withMutated(
+      "plan-writer",
+      "claude-code.md",
+      (t) => t.replace(/You cannot ask the owner a question here[^.]*\.\s*/, ""),
+      (dir) => {
+        const body = readFileSync(join(dir, "claude-code.md"), "utf8");
+        expect(/cannot ask (the owner|the user)/.test(body)).toBe(false);
+      },
+    );
   });
 
   test("a cursor wrapper missing the depth-limit fallback is detected", () => {
-    withMutated("plan-loop", "cursor.md", (t) => t.replace(/ A subagent launched by another subagent cannot launch a third level[^.]*\./, ""), (dir) => {
-      const body = readFileSync(join(dir, "cursor.md"), "utf8");
-      expect(body.includes("third level")).toBe(false);
-    });
+    withMutated(
+      "plan-loop",
+      "cursor.md",
+      (t) => t.replace(/ A subagent launched by another subagent cannot launch a third level[^.]*\./, ""),
+      (dir) => {
+        const body = readFileSync(join(dir, "cursor.md"), "utf8");
+        expect(body.includes("third level")).toBe(false);
+      },
+    );
   });
 
   test("rule order: a deny on * after the allows denies the launch", () => {
     const denyAll = '  - action: subagent\n    resource: "*"\n    effect: deny\n';
     const lastAllow = '  - action: subagent\n    resource: "plan-reviewer"\n    effect: allow\n';
-    withMutated("plan-loop", "opencode.md", (t) => t.replace(denyAll, "").replace(lastAllow, lastAllow + denyAll), (dir) => {
-      const fm = parseFrontmatter(readFileSync(join(dir, "opencode.md"), "utf8").split(/\r?\n/), { permissionList: true });
-      expect(fm.problems).toEqual([]);
-      // The copy really moved the deny: it is now the last subagent rule.
-      const order = fm.permissions.filter((r) => r.action === "subagent").map((r) => `${r.resource} ${r.effect}`);
-      expect(order).toEqual(["plan-writer allow", "plan-reviewer allow", "* deny"]);
-      // OpenCode takes the last matching rule, so the later "*" deny wins.
-      expect(effect(fm.permissions, "subagent", "plan-writer")).toBe("deny");
-    });
+    withMutated(
+      "plan-loop",
+      "opencode.md",
+      (t) => t.replace(denyAll, "").replace(lastAllow, lastAllow + denyAll),
+      (dir) => {
+        const fm = parseFrontmatter(readFileSync(join(dir, "opencode.md"), "utf8").split(/\r?\n/), { permissionList: true });
+        expect(fm.problems).toEqual([]);
+        // The copy really moved the deny: it is now the last subagent rule.
+        const order = fm.permissions.filter((r) => r.action === "subagent").map((r) => `${r.resource} ${r.effect}`);
+        expect(order).toEqual(["plan-writer allow", "plan-reviewer allow", "* deny"]);
+        // OpenCode takes the last matching rule, so the later "*" deny wins.
+        expect(effect(fm.permissions, "subagent", "plan-writer")).toBe("deny");
+      },
+    );
   });
 
   test("a plan-builder file without the plan-writer rule is detected", () => {
     const writerRule = '  - action: subagent\n    resource: "plan-writer"\n    effect: allow\n';
-    withMutated("plan-builder", "opencode.md", (t) => t.replace(writerRule, ""), (dir) => {
-      const fm = parseFrontmatter(readFileSync(join(dir, "opencode.md"), "utf8").split(/\r?\n/), { permissionList: true });
-      expect(fm.problems).toEqual([]);
-      // The copy really lost that one rule.
-      const order = fm.permissions.filter((r) => r.action === "subagent").map((r) => `${r.resource} ${r.effect}`);
-      expect(order).toEqual(["* deny", "plan-builder allow", "plan-result-reviewer allow", "plan-reviewer allow"]);
-      // The "*" deny now decides the writer, so the launch set misses an agent
-      // of plan-builder's row, which the delegation test reports.
-      expect(effect(fm.permissions, "subagent", "plan-writer")).toBe("deny");
-      const launches = PERSONAS.filter((other) => effect(fm.permissions, "subagent", other) === "allow");
-      const missing = EXPECTED_DELEGATES["plan-builder"].filter((other) => !launches.includes(other));
-      expect(missing).toEqual(["plan-writer"]);
-    });
+    withMutated(
+      "plan-builder",
+      "opencode.md",
+      (t) => t.replace(writerRule, ""),
+      (dir) => {
+        const fm = parseFrontmatter(readFileSync(join(dir, "opencode.md"), "utf8").split(/\r?\n/), { permissionList: true });
+        expect(fm.problems).toEqual([]);
+        // The copy really lost that one rule.
+        const order = fm.permissions.filter((r) => r.action === "subagent").map((r) => `${r.resource} ${r.effect}`);
+        expect(order).toEqual(["* deny", "plan-builder allow", "plan-result-reviewer allow", "plan-reviewer allow"]);
+        // The "*" deny now decides the writer, so the launch set misses an agent
+        // of plan-builder's row, which the delegation test reports.
+        expect(effect(fm.permissions, "subagent", "plan-writer")).toBe("deny");
+        const launches = PERSONAS.filter((other) => effect(fm.permissions, "subagent", other) === "allow");
+        const missing = EXPECTED_DELEGATES["plan-builder"].filter((other) => !launches.includes(other));
+        expect(missing).toEqual(["plan-writer"]);
+      },
+    );
   });
 });
 
@@ -523,9 +552,7 @@ describe("every persona: mode and launch set", () => {
       expect(listed).toEqual([...listAgentDirs(agentsRoot), "new-persona"].sort());
       // Each listed directory gets a mode test and a launch test. Only the new
       // one's report a missing row, and they name it.
-      const noRow = listed
-        .flatMap((persona) => [...launchTableDifferences(root, persona, "mode"), ...launchTableDifferences(root, persona, "launch")])
-        .filter((line) => line.endsWith(": no Launch table row"));
+      const noRow = listed.flatMap((persona) => [...launchTableDifferences(root, persona, "mode"), ...launchTableDifferences(root, persona, "launch")]).filter((line) => line.endsWith(": no Launch table row"));
       expect(noRow).toEqual(["new-persona: no Launch table row", "new-persona: no Launch table row"]);
     } finally {
       rmSync(root, { recursive: true, force: true });

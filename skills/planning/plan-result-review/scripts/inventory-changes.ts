@@ -23,7 +23,8 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import type { ParsedPlan } from "../../plan-review/scripts/validate-plan.ts";
 
 type Layer = { state: string; mode?: string; length?: number; sha256?: string };
 type Row = { path: string; head: Layer; index: Layer; worktree: Layer };
@@ -135,7 +136,7 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
   const report: Record<string, unknown> = { schemaVersion: 1, plan: planRel, planDir: files.dir, ...(planIgnored ? { planIgnored: true } : {}), root: ".", baseline: null, ownerWorkCertifiable: false };
   let baselineManifest: { paths: Row[]; baseRevision: string | null; headRevision: string | null; includes?: string[] } | null = null;
   let baselineDir = "";
-  const snapshotRef = baselineArg ?? ((recordValue?.baseline as Record<string, string> | undefined)?.snapshot ?? null);
+  const snapshotRef = baselineArg ?? (recordValue?.baseline as Record<string, string> | undefined)?.snapshot ?? null;
   if (snapshotRef) {
     baselineDir = v.resolveSnapshot(root, snapshotRef, inGit);
     try {
@@ -201,9 +202,7 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
     // With a baseline, a layer changed when it differs from the baseline's layer.
     // In revision-only mode, only uncommitted index and working-tree changes
     // relative to HEAD can be seen here; committed ones are in `commits`.
-    const layers = baselineManifest
-      ? (["head", "index", "worktree"] as const).filter((l) => !same(b?.[l], row[l]))
-      : (["index", "worktree"] as const).filter((l) => !same(row.head, row[l]));
+    const layers = baselineManifest ? (["head", "index", "worktree"] as const).filter((l) => !same(b?.[l], row[l])) : (["index", "worktree"] as const).filter((l) => !same(row.head, row[l]));
     if (layers.length === 0) continue;
     const ownerAtBaseline = b ? !same(b.head, b.index) || !same(b.index, b.worktree) : false;
     const entry: Record<string, unknown> = {
@@ -217,13 +216,13 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
       removed: b ? b.worktree.state !== "absent" && row.worktree.state === "absent" : false,
     };
     const before = b?.worktree.state === "file" ? readBase(b.worktree.sha256) : null;
-    const after = row.worktree.state === "file" ? current.blobs.get(row.worktree.sha256 as string) ?? null : null;
+    const after = row.worktree.state === "file" ? (current.blobs.get(row.worktree.sha256 as string) ?? null) : null;
     if (b?.worktree.state === "symlink" || row.worktree.state === "symlink") {
       entry.symlink = {
         before: b?.worktree.state === "symlink" ? readBase(b.worktree.sha256)?.toString() : null,
         after: row.worktree.state === "symlink" ? current.blobs.get(row.worktree.sha256 as string)?.toString() : null,
       };
-    } else if (b && b.worktree.mode && row.worktree.mode && b.worktree.mode !== row.worktree.mode && b.worktree.sha256 === row.worktree.sha256) {
+    } else if (b?.worktree.mode && row.worktree.mode && b.worktree.mode !== row.worktree.mode && b.worktree.sha256 === row.worktree.sha256) {
       entry.modeOnly = `${b.worktree.mode} → ${row.worktree.mode}`;
     } else if ((before && !isText(before)) || (after && !isText(after))) {
       entry.binary = true;
@@ -262,7 +261,7 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
   }));
 
   if (brief) {
-    const out = resultBrief(v, readFileSync(planAbs, "utf8"), report, (recordValue?.receipts as Record<string, unknown>[] | undefined) ?? [], manifestOf);
+    const out = resultBrief(v.parsePlan(readFileSync(planAbs, "utf8")), report, (recordValue?.receipts as Record<string, unknown>[] | undefined) ?? [], manifestOf);
     write(json ? JSON.stringify(out.json, null, 2) : out.text);
     return 0;
   }
@@ -284,7 +283,13 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
       write(`- ${c.path}: ${flags.join("; ")}`);
       write(`    baseline: ${c.baseline ? JSON.stringify(c.baseline) : "not in baseline"}`);
       write(`    current:  ${JSON.stringify(c.current)}`);
-      if (c.diff) write(String(c.diff).split("\n").map((l) => `    ${l}`).join("\n"));
+      if (c.diff)
+        write(
+          String(c.diff)
+            .split("\n")
+            .map((l) => `    ${l}`)
+            .join("\n"),
+        );
     }
     for (const c of (report.commits as Record<string, unknown>[] | undefined) ?? []) write(`commit ${String(c.sha).slice(0, 12)} ${c.subject}: ${(c.files as string[]).join(", ")}`);
   }
@@ -302,15 +307,8 @@ type Brief = { json: Record<string, unknown>; text: string };
  * line that says so. The commits that no pass, fix, or amend receipt names
  * come last. It is not a verdict.
  */
-function resultBrief(
-  v: any,
-  planText: string,
-  report: Record<string, unknown>,
-  receipts: Record<string, unknown>[],
-  manifestOf: (ref: Record<string, string> | null | undefined) => Map<string, Row> | null,
-): Brief {
-  const plan = v.parsePlan(planText);
-  const lineOf = (n: number) => plan.lines[n - 1].text as string;
+function resultBrief(plan: ParsedPlan, report: Record<string, unknown>, receipts: Record<string, unknown>[], manifestOf: (ref: Record<string, string> | null | undefined) => Map<string, Row> | null): Brief {
+  const lineOf = (n: number) => plan.lines[n - 1].text;
   const changedBy = new Map<string, Set<string>>();
   for (const r of receipts) {
     const before = manifestOf(r.before as Record<string, string>);
@@ -327,7 +325,7 @@ function resultBrief(
   }
   const commits = new Map(((report.commits as Record<string, unknown>[] | undefined) ?? []).map((c) => [String(c.sha), c]));
   const named = new Set<string>();
-  const todos = (plan.todos as { id: string; title: string; box: string | null; strict: string[] }[]).map((t) => {
+  const todos = plan.todos.map((t) => {
     const own = receipts.filter((r) => r.todo === t.id);
     const pass = [...own].reverse().find((r) => r.event === "pass");
     const sha = pass && typeof pass.commit === "object" && pass.commit ? String((pass.commit as Record<string, unknown>).sha ?? "") : "";
@@ -342,11 +340,13 @@ function resultBrief(
       commit: sha ? { sha, files: (commits.get(sha)?.files as string[] | undefined) ?? [] } : null,
     };
   });
-  const fixes = receipts.filter((r) => r.event === "fix").map((r) => {
-    const sha = typeof r.commit === "object" && r.commit ? String((r.commit as Record<string, unknown>).sha ?? "") : "";
-    if (sha) named.add(sha);
-    return { gate: r.todo, seq: r.seq, commit: sha || null };
-  });
+  const fixes = receipts
+    .filter((r) => r.event === "fix")
+    .map((r) => {
+      const sha = typeof r.commit === "object" && r.commit ? String((r.commit as Record<string, unknown>).sha ?? "") : "";
+      if (sha) named.add(sha);
+      return { gate: r.todo, seq: r.seq, commit: sha || null };
+    });
   // An amend receipt names the plan-only commit of a plan change, `docs(plans): amend <slug> plan`.
   for (const r of receipts) {
     const sha = r.event === "amend" && typeof r.commit === "object" && r.commit ? String((r.commit as Record<string, unknown>).sha ?? "") : "";
@@ -361,12 +361,12 @@ function resultBrief(
   }));
   const unnamedCommits = [...commits.values()].filter((c) => !named.has(String(c.sha))).map((c) => ({ sha: c.sha, subject: c.subject }));
   // `?? []` keeps the brief working beside a plan-review validator that parses neither part.
-  const behavior = ((plan.behavior ?? []) as { id: string; text: string }[]).map((b) => ({
+  const behavior = (plan.behavior ?? []).map((b) => ({
     id: b.id,
     text: b.text,
-    todos: (plan.todos as { id: string; serves?: string[] }[]).filter((todo) => (todo.serves ?? []).includes(b.id)).map((todo) => todo.id),
+    todos: plan.todos.filter((todo) => (todo.serves ?? []).includes(b.id)).map((todo) => todo.id),
   }));
-  const slices = ((plan.slices ?? []) as { id: string; name: string; branch: string | null; todos: string[] }[]).map((s) => ({ id: s.id, name: s.name, branch: s.branch, todos: s.todos }));
+  const slices = (plan.slices ?? []).map((s) => ({ id: s.id, name: s.name, branch: s.branch, todos: s.todos }));
   // Only a plan with Behavior lines or slices, or one whose directory git ignores, gets these keys, so the brief of any other plan stays as it was.
   const json = {
     plan: report.plan,
@@ -374,7 +374,7 @@ function resultBrief(
     headRevision: report.headRevision,
     ownerWorkCertifiable: report.ownerWorkCertifiable,
     ...(report.planIgnored === true ? { planIgnored: true } : {}),
-    requirements: [...plan.mustHave, ...plan.mustNotHave].map((m: { line: number }) => lineOf(m.line)),
+    requirements: [...plan.mustHave, ...plan.mustNotHave].map((m) => lineOf(m.line)),
     ...(behavior.length > 0 ? { behavior } : {}),
     todos,
     ...(slices.length > 0 ? { slices } : {}),

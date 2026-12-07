@@ -31,23 +31,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import {
-  closeSync,
-  constants as fsConstants,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, existsSync, constants as fsConstants, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, type Stats, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -59,19 +43,7 @@ export const FORMAT_1_MESSAGE = "This plan uses format 1. Finish it with the pla
 /** Areas where the owner keeps the full rules: a todo's `Strict:` field names them. */
 export const STRICT_AREAS = ["security", "production"] as const;
 
-export const FRONTMATTER_KEYS = [
-  "title",
-  "request",
-  "source",
-  "date",
-  "status",
-  "tier",
-  "intent",
-  "branch",
-  "ui",
-  "review",
-  "review_round",
-] as const;
+export const FRONTMATTER_KEYS = ["title", "request", "source", "date", "status", "tier", "intent", "branch", "ui", "review", "review_round"] as const;
 
 /** The pattern each frontmatter value must match; `title`, `request`, and `branch` have none. */
 const FRONTMATTER_PATTERNS: Record<string, RegExp> = {
@@ -85,26 +57,9 @@ const FRONTMATTER_PATTERNS: Record<string, RegExp> = {
   review_round: /^\d+$/,
 };
 
-export const SECTIONS = [
-  "TL;DR",
-  "Scope",
-  "Research",
-  "Questions",
-  "Design",
-  "Execution strategy",
-  "Todos",
-  "Final verification wave",
-  "Success criteria",
-] as const;
+export const SECTIONS = ["TL;DR", "Scope", "Research", "Questions", "Design", "Execution strategy", "Todos", "Final verification wave", "Success criteria"] as const;
 
-export const SCOPE_SUBSECTIONS = [
-  "IS / GAP ledger",
-  "Risks",
-  "Must have",
-  "Must NOT have",
-  "Critical flows",
-  "Baseline",
-] as const;
+export const SCOPE_SUBSECTIONS = ["IS / GAP ledger", "Risks", "Must have", "Must NOT have", "Critical flows", "Baseline"] as const;
 
 /** The four files beside the spec, by suffix, in the order the links line names them. */
 export const SIBLINGS = {
@@ -194,37 +149,13 @@ export const RECEIPT_KEYS = ["seq", "todo", "event", "state", "prev", "before", 
 /** The keys of an approval: the build record's, and an amend receipt's. */
 const APPROVAL_KEYS = ["specDigest", "round", "verdict", "gateRecordDigest"] as const;
 
-export const TODO_FIELDS = [
-  "Do",
-  "Must not",
-  "Closes gap",
-  "Depends on",
-  "References",
-  "Acceptance",
-  "QA scenario",
-  "Strict",
-  "Commit",
-] as const;
+export const TODO_FIELDS = ["Do", "Must not", "Closes gap", "Depends on", "References", "Acceptance", "QA scenario", "Strict", "Commit"] as const;
 
 /** The cases of a Behavior line. A plan states a `primary` line and covers each other case with a line or an exclusion. */
 export const BEHAVIOR_CASES = ["primary", "alternate", "error", "recovery"] as const;
 
 /** Words that say how well instead of what happens. One in a Behavior line is a gap, never an error. */
-export const VAGUE_WORDS = [
-  "fast",
-  "quick",
-  "quickly",
-  "robust",
-  "secure",
-  "scalable",
-  "reliable",
-  "efficient",
-  "intuitive",
-  "seamless",
-  "user-friendly",
-  "properly",
-  "correctly",
-] as const;
+export const VAGUE_WORDS = ["fast", "quick", "quickly", "robust", "secure", "scalable", "reliable", "efficient", "intuitive", "seamless", "user-friendly", "properly", "correctly"] as const;
 
 /** A word without a `/` that ends with a dot and one of these names a file. */
 const FILE_EXTENSIONS = ["md", "json", "ts", "tsx", "py", "sh", "yml", "yaml", "toml", "lock", "sql", "css", "html", "txt"] as const;
@@ -458,11 +389,7 @@ function tableBodyRows(lines: Line[], from: number, to: number): { cells: string
   return tableRows(lines, from, to).filter((r) => !headers.has(r.no));
 }
 
-function fencedJson(
-  lines: Line[],
-  from: number,
-  to: number,
-): { value: unknown; no: number; raw: string } | { error: string; no: number } | null {
+function fencedJson(lines: Line[], from: number, to: number): { value: unknown; no: number; raw: string } | { error: string; no: number } | null {
   for (let i = from; i < to; i++) {
     const line = lines[i];
     if (!line.fenceMarker || line.fenceInfo !== "json") continue;
@@ -483,11 +410,7 @@ function fencedJson(
  * append one small block per entry. Arrays concatenate, nested objects merge one
  * level deep, and any other later value replaces an earlier one. A single block
  * is returned as it is. */
-function fencedJsonBlocks(
-  lines: Line[],
-  from: number,
-  to: number,
-): { value: unknown; no: number } | { error: string; no: number } | null {
+function fencedJsonBlocks(lines: Line[], from: number, to: number): { value: unknown; no: number } | { error: string; no: number } | null {
   const blocks: unknown[] = [];
   let first = 0;
   for (let i = from; i < to; i++) {
@@ -584,10 +507,7 @@ function section(plan: ParsedPlan, title: string): Section | undefined {
   return plan.sections.find((s) => s.title === title);
 }
 
-type BehaviorEntry =
-  | { kind: "line"; id: string; case: string; text: string; no: number }
-  | { kind: "exclusion"; case: string; text: string; no: number }
-  | { kind: "other"; no: number };
+type BehaviorEntry = { kind: "line"; id: string; case: string; text: string; no: number } | { kind: "exclusion"; case: string; text: string; no: number } | { kind: "other"; no: number };
 
 /** The lines of a `## Behavior` section that are not blank and sit outside fences and HTML comments. */
 function behaviorEntries(lines: Line[], s: Section): BehaviorEntry[] {
@@ -739,15 +659,15 @@ export function parsePlan(text: string, evidenceText?: string): ParsedPlan {
         else if (f && f[1] === "Serves" && "Closes gap" in todo.fields) todo.fields.Serves = f[2].trim();
       }
       const closes = todo.fields["Closes gap"] ?? "";
-      todo.closes = /^none\.?$/i.test(closes) ? [] : closes.match(/\bG\d+\b/g) ?? [];
+      todo.closes = /^none\.?$/i.test(closes) ? [] : (closes.match(/\bG\d+\b/g) ?? []);
       const deps = todo.fields["Depends on"] ?? "";
-      todo.dependsOn = /^none\.?$/i.test(deps) ? [] : deps.match(/\bT\d+\b/g) ?? [];
+      todo.dependsOn = /^none\.?$/i.test(deps) ? [] : (deps.match(/\bT\d+\b/g) ?? []);
       todo.commit = /^yes\b/i.test(todo.fields.Commit ?? "");
       todo.references = [...(todo.fields.References ?? "").matchAll(/`([^`]+)`/g)].map((r) => r[1]);
       const strict = (todo.fields.Strict ?? "").replace(/\.$/, "").trim();
       todo.strict = /^no$/i.test(strict) ? [] : strict.split(/\s*,\s*/).filter(Boolean);
       const serves = todo.fields.Serves ?? "";
-      todo.serves = /^none\.?$/i.test(serves) ? [] : serves.match(/\bB\d+\b/g) ?? [];
+      todo.serves = /^none\.?$/i.test(serves) ? [] : (serves.match(/\bB\d+\b/g) ?? []);
       plan.todos.push(todo);
     }
   }
@@ -874,7 +794,13 @@ function excerptMatches(content: string, start: number, end: number, excerpt: st
   const count = want.split("\n").length;
   if (count > ANCHOR_MAX_LINES || want.replace(/\s/g, "").length < ANCHOR_MIN_CHARS) return false;
   for (let i = 0; i + count <= range.length; i++) {
-    if (range.slice(i, i + count).join("\n").trim() === want) return true;
+    if (
+      range
+        .slice(i, i + count)
+        .join("\n")
+        .trim() === want
+    )
+      return true;
   }
   return false;
 }
@@ -887,10 +813,7 @@ function lineCount(content: string): number {
 
 /* ── build-state inventory (D4) ────────────────────────────────────────────── */
 
-export type Layer =
-  | { state: "absent" }
-  | { state: "unavailable" }
-  | { state: "file" | "symlink"; mode: string; length: number; sha256: string };
+export type Layer = { state: "absent" } | { state: "unavailable" } | { state: "file" | "symlink"; mode: string; length: number; sha256: string };
 
 export type PathRow = { path: string; head: Layer; index: Layer; worktree: Layer };
 export type StateBody = { headRevision: string | null; paths: PathRow[] };
@@ -945,7 +868,7 @@ function splitNul(buf: Buffer): Buffer[] {
 
 function walkInclude(root: string, rel: string, found: Set<string>): void {
   const abs = join(root, rel);
-  let st;
+  let st: Stats;
   try {
     st = lstatSync(abs);
   } catch {
@@ -979,10 +902,7 @@ function walkAll(root: string, rel: string, found: Set<string>): void {
  * uses `git ls-tree`, `git ls-files`, and `git cat-file --batch`, which apply
  * no filters or text conversion.
  */
-export function inventoryState(
-  root: string,
-  options: { carry?: string[]; include?: string[] } = {},
-): { body: StateBody; blobs: Map<string, Buffer>; git: boolean } {
+export function inventoryState(root: string, options: { carry?: string[]; include?: string[] } = {}): { body: StateBody; blobs: Map<string, Buffer>; git: boolean } {
   const blobs = new Map<string, Buffer>();
   const put = (data: Buffer, mode: string): Layer => {
     const digest = sha256(data);
@@ -1051,7 +971,7 @@ export function inventoryState(
     }
     const abs = join(root, path);
     let worktree: Layer;
-    let st;
+    let st: Stats;
     try {
       st = lstatSync(abs);
     } catch {
@@ -1077,12 +997,7 @@ export function inventoryState(
  * bytes are replaced by its canonical spec digest, and declared report
  * payloads are excluded, so progress and report appends are not drift.
  */
-export function stateDigest(
-  body: StateBody,
-  planRel: string,
-  readBlob: (digest: string) => Buffer,
-  reports: string[] = [],
-): string {
+export function stateDigest(body: StateBody, planRel: string, readBlob: (digest: string) => Buffer, reports: string[] = []): string {
   const skip = new Set(reports);
   const entries: unknown[] = [];
   for (const row of body.paths) {
@@ -1239,8 +1154,7 @@ function validateLinksLine(ctx: Context, plan: ParsedPlan): void {
 function validateCaps(ctx: Context, plan: ParsedPlan): void {
   const lines = plan.lines;
   for (const todo of plan.todos) {
-    const fieldLine = (name: string) =>
-      lines.find((l, i) => i >= todo.line && !l.fenced && l.text.startsWith(`- ${name}: `))?.no ?? todo.line;
+    const fieldLine = (name: string) => lines.find((l, i) => i >= todo.line && !l.fenced && l.text.startsWith(`- ${name}: `))?.no ?? todo.line;
     for (const [field, cap] of [
       ["Do", CAPS.todoDo],
       ["Must not", CAPS.todoMustNot],
@@ -1506,12 +1420,15 @@ function validateOpenDesign(ctx: Context, plan: ParsedPlan): void {
     err(ctx, "OPENDESIGN", design?.headingLine ?? mention.no, "the plan mentions OpenDesign, so '## Design' needs a '### OpenDesign' block");
     return;
   }
-  const field = (name: string) =>
-    plan.lines.slice(block.start, block.end).find((l) => !l.fenced && l.text.startsWith(`- ${name}:`));
+  const field = (name: string) => plan.lines.slice(block.start, block.end).find((l) => !l.fenced && l.text.startsWith(`- ${name}:`));
   const project = field("Project");
   const folder = field("Folder");
   const link = field("Link");
-  for (const [name, line] of [["Project", project], ["Folder", folder], ["Link", link]] as const) {
+  for (const [name, line] of [
+    ["Project", project],
+    ["Folder", folder],
+    ["Link", link],
+  ] as const) {
     if (!line) err(ctx, "OPENDESIGN", block.headingLine, `'### OpenDesign' is missing '- ${name}:'`);
   }
   const id = project && /`([^`\s]+)`/.exec(project.text)?.[1];
@@ -1756,12 +1673,7 @@ type SourceReader = (path: string) => Buffer | null;
 
 /** Checks the Evidence index. `reader` supplies the bytes the citations must
  * match: the current files, or the baseline snapshot on resume. */
-function validateEvidenceIndex(
-  mainCtx: Context,
-  plan: ParsedPlan,
-  reader: SourceReader,
-  options: { planned: "strict" | "lenient" },
-): Map<string, Citation> {
+function validateEvidenceIndex(mainCtx: Context, plan: ParsedPlan, reader: SourceReader, options: { planned: "strict" | "lenient" }): Map<string, Citation> {
   const citations = new Map<string, Citation>();
   const index = plan.evidenceIndex;
   const status = plan.frontmatter.status;
@@ -1854,11 +1766,7 @@ function validateEvidenceIndex(
   // Every backticked path:line reference must sit inside an indexed source citation.
   const sources = [...citations.values()].filter((c) => c.kind === "source" || c.kind === "planned");
   for (const ref of plan.citations) {
-    const covered = sources.some(
-      (c) =>
-        str(c.path) === ref.path &&
-        (c.kind === "planned" || (Number(c.startLine) <= ref.start && ref.end <= Number(c.endLine))),
-    );
+    const covered = sources.some((c) => str(c.path) === ref.path && (c.kind === "planned" || (Number(c.startLine) <= ref.start && ref.end <= Number(c.endLine))));
     if (!covered) err(mainCtx, "UNINDEXED_CITATION", ref.line, `\`${ref.path}:${ref.start}${ref.end !== ref.start ? `-${ref.end}` : ""}\` has no Evidence index citation covering it`);
   }
 
@@ -1933,7 +1841,10 @@ function validateEvidenceIndex(
 export function evidenceFlows(plan: ParsedPlan): string[] {
   const index = plan.evidenceIndex;
   if (!index || "error" in index || !isObject(index.value) || !Array.isArray(index.value.flows)) return [];
-  return index.value.flows.filter(isObject).map((f) => str(f.id)).filter(Boolean);
+  return index.value.flows
+    .filter(isObject)
+    .map((f) => str(f.id))
+    .filter(Boolean);
 }
 
 /** One `behavior:B<n>` review target per Behavior line; none for a plan without the section. */
@@ -2032,14 +1943,7 @@ type ReviewOutcome = {
   eligible: boolean;
 };
 
-function validateReview(
-  mainCtx: Context,
-  plan: ParsedPlan,
-  bundle: ReviewBundle,
-  citations: Map<string, Citation>,
-  currentDigest: string,
-  reader: SourceReader,
-): ReviewOutcome {
+function validateReview(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle, citations: Map<string, Citation>, currentDigest: string, reader: SourceReader): ReviewOutcome {
   const outcome: ReviewOutcome = { expected: null, recorded: null, digest: null, sources: {}, eligible: false };
   // Gate record findings point into the gate record file; rendered-round findings into the reviews file.
   const ctx = inFile(mainCtx, mainCtx.files.gateRecord);
@@ -2500,15 +2404,7 @@ function executionOrder(plan: ParsedPlan): string[] {
   return order;
 }
 
-function validateResume(
-  mainCtx: Context,
-  plan: ParsedPlan,
-  bundle: ReviewBundle,
-  buildText: string | null,
-  currentDigest: string,
-  inGit: boolean,
-  ignored: boolean,
-): ResumeOutcome {
+function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle, buildText: string | null, currentDigest: string, inGit: boolean, ignored: boolean): ResumeOutcome {
   const ctx = inFile(mainCtx, mainCtx.files.build);
   const planRel = mainCtx.files.plan;
   // The reviews and build files change during a build by design; a capture declares them as reports.
@@ -2628,7 +2524,7 @@ function validateResume(
     const rows = new Map(reference.manifest.paths.map((r) => [r.path, r]));
     const reader: SourceReader = (path) => {
       const row = rows.get(path);
-      if (!row || row.worktree.state !== "file") return null;
+      if (row?.worktree.state !== "file") return null;
       return readSnapshotBlob(reference.dir, row.worktree.sha256);
     };
     if (latest?.record) {
@@ -2962,7 +2858,11 @@ export function todoBrief(plan: ParsedPlan, id: string, options: { planIgnored?:
     const deps = todo.dependsOn.map((d) => plan.todos.find((t) => t.id === d)).filter((t): t is Todo => Boolean(t));
     if (deps.length > 0) out.push("", `Depends on: ${deps.map((t) => `${t.id} — ${t.title}`).join("; ")}`);
     out.push("", `Strict areas: ${todo.strict.length > 0 ? todo.strict.join(", ") : "none"}`);
-    out.push(`Checks its pass receipt must record: ${requiredCheckIds(todo, plan).map((c) => `\`${c}\``).join(", ")}`);
+    out.push(
+      `Checks its pass receipt must record: ${requiredCheckIds(todo, plan)
+        .map((c) => `\`${c}\``)
+        .join(", ")}`,
+    );
     const ends = sliceEndingAt(plan, todo.id);
     if (ends) out.push(`Independent test of ${ends.id}, recorded as \`slice:${ends.id}\`: ${ends.test}`);
   }
@@ -3148,11 +3048,7 @@ export function planSkeleton(values: InitValues, stem: string, baseline: { revis
       case "Questions":
         return ["Product", "Technical"].flatMap((s) => sub(s, [placeholder(s)]));
       case "Execution strategy":
-        return [
-          ["Build with `plan-builder`: T0, then each wave in this order, then the final wave, without stopping to ask; fix a failing todo and rerun its checks until they pass."],
-          ["- T0 runs alone before wave 1."],
-          ["<!-- todo: waves -->"],
-        ];
+        return [["Build with `plan-builder`: T0, then each wave in this order, then the final wave, without stopping to ask; fix a failing todo and rerun its checks until they pass."], ["- T0 runs alone before wave 1."], ["<!-- todo: waves -->"]];
       case "Todos":
         return [
           ["A todo passes its Acceptance and every QA part, commits when it says `Commit: yes`, and only then turns `- [ ] Open` into `- [x] Done`; the final wave is exempt."],
@@ -3160,10 +3056,7 @@ export function planSkeleton(values: InitValues, stem: string, baseline: { revis
           ...sub("T1 — Title", ["- [ ] Open", ...template.map((field) => `- ${field}:`)]),
         ];
       case "Final verification wave":
-        return [
-          ...FINAL_GATES.flatMap(([gate, todo]) => sub(gate, ["- [ ] Open", `- Do: ${todo}`, "- Commit: no"])),
-          ["<!-- todo: ui line, or the Automated UI QA todo -->"],
-        ];
+        return [...FINAL_GATES.flatMap(([gate, todo]) => sub(gate, ["- [ ] Open", `- Do: ${todo}`, "- Commit: no"])), ["<!-- todo: ui line, or the Automated UI QA todo -->"]];
       case "Success criteria":
         return [["| Gap | Closed by | Proof |", "| --- | --- | --- |"], [placeholder(title)]];
       default:
@@ -3171,16 +3064,8 @@ export function planSkeleton(values: InitValues, stem: string, baseline: { revis
     }
   };
   const titles = [SECTIONS[0], "Behavior", ...SECTIONS.slice(1)];
-  const blocks: string[][] = [
-    ["---", ...FRONTMATTER_KEYS.map((key) => `${key}: ${front[key]}`), "---"],
-    ["<!-- markdownlint-disable-next-line MD025 -->", `# ${values.title}`],
-    [linksLine(stem)],
-    ...titles.flatMap((title) => [[`## ${title}`], ...body(title)]),
-  ];
-  const base =
-    baseline === null
-      ? `{ "nonGit": true, "dirty": [], "checks": [] }`
-      : `{ "revision": ${JSON.stringify(baseline.revision)}, "dirty": ${JSON.stringify(baseline.dirty)}, "checks": [] }`;
+  const blocks: string[][] = [["---", ...FRONTMATTER_KEYS.map((key) => `${key}: ${front[key]}`), "---"], ["<!-- markdownlint-disable-next-line MD025 -->", `# ${values.title}`], [linksLine(stem)], ...titles.flatMap((title) => [[`## ${title}`], ...body(title)])];
+  const base = baseline === null ? `{ "nonGit": true, "dirty": [], "checks": [] }` : `{ "revision": ${JSON.stringify(baseline.revision)}, "dirty": ${JSON.stringify(baseline.dirty)}, "checks": [] }`;
   return {
     spec: `${blocks.map((b) => b.join("\n")).join("\n\n")}\n`,
     evidence: `# Evidence index: ${values.title}\n\n\`\`\`json\n{ "schemaVersion": ${SCHEMA_VERSION}, "citations": [], "coverage": [], "frontier": [], "flows": [], "baseline": ${base} }\n\`\`\`\n`,
@@ -3294,8 +3179,7 @@ export function grammarText(path = contractPath()): { text: string } | { error: 
   const bytes = readBytes(path);
   if (bytes === null) return { error: `cannot read ${path}` };
   const lines = scanLines(bytes.toString("utf8"));
-  const heading = (from: number, match: (text: string) => boolean) =>
-    lines.findIndex((l, i) => i >= from && !l.fenced && !l.fenceMarker && match(l.text.trimEnd()));
+  const heading = (from: number, match: (text: string) => boolean) => lines.findIndex((l, i) => i >= from && !l.fenced && !l.fenceMarker && match(l.text.trimEnd()));
   const start = heading(0, (t) => t === "## Plan grammar");
   if (start === -1) return { error: `${path} has no '## Plan grammar' heading` };
   const caps = heading(start + 1, (t) => t === "## Field caps");
@@ -3314,7 +3198,12 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
   const root = resolve(options.root ?? process.cwd());
   const mode: Mode = options.resume ? "resume" : options.review ? "review" : "plan";
   const absPlan = resolve(root, planPath);
-  const planRel = absPlan.startsWith(root + sep) ? absPlan.slice(root.length + 1).split(sep).join("/") : planPath;
+  const planRel = absPlan.startsWith(root + sep)
+    ? absPlan
+        .slice(root.length + 1)
+        .split(sep)
+        .join("/")
+    : planPath;
   const files = planFiles(planRel);
   const result: ValidationResult = {
     schemaVersion: 1,
@@ -3378,15 +3267,13 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
     return "error" in safe ? null : readBytes(safe.abs);
   };
   const buildText = sibling(files.build);
-  const citations =
-    mode === "resume"
-      ? validateEvidenceIndexQuiet(ctx, plan)
-      : validateEvidenceIndex(ctx, plan, currentReader, { planned: buildText !== null ? "lenient" : "strict" });
+  const citations = mode === "resume" ? validateEvidenceIndexQuiet(ctx, plan) : validateEvidenceIndex(ctx, plan, currentReader, { planned: buildText !== null ? "lenient" : "strict" });
   for (const c of citations.values()) {
-    if (c.kind === "source") result.sourceDigests[str(c.path)] = (() => {
-      const b = currentReader(str(c.path));
-      return b === null ? null : sha256(b);
-    })();
+    if (c.kind === "source")
+      result.sourceDigests[str(c.path)] = (() => {
+        const b = currentReader(str(c.path));
+        return b === null ? null : sha256(b);
+      })();
   }
   // The writer's and the reviewer's runs refuse a changed built todo; resume mode checks the whole record.
   if (mode !== "resume") validateBuiltTodos(ctx, plan, buildText);
@@ -3582,7 +3469,13 @@ export function priorChanges(root: string, planPath: string): PriorOutcome {
   if (canonicalSpecDigest(prior.toString("utf8"), priorEvidence.toString("utf8")) !== gate.planDigest) {
     return { code: 1, lines: ["prior: mismatch — recheck the whole scope"] };
   }
-  const rel = (abs: string): string => (abs.startsWith(base + sep) ? abs.slice(base.length + 1).split(sep).join("/") : abs);
+  const rel = (abs: string): string =>
+    abs.startsWith(base + sep)
+      ? abs
+          .slice(base.length + 1)
+          .split(sep)
+          .join("/")
+      : abs;
   const lines = [`prior: matches round ${gate.round}`];
   for (const [from, to] of [
     [files.prior, files.plan],
@@ -3829,7 +3722,12 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
       write(JSON.stringify(gateSkeleton(parsed, base, canonicalSpecDigest(text, evidence ?? "")), null, 2));
       return 0;
     }
-    const planRel = absPlan.startsWith(base + sep) ? absPlan.slice(base.length + 1).split(sep).join("/") : plan;
+    const planRel = absPlan.startsWith(base + sep)
+      ? absPlan
+          .slice(base.length + 1)
+          .split(sep)
+          .join("/")
+      : plan;
     const brief = todoBrief(parsed, todo as string, { planIgnored: planIgnored(base, planRel) });
     if (brief === null) {
       write(`error: the plan has no ${todo}`);

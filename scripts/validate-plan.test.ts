@@ -9,44 +9,11 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  copyFileSync,
-  cpSync,
-  existsSync,
-  linkSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { main as recordMain } from "../skills/planning/plan-builder/scripts/record-receipt.ts";
-import {
-  amendRefusal,
-  canonicalJson,
-  canonicalSpecDigest,
-  FORMAT_1_MESSAGE,
-  filePathWords,
-  parsePlan,
-  planIgnored,
-  planScope,
-  qaLabels,
-  requiredCheckIds,
-  requiredTargets,
-  SCOPE_SUBSECTIONS,
-  SECTIONS,
-  TODO_FIELDS,
-  type Todo,
-  todoDigest,
-  validatePlan,
-} from "./validate-plan.ts";
+import { amendRefusal, canonicalJson, canonicalSpecDigest, FORMAT_1_MESSAGE, filePathWords, parsePlan, planIgnored, planScope, qaLabels, requiredCheckIds, requiredTargets, SCOPE_SUBSECTIONS, SECTIONS, TODO_FIELDS, type Todo, todoDigest, validatePlan } from "./validate-plan.ts";
 
 // Resume scenarios create git repositories and snapshots; each takes a few seconds.
 setDefaultTimeout(30_000);
@@ -83,11 +50,7 @@ const sha = (data: string | Buffer): string => createHash("sha256").update(data)
 
 /** Independent canonical JSON: sorted keys, no whitespace. */
 function canon(value: unknown): string {
-  return JSON.stringify(value, (_key, val) =>
-    val && typeof val === "object" && !Array.isArray(val)
-      ? Object.fromEntries(Object.entries(val).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : val,
-  );
+  return JSON.stringify(value, (_key, val) => (val && typeof val === "object" && !Array.isArray(val) ? Object.fromEntries(Object.entries(val).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : val));
 }
 
 /** Independent main-plan digest for fixture plans, which have no fenced boxes. */
@@ -107,16 +70,7 @@ function fixtureSpecDigest(text: string, evidence: string): string {
 
 /* ── fixture project and plan ──────────────────────────────────────────────── */
 
-const APP = [
-  "export function start(config: string): string {",
-  "  return register(config);",
-  "}",
-  "",
-  "export function register(name: string): string {",
-  "  return `registered:${name}`;",
-  "}",
-  "",
-].join("\n");
+const APP = ["export function start(config: string): string {", "  return register(config);", "}", "", "export function register(name: string): string {", "  return `registered:${name}`;", "}", ""].join("\n");
 const CLI = ['import { start } from "./app";', 'console.log(start("default"));', ""].join("\n");
 const README = "# Fixture\n\nA fixture project.\n";
 const STEM = "2026-09-29-fixture";
@@ -142,7 +96,10 @@ function makeProject(): string {
 }
 
 function lines(text: string, a: number, b: number): string {
-  return text.split("\n").slice(a - 1, b).join("\n");
+  return text
+    .split("\n")
+    .slice(a - 1, b)
+    .join("\n");
 }
 
 const read = (root: string, rel: string): string => readFileSync(join(root, rel), "utf8");
@@ -168,13 +125,9 @@ function evidenceIndex(root: string): Record<string, unknown> {
       { id: "C5", kind: "external", url: "https://example.com/spec", version: "1.0", accessed: "2026-09-29", excerpt: "start registers", obligation: "MH1" },
       { id: "C6", kind: "source", path: "src/app.ts", startLine: 5, endLine: 7, sha256: sha(app) },
     ],
-    coverage: [
-      { id: "V1", paths: ["src/app.ts", "src/cli.ts"], citationIds: ["C1", "C2", "C6"], state: "inspected" },
-    ],
+    coverage: [{ id: "V1", paths: ["src/app.ts", "src/cli.ts"], citationIds: ["C1", "C2", "C6"], state: "inspected" }],
     frontier: [],
-    flows: [
-      { id: "FL1", requirementIds: ["MH1"], todoIds: ["T1"], evidenceIds: ["C1"], entry: "cli start", startingState: "clean checkout", effects: ["call start", "register name"], recovery: "none needed; pure function", counterexample: "empty config name" },
-    ],
+    flows: [{ id: "FL1", requirementIds: ["MH1"], todoIds: ["T1"], evidenceIds: ["C1"], entry: "cli start", startingState: "clean checkout", effects: ["call start", "register name"], recovery: "none needed; pure function", counterexample: "empty config name" }],
     baseline: { revision: "fixture", dirty: [], checks: [{ command: "bun test", exit: 0, result: "fixture baseline" }] },
   };
 }
@@ -362,12 +315,36 @@ function specOf(root: string, text: string): string {
 /* ── gate records ──────────────────────────────────────────────────────────── */
 
 const ALL_TARGETS = [
-  "MH1", "MH2", "MN1",
-  "T0.start", "T0.acceptance", "T0.qa", "T1.start", "T1.acceptance", "T1.qa", "T2.start", "T2.acceptance", "T2.qa",
-  "dep:T1:T0", "dep:T2:T1",
-  "F1.acceptance", "F2.acceptance", "F3.acceptance", "F4.acceptance",
-  "flow:FL1", "contract:C5",
-  "check:A", "check:B", "check:C", "check:D", "check:E", "check:F", "check:G", "check:H", "check:I", "check:J",
+  "MH1",
+  "MH2",
+  "MN1",
+  "T0.start",
+  "T0.acceptance",
+  "T0.qa",
+  "T1.start",
+  "T1.acceptance",
+  "T1.qa",
+  "T2.start",
+  "T2.acceptance",
+  "T2.qa",
+  "dep:T1:T0",
+  "dep:T2:T1",
+  "F1.acceptance",
+  "F2.acceptance",
+  "F3.acceptance",
+  "F4.acceptance",
+  "flow:FL1",
+  "contract:C5",
+  "check:A",
+  "check:B",
+  "check:C",
+  "check:D",
+  "check:E",
+  "check:F",
+  "check:G",
+  "check:H",
+  "check:I",
+  "check:J",
 ];
 
 type Obligation = { id: string; targets: string[]; evidenceIds: string[]; observed: string; plannedQa: string; status: string; required?: boolean };
@@ -390,9 +367,7 @@ type GateOptions = {
 };
 
 function gateRecord(root: string, planDigest: string, options: GateOptions = {}) {
-  const obligations = options.obligations ?? [
-    { id: "O1", targets: ALL_TARGETS, evidenceIds: ["C1", "P1"], observed: "start and register traced; probe passed", plannedQa: "Q1", status: "verified" },
-  ];
+  const obligations = options.obligations ?? [{ id: "O1", targets: ALL_TARGETS, evidenceIds: ["C1", "P1"], observed: "start and register traced; probe passed", plannedQa: "Q1", status: "verified" }];
   return {
     schemaVersion: 2,
     round: options.round ?? 1,
@@ -460,10 +435,7 @@ function writeGate(root: string, gate: unknown): void {
 }
 
 /** Writes a plan with one review round and returns the main plan's text. */
-function reviewedPlan(
-  root: string,
-  options: GateOptions & { status?: string; mutateGate?: (g: Gate) => void; mutatePlan?: (t: string) => string } = {},
-): string {
+function reviewedPlan(root: string, options: GateOptions & { status?: string; mutateGate?: (g: Gate) => void; mutatePlan?: (t: string) => string } = {}): string {
   const status = options.status ?? (options.verdict && options.verdict !== "OKAY" ? "planned" : "reviewed");
   const text = planText(root, { status, reviewRound: options.round ?? 1, mutate: options.mutatePlan });
   writePlan(root, text);
@@ -508,9 +480,7 @@ function snapshot(root: string, rel: string, options: { carry?: string[]; report
   const head = parse(git(root, "ls-tree", "-r", "-z", "HEAD"), false);
   const index = parse(git(root, "ls-files", "--stage", "-z"), true);
   const untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z").toString("utf8").split("\0").filter(Boolean);
-  const all = [...new Set([...head.keys(), ...index.keys(), ...untracked, ...(options.carry ?? [])])].sort((a, b) =>
-    Buffer.compare(Buffer.from(a), Buffer.from(b)),
-  );
+  const all = [...new Set([...head.keys(), ...index.keys(), ...untracked, ...(options.carry ?? [])])].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   const paths = all.map((path) => {
     let worktree: TLayer = { state: "absent" };
     try {
@@ -524,13 +494,7 @@ function snapshot(root: string, rel: string, options: { carry?: string[]; report
   });
   for (const [digest, data] of objects) writeFileSync(join(out, "objects", digest), data);
   const reports = options.reports ?? [REVIEWS, BUILD];
-  const entries = paths
-    .filter((p) => !reports.includes(p.path))
-    .map((p) =>
-      p.path === PLAN && p.worktree.state === "file"
-        ? { ...p, worktree: { state: "plan", specDigest: fixtureMainDigest(objects.get(p.worktree.sha256 as string)?.toString("utf8") ?? "") } }
-        : p,
-    );
+  const entries = paths.filter((p) => !reports.includes(p.path)).map((p) => (p.path === PLAN && p.worktree.state === "file" ? { ...p, worktree: { state: "plan", specDigest: fixtureMainDigest(objects.get(p.worktree.sha256 as string)?.toString("utf8") ?? "") } } : p));
   const headRevision = git(root, "rev-parse", "HEAD").toString().trim();
   const stateDigest = sha(canon({ headRevision, paths: entries }));
   const manifest = {
@@ -589,7 +553,7 @@ function receipts(baseline: Ref, inputs: ReceiptInput[]) {
   let end = baseline;
   for (const input of inputs) {
     const prev = out[out.length - 1];
-    const after = input.after === "same" ? end : input.after ?? null;
+    const after = input.after === "same" ? end : (input.after ?? null);
     const state = { pass: "passed", block: "blocked", recovery: "active", fix: "passed" }[input.event];
     out.push({
       seq: out.length + 1,
@@ -647,9 +611,7 @@ function fixtureTodoDigest(text: string, id: string): string {
 /** Writes the build file: the record with no receipts, then one block per receipt. */
 function writeBuild(root: string, record: Record<string, unknown>): void {
   const { receipts: list, ...head } = record as { receipts: unknown[] };
-  write(root, BUILD, `# Build: Fixture plan\n\n${[{ ...head, receipts: [] }, ...list.map((r) => ({ receipts: [r] }))]
-    .map((b) => `\`\`\`json\n${JSON.stringify(b, null, 2)}\n\`\`\`\n`)
-    .join("\n")}`);
+  write(root, BUILD, `# Build: Fixture plan\n\n${[{ ...head, receipts: [] }, ...list.map((r) => ({ receipts: [r] }))].map((b) => `\`\`\`json\n${JSON.stringify(b, null, 2)}\n\`\`\`\n`).join("\n")}`);
 }
 
 function setBoxes(root: string, done: string[]): void {
@@ -664,8 +626,7 @@ function setBoxes(root: string, done: string[]): void {
  * An approved two-todo build: T0 passes, T1 edits the cited src/app.ts and
  * passes. Returns the pieces so tests can mutate them.
  */
-const T1_COMMIT = (t: string) =>
-  t.replace("- QA scenario: happy — greets; failure — empty name.\n- Strict: no.\n- Commit: no.", "- QA scenario: happy — greets; failure — empty name.\n- Strict: no.\n- Commit: yes — `feat: greet`.");
+const T1_COMMIT = (t: string) => t.replace("- QA scenario: happy — greets; failure — empty name.\n- Strict: no.\n- Commit: no.", "- QA scenario: happy — greets; failure — empty name.\n- Strict: no.\n- Commit: yes — `feat: greet`.");
 
 type ScenarioOptions = {
   stopAfter?: "T0";
@@ -747,7 +708,14 @@ function reviewChange(root: string, mutate: (t: string) => string, options: { re
   const gate = gateRecord(root, specOf(root, text), { round: 2, obligations: options.obligations });
   writeGate(root, gate);
   const first = read(root, REVIEWS).split("### Round 1")[1];
-  writeReviews(root, historyTable([[1, "OKAY", 0], [2, "OKAY", 0]]), [renderRound(gate), `### Round 1${first}`]);
+  writeReviews(
+    root,
+    historyTable([
+      [1, "OKAY", 0],
+      [2, "OKAY", 0],
+    ]),
+    [renderRound(gate), `### Round 1${first}`],
+  );
 }
 
 let amendSnapshots = 0;
@@ -898,11 +866,7 @@ describe("plan mode", () => {
       c.excerpt = excerpt;
       if (endLine) c.endLine = endLine;
     };
-    for (const mutateIndex of [
-      set("export function register(name: string): string {", 4),
-      set("}", 7),
-      set(lines(APP, 2, 6), 7),
-    ]) {
+    for (const mutateIndex of [set("export function register(name: string): string {", 4), set("}", 7), set(lines(APP, 2, 6), 7)]) {
       const root = makeProject();
       writePlan(root, planText(root, { mutateIndex }));
       expect(codes(run(root))).toContain("EXCERPT");
@@ -929,12 +893,15 @@ describe("plan mode", () => {
     const outside = tempDir();
     writeFileSync(join(outside, "secret.txt"), "x\n");
     symlinkSync(join(outside, "secret.txt"), join(root, "src/link.txt"));
-    writePlan(root, planText(root, {
-      mutateIndex: (i) => {
-        (i.citations as Record<string, unknown>[]).push({ id: "C7", kind: "source", path: "../secret.txt", startLine: 1, endLine: 1, excerpt: "x", sha256: sha("x\n") });
-        (i.citations as Record<string, unknown>[]).push({ id: "C8", kind: "source", path: "src/link.txt", startLine: 1, endLine: 1, excerpt: "x", sha256: sha("x\n") });
-      },
-    }));
+    writePlan(
+      root,
+      planText(root, {
+        mutateIndex: (i) => {
+          (i.citations as Record<string, unknown>[]).push({ id: "C7", kind: "source", path: "../secret.txt", startLine: 1, endLine: 1, excerpt: "x", sha256: sha("x\n") });
+          (i.citations as Record<string, unknown>[]).push({ id: "C8", kind: "source", path: "src/link.txt", startLine: 1, endLine: 1, excerpt: "x", sha256: sha("x\n") });
+        },
+      }),
+    );
     const pathErrors = run(root).errors.filter((e) => e.code === "PATH");
     expect(pathErrors.length).toBe(2);
   });
@@ -948,13 +915,12 @@ describe("plan mode", () => {
 
   test("a dependency cycle, a same-wave dependency, and a missing producer fail", () => {
     const root = makeProject();
-    writePlan(root, planText(root, {
-      mutate: (t) =>
-        t
-          .replace("- Depends on: T0.\n", "- Depends on: T2.\n")
-          .replace("- Wave 2: T2 — needs T1", "- Wave 2: T2 — needs T1\n- Wave 3: T3")
-          .replace("- Depends on: T1.\n", "- Depends on: T1, T7.\n"),
-    }));
+    writePlan(
+      root,
+      planText(root, {
+        mutate: (t) => t.replace("- Depends on: T0.\n", "- Depends on: T2.\n").replace("- Wave 2: T2 — needs T1", "- Wave 2: T2 — needs T1\n- Wave 3: T3").replace("- Depends on: T1.\n", "- Depends on: T1, T7.\n"),
+      }),
+    );
     const result = codes(run(root));
     expect(result).toContain("DEPENDENCY");
     expect(result).toContain("WAVE");
@@ -965,19 +931,25 @@ describe("plan mode", () => {
 
   test("pending coverage and an open frontier cannot reach planned status", () => {
     const root = makeProject();
-    writePlan(root, planText(root, {
-      mutateIndex: (i) => {
-        (i.coverage as Record<string, unknown>[]).push({ id: "V2", paths: ["src/other.ts"], searches: [], producers: [], consumers: [], citationIds: [], state: "pending" });
-        (i.frontier as unknown[]).push({ item: "src/other.ts", reason: "not read", nextAction: "read it" });
-      },
-    }));
+    writePlan(
+      root,
+      planText(root, {
+        mutateIndex: (i) => {
+          (i.coverage as Record<string, unknown>[]).push({ id: "V2", paths: ["src/other.ts"], searches: [], producers: [], consumers: [], citationIds: [], state: "pending" });
+          (i.frontier as unknown[]).push({ item: "src/other.ts", reason: "not read", nextAction: "read it" });
+        },
+      }),
+    );
     const result = codes(run(root));
     expect(result).toContain("COVERAGE");
     expect(result).toContain("FRONTIER");
-    writePlan(root, planText(root, {
-      status: "draft",
-      mutateIndex: (i) => (i.frontier as unknown[]).push({ item: "src/other.ts", reason: "not read", nextAction: "read it" }),
-    }));
+    writePlan(
+      root,
+      planText(root, {
+        status: "draft",
+        mutateIndex: (i) => (i.frontier as unknown[]).push({ item: "src/other.ts", reason: "not read", nextAction: "read it" }),
+      }),
+    );
     expect(run(root).errors).toEqual([]);
   });
 
@@ -1003,12 +975,11 @@ describe("plan mode", () => {
     writePlan(root, single);
     const expected = codes(run(root));
     const index = evidenceIndex(root) as Record<string, unknown[]>;
-    write(root, EVIDENCE, evidenceText([
-      { schemaVersion: 2, citations: [], coverage: [], frontier: [], flows: [], baseline: index.baseline },
-      ...(index.citations as unknown[]).map((c) => ({ citations: [c] })),
-      ...(index.coverage as unknown[]).map((c) => ({ coverage: [c] })),
-      ...(index.flows as unknown[]).map((f) => ({ flows: [f] })),
-    ]));
+    write(
+      root,
+      EVIDENCE,
+      evidenceText([{ schemaVersion: 2, citations: [], coverage: [], frontier: [], flows: [], baseline: index.baseline }, ...(index.citations as unknown[]).map((c) => ({ citations: [c] })), ...(index.coverage as unknown[]).map((c) => ({ coverage: [c] })), ...(index.flows as unknown[]).map((f) => ({ flows: [f] }))]),
+    );
     expect(codes(run(root))).toEqual(expected);
     expect(codes(run(root))).not.toContain("EVIDENCE_INDEX");
   });
@@ -1039,11 +1010,12 @@ describe("plan mode", () => {
 
 describe("OpenDesign block", () => {
   const OD_ID = "524751c2-5f7b-405e-87b2-70feb7c98913";
-  const block = (folder: string, link: string, project = `Fixture UI (\`${OD_ID}\`)`) =>
-    `### OpenDesign\n\n- Project: ${project}\n- Folder: \`${folder}\`\n- Link: <${link}> — local; opens while OpenDesign runs\n\n`;
-  const withBlock = (root: string, text: string) =>
-    planText(root, { mutate: (t) => t.replace("## Execution strategy\n", `${text}## Execution strategy\n`) });
-  const odErrors = (root: string) => run(root).errors.filter((e) => e.code === "OPENDESIGN").map((e) => e.message);
+  const block = (folder: string, link: string, project = `Fixture UI (\`${OD_ID}\`)`) => `### OpenDesign\n\n- Project: ${project}\n- Folder: \`${folder}\`\n- Link: <${link}> — local; opens while OpenDesign runs\n\n`;
+  const withBlock = (root: string, text: string) => planText(root, { mutate: (t) => t.replace("## Execution strategy\n", `${text}## Execution strategy\n`) });
+  const odErrors = (root: string) =>
+    run(root)
+      .errors.filter((e) => e.code === "OPENDESIGN")
+      .map((e) => e.message);
 
   test("a plan that never mentions OpenDesign needs no block", () => {
     const root = makeProject();
@@ -1196,9 +1168,16 @@ describe("Behavior lines", () => {
     expect(result.errors).toEqual([]);
     expect(result.gaps).toEqual([]);
     const plan = parsePlan(read(root, PLAN));
-    expect(plan.behavior.map((b) => [b.id, b.case])).toEqual([["B1", "primary"], ["B2", "error"]]);
+    expect(plan.behavior.map((b) => [b.id, b.case])).toEqual([
+      ["B1", "primary"],
+      ["B2", "error"],
+    ]);
     expect(plan.behavior[0].text).toBe("Given a configured name, when the owner starts the tool, then it greets that name.");
-    expect(plan.todos.map((t) => [t.id, t.serves])).toEqual([["T0", []], ["T1", ["B1", "B2"]], ["T2", []]]);
+    expect(plan.todos.map((t) => [t.id, t.serves])).toEqual([
+      ["T0", []],
+      ["T1", ["B1", "B2"]],
+      ["T2", []],
+    ]);
   });
 
   test("the section is accepted only directly after TL;DR, and only once", () => {
@@ -1235,9 +1214,7 @@ describe("Behavior lines", () => {
   });
 
   test("ids count up from B1", () => {
-    expect(behaviorErrors(behaviorPlan({ section: swap(B2, B2.replace("B2", "B3")), t1: "B1, B3" }))).toEqual([
-      "Behavior B3 is out of sequence; ids count up from B1, so expected B2",
-    ]);
+    expect(behaviorErrors(behaviorPlan({ section: swap(B2, B2.replace("B2", "B3")), t1: "B1, B3" }))).toEqual(["Behavior B3 is out of sequence; ids count up from B1, so expected B2"]);
     expect(behaviorErrors(behaviorPlan({ section: swap(B2, B2.replace("B2", "B1")), t1: "B1" }))).toEqual(["duplicate Behavior line B1"]);
   });
 
@@ -1257,13 +1234,8 @@ describe("Behavior lines", () => {
   });
 
   test("a file path in a Behavior line or an exclusion line is an error", () => {
-    const section = swap(B1, B1.replace("a configured name", "a name in `src/app.ts`")).map((l) =>
-      l.replace("a failed start changes nothing.", "a failed start leaves ~/notes as it was."),
-    );
-    expect(behaviorErrors(behaviorPlan({ section }))).toEqual([
-      "Behavior B1 names the file path 'src/app.ts'; say what a user or an operator sees",
-      "the 'No recovery case' line names the file path '~/notes'; say what a user or an operator sees",
-    ]);
+    const section = swap(B1, B1.replace("a configured name", "a name in `src/app.ts`")).map((l) => l.replace("a failed start changes nothing.", "a failed start leaves ~/notes as it was."));
+    expect(behaviorErrors(behaviorPlan({ section }))).toEqual(["Behavior B1 names the file path 'src/app.ts'; say what a user or an operator sees", "the 'No recovery case' line names the file path '~/notes'; say what a user or an operator sees"]);
   });
 
   test("the path check passes the must-pass words and fails the must-fail words", () => {
@@ -1279,10 +1251,7 @@ describe("Behavior lines", () => {
 
   test("from planned on, a primary line exists and each other case has a line or an exclusion; a draft is exempt", () => {
     const section = swap(B1, B1.replace("(primary)", "(alternate)")).filter((l) => !l.startsWith("- No recovery case"));
-    expect(behaviorErrors(behaviorPlan({ section }))).toEqual([
-      "Behavior needs a primary line",
-      "Behavior has no recovery line and no '- No recovery case: <reason>' line",
-    ]);
+    expect(behaviorErrors(behaviorPlan({ section }))).toEqual(["Behavior needs a primary line", "Behavior has no recovery line and no '- No recovery case: <reason>' line"]);
     expect(behaviorErrors(behaviorPlan({ section }, "draft"))).toEqual([]);
   });
 
@@ -1423,17 +1392,10 @@ describe("slices", () => {
 
   test("a line that starts with the word Slice must parse, with a name and a test that are not empty", () => {
     const form = "a slice line must be '- Slice S<n> — <name>. Independent test: <test>', with an optional '. Branch: `<branch>`' at the end";
-    for (const bad of [
-      "- Slice S2: flag, tested by the CLI.",
-      "- Slice S2 — flag.",
-      `${S2.slice(0, -1)}. Branch: feat/fixture-flag`,
-    ]) {
+    for (const bad of ["- Slice S2: flag, tested by the CLI.", "- Slice S2 — flag.", `${S2.slice(0, -1)}. Branch: feat/fixture-flag`]) {
       expect(sliceErrors(slicePlan([WAVES[0], S1, WAVES[1], bad, WAVES[2]]))).toEqual([form]);
     }
-    expect(sliceErrors(slicePlan([WAVES[0], S1, WAVES[1], "- Slice S2 — . Independent test:", WAVES[2]]))).toEqual([
-      "Slice S2 needs a name",
-      "Slice S2 needs an independent test",
-    ]);
+    expect(sliceErrors(slicePlan([WAVES[0], S1, WAVES[1], "- Slice S2 — . Independent test:", WAVES[2]]))).toEqual(["Slice S2 needs a name", "Slice S2 needs an independent test"]);
     const prose = slicePlan([...WAVES, "- Slices: none; the plan ships as one pull request."]);
     expect(run(prose).errors).toEqual([]);
     expect(parsePlan(read(prose, PLAN)).slices).toEqual([]);
@@ -1444,9 +1406,7 @@ describe("slices", () => {
   });
 
   test("ids count up from S1", () => {
-    expect(sliceErrors(slicePlan([WAVES[0], S1, WAVES[1], S2.replace("S2", "S3"), WAVES[2]]))).toEqual([
-      "Slice S3 is out of sequence; ids count up from S1, so expected S2",
-    ]);
+    expect(sliceErrors(slicePlan([WAVES[0], S1, WAVES[1], S2.replace("S2", "S3"), WAVES[2]]))).toEqual(["Slice S3 is out of sequence; ids count up from S1, so expected S2"]);
     expect(sliceErrors(slicePlan([WAVES[0], S1, WAVES[1], S2.replace("S2", "S1"), WAVES[2]]))).toEqual(["duplicate slice S1"]);
   });
 
@@ -1548,9 +1508,7 @@ describe("slices", () => {
     const t1 = cli(root, "--todo", "T1");
     expect(t1.status).toBe(0);
     expect(t1.stdout).toContain("Branch: `feat/fixture-greeting`\nSlice: S1 — greeting\n\n### T1 — Add the greeting");
-    expect(t1.stdout).toContain(
-      "Checks its pass receipt must record: `acceptance`, `qa:happy`, `qa:failure`, `slice:S1`\nIndependent test of S1, recorded as `slice:S1`: `bun test` greets a configured name\n",
-    );
+    expect(t1.stdout).toContain("Checks its pass receipt must record: `acceptance`, `qa:happy`, `qa:failure`, `slice:S1`\nIndependent test of S1, recorded as `slice:S1`: `bun test` greets a configured name\n");
     const t2 = cli(root, "--todo", "T2").stdout;
     expect(t2).toContain("Branch: `feat/fixture`\nSlice: S2 — flag\n");
     expect(t2).toContain("Independent test of S2, recorded as `slice:S2`: the CLI accepts the flag\n");
@@ -1605,9 +1563,7 @@ describe("slices", () => {
     const S1_TARGETS = [...SHARED, "T0.start", "T0.acceptance", "T0.qa", "T1.start", "T1.acceptance", "T1.qa", "dep:T1:T0", "slice:S1"];
     const S2_TARGETS = [...SHARED, "T2.start", "T2.acceptance", "T2.qa", "dep:T2:T1", "slice:S2", ...FINALS];
     const BOTH = [...ALL_TARGETS, "slice:S1", "slice:S2"];
-    const covering = (targets: string[]): Obligation[] => [
-      { id: "O1", targets, evidenceIds: ["C1", "P1"], observed: "traced", plannedQa: "Q1", status: "verified" },
-    ];
+    const covering = (targets: string[]): Obligation[] => [{ id: "O1", targets, evidenceIds: ["C1", "P1"], observed: "traced", plannedQa: "Q1", status: "verified" }];
     const scoped = (scope: string) => (g: Gate) => {
       (g as Record<string, unknown>).scope = scope;
     };
@@ -1621,10 +1577,7 @@ describe("slices", () => {
     const bigSlice = (extra: number): string => {
       const ids = Array.from({ length: extra }, (_, i) => `T${i + 3}`);
       const todos = ids
-        .map(
-          (id) =>
-            `### ${id} — Add flag part ${id}\n\n- [ ] Open\n- Do: add a part.\n- Must not: change register.\n- Closes gap: G2.\n- Depends on: T1.\n- References: \`src/app.ts:1-3\`.\n- Acceptance: \`bun test\` passes.\n- QA scenario: happy — works; failure — unknown flag.\n- Strict: no.\n- Commit: no.\n\n`,
-        )
+        .map((id) => `### ${id} — Add flag part ${id}\n\n- [ ] Open\n- Do: add a part.\n- Must not: change register.\n- Closes gap: G2.\n- Depends on: T1.\n- References: \`src/app.ts:1-3\`.\n- Acceptance: \`bun test\` passes.\n- QA scenario: happy — works; failure — unknown flag.\n- Strict: no.\n- Commit: no.\n\n`)
         .join("");
       const root = makeProject();
       const mutate = (t: string) =>
@@ -1714,11 +1667,9 @@ describe("slices", () => {
     /** T1's pass: it is S1's last todo, so it also records the slice check. */
     const PASS_T1 = ["--todo", "T1", "--event", "pass", ...["acceptance", "qa:happy", "qa:failure", "slice:S1"].flatMap((id) => ["--check", JSON.stringify({ id, command: "bun test", exit: 0 })])];
     const editT1 = (root: string): void => writeFileSync(join(root, "src/app.ts"), APP.replace("return register(config);", "return register(`hello ${config}`);"));
-    const passes = (root: string, id: string): number =>
-      [...read(root, BUILD).matchAll(/```json\n([\s\S]*?)\n```/g)].flatMap((m) => JSON.parse(m[1]).receipts ?? []).filter((r: { todo: string; event: string }) => r.todo === id && r.event === "pass").length;
+    const passes = (root: string, id: string): number => [...read(root, BUILD).matchAll(/```json\n([\s\S]*?)\n```/g)].flatMap((m) => JSON.parse(m[1]).receipts ?? []).filter((r: { todo: string; event: string }) => r.todo === id && r.event === "pass").length;
     /** A two-slice build approved by an S1-scoped round 1, with T0 passed and its todo digest recorded. */
-    const s1Build = (options: { stopAfter?: "T0" } = { stopAfter: "T0" }) =>
-      digestedScenario({ stopAfter: options.stopAfter, mutatePlan: strategy(TWO), obligations: covering(S1_TARGETS), mutateGate: scoped("S1"), t1Checks: [...PASSING, check("slice:S1")] });
+    const s1Build = (options: { stopAfter?: "T0" } = { stopAfter: "T0" }) => digestedScenario({ stopAfter: options.stopAfter, mutatePlan: strategy(TWO), obligations: covering(S1_TARGETS), mutateGate: scoped("S1"), t1Checks: [...PASSING, check("slice:S1")] });
     /** Round 2, an OKAY round scoped to `scope` on the plan as it is, with its citations stamped again unless `restamp` is false. */
     const scopedRound = (root: string, scope: string, obligations: Obligation[], { restamp = true } = {}): void => {
       if (restamp) write(root, EVIDENCE, evidenceText([evidenceIndex(root)]));
@@ -1729,7 +1680,14 @@ describe("slices", () => {
       writeGate(root, gate);
       const first = read(root, REVIEWS).split("### Round 1")[1];
       const rendered = renderRound(gate).replace("**Scope:** whole plan;", `**Scope:** slice ${scope} and shared text;`);
-      writeReviews(root, historyTable([[1, "OKAY", 0], [2, "OKAY", 0]]), [rendered, `### Round 1${first}`]);
+      writeReviews(
+        root,
+        historyTable([
+          [1, "OKAY", 0],
+          [2, "OKAY", 0],
+        ]),
+        [rendered, `### Round 1${first}`],
+      );
     };
 
     test("resume stops at an unreviewed slice: the pass of S1's last todo exits 0, a second pass is refused, and an S2-scoped amend lets the build go on", () => {
@@ -2033,10 +1991,7 @@ describe("review mode", () => {
     reviewedPlan(root, { ...REJECTED, hide: ["O2"] });
     expect(run(root, ["--review"]).errors.some((e) => e.code === "RENDERED_MISMATCH" && e.message.includes("O2"))).toBe(true);
     const root2 = makeProject();
-    const obligations = [
-      ...(REJECTED.obligations as Obligation[]),
-      { id: "O3", targets: ["MH2"], evidenceIds: [], observed: "flag contract page unreachable", plannedQa: "Q1", status: "unverified" },
-    ];
+    const obligations = [...(REJECTED.obligations as Obligation[]), { id: "O3", targets: ["MH2"], evidenceIds: [], observed: "flag contract page unreachable", plannedQa: "Q1", status: "unverified" }];
     reviewedPlan(root2, { ...REJECTED, obligations, hide: ["O3"] });
     const errors = run(root2, ["--review"]).errors;
     expect(errors.some((e) => e.code === "RENDERED_MISMATCH" && e.message === "open obligation O3 is missing from the rendered list")).toBe(true);
@@ -2069,7 +2024,10 @@ describe("review mode", () => {
     const r1 = gateRecord(root, specOf(root, text), { ...REJECTED, round: 1 });
     const r2 = gateRecord(root, specOf(root, text), { round: 2 });
     writeGate(root, r2);
-    const history = historyTable([[1, "REJECT", 1, "B1 T2 flag test cannot fail"], [2, "OKAY", 0, "B1 fixed"]]);
+    const history = historyTable([
+      [1, "REJECT", 1, "B1 T2 flag test cannot fail"],
+      [2, "OKAY", 0, "B1 fixed"],
+    ]);
     writeReviews(root, history, [renderRound(r2), renderRound(r1, REJECTED)]);
     const result = run(root, ["--review"]);
     expect(result.errors).toEqual([]);
@@ -2169,9 +2127,7 @@ describe("review mode", () => {
       evidence: [...evidence, P3],
       obligations: [base, { id: "O2", targets: ["T2.qa"], evidenceIds: ["P3"], observed: "the rerun deletes the config", plannedQa: "Q1", status: "contradicted" }],
       blockers: [{ id: "B1", obligationIds: ["O2"], location: "T2 QA scenario", failure: "the rerun deletes the config, which cannot be undone", evidenceIds: ["P3"], fix: "add a failure part for the rerun" }],
-      blockerText: [
-        "**B1 — new — T2 — the rerun after a killed run deletes the config, which cannot be undone.** Fix: add a failure part for the rerun.\n   Exact text: `- QA scenario: happy — flag works; failure — unknown flag; rerun — the config survives a killed run.`",
-      ],
+      blockerText: ["**B1 — new — T2 — the rerun after a killed run deletes the config, which cannot be undone.** Fix: add a failure part for the rerun.\n   Exact text: `- QA scenario: happy — flag works; failure — unknown flag; rerun — the config survives a killed run.`"],
     });
     const reviews = read(severeRoot, REVIEWS);
     expect(reviews).toContain("**B1 — new — T2");
@@ -2261,7 +2217,14 @@ describe("resume mode", () => {
     });
     writeGate(root, gate);
     const old = read(root, REVIEWS).split("### Round 1")[1];
-    writeReviews(root, historyTable([[1, "OKAY", 0], [2, "REJECT", 1]]), [renderRound(gate), `### Round 1${old}`]);
+    writeReviews(
+      root,
+      historyTable([
+        [1, "OKAY", 0],
+        [2, "REJECT", 1],
+      ]),
+      [renderRound(gate), `### Round 1${old}`],
+    );
     const result = run(root, ["--review", "--resume"]);
     expect(codes(result)).toContain("APPROVAL_CHANGED");
     expect(result.resumeEligible).toBe(false);
@@ -2307,9 +2270,7 @@ describe("resume mode", () => {
 
   test("a receipt key outside the schema, such as changedPaths, is refused", () => {
     const { root, record, baseline } = buildScenario({ stopAfter: "T0" });
-    record.receipts = receipts(baseline, [
-      { todo: "T0", event: "pass", after: "same", checks: [check("acceptance"), check("qa:happy")], extra: { changedPaths: [], log: "silly-skills/plan-builds/run/logs/t0.log" } },
-    ]);
+    record.receipts = receipts(baseline, [{ todo: "T0", event: "pass", after: "same", checks: [check("acceptance"), check("qa:happy")], extra: { changedPaths: [], log: "silly-skills/plan-builds/run/logs/t0.log" } }]);
     writeBuild(root, record);
     const errors = run(root, ["--review", "--resume"]).errors.filter((e) => e.code === "RECEIPT_FIELD");
     expect(errors.length).toBe(1);
@@ -2318,11 +2279,12 @@ describe("resume mode", () => {
   });
 
   test("receipt prose is capped: a long observed is a gap, a very long one an error", () => {
-    for (const [size, expectError] of [[250, false], [401, true]] as const) {
+    for (const [size, expectError] of [
+      [250, false],
+      [401, true],
+    ] as const) {
       const { root, record, baseline } = buildScenario({ stopAfter: "T0" });
-      record.receipts = receipts(baseline, [
-        { todo: "T0", event: "pass", after: "same", checks: [check("acceptance", "x".repeat(size)), check("qa:happy")] },
-      ]);
+      record.receipts = receipts(baseline, [{ todo: "T0", event: "pass", after: "same", checks: [check("acceptance", "x".repeat(size)), check("qa:happy")] }]);
       writeBuild(root, record);
       const result = run(root, ["--review", "--resume"]);
       expect(codes(result).includes("FIELD_CAP")).toBe(expectError);
@@ -2461,8 +2423,7 @@ describe("plan change during a build", () => {
   const ACTIVE_T2 = "T2 is active; close it with a block receipt before the plan changes";
   const RESULT_ROUND = "the reviews file holds a result review round; a build takes no plan change after its first result review, so later work is a new plan";
   const resume = (root: string) => run(root, ["--review", "--resume"]);
-  const found = (result: { errors: { code: string; message: string }[] }, ...wanted: string[]) =>
-    result.errors.filter((e) => wanted.includes(e.code)).map((e) => [e.code, e.message]);
+  const found = (result: { errors: { code: string; message: string }[] }, ...wanted: string[]) => result.errors.filter((e) => wanted.includes(e.code)).map((e) => [e.code, e.message]);
   const addResultRound = (root: string): void => write(root, REVIEWS, `${read(root, REVIEWS)}\n## Result review\n\n### Result round 1\n\nMATCH\n`);
 
   test("amend: a reviewed change resumes at the next open todo", () => {
@@ -2523,9 +2484,7 @@ describe("plan change during a build", () => {
     reviewChange(stale.root, T2_HELP, { restamp: false });
     recordAmend(stale, stale.inputs);
     const result = resume(stale.root);
-    expect(found(result, "CITATION_DRIFT", "APPROVAL_BASELINE_MISMATCH")).toEqual(
-      ["C1", "C6"].map((id) => ["CITATION_DRIFT", `against the amend snapshot of receipt 3: citation ${id}: src/app.ts changed since it was cited (sha256 differs)`]),
-    );
+    expect(found(result, "CITATION_DRIFT", "APPROVAL_BASELINE_MISMATCH")).toEqual(["C1", "C6"].map((id) => ["CITATION_DRIFT", `against the amend snapshot of receipt 3: citation ${id}: src/app.ts changed since it was cited (sha256 differs)`]));
     expect(result.resumeEligible).toBe(false);
   });
 
@@ -2554,7 +2513,15 @@ describe("plan change during a build", () => {
     expect(JSON.parse(cli.stdout).amendRefusal).toBe(RESULT_ROUND);
     // The receipt command asks the same exported check.
     expect(amendRefusal([{ todo: "T3", event: "recovery" }], null)).toBe("T3 is active; close it with a block receipt before the plan changes");
-    expect(amendRefusal([{ todo: "T3", event: "recovery" }, { todo: "T3", event: "block" }], "# Reviews: x\n\n## Review\n")).toBeNull();
+    expect(
+      amendRefusal(
+        [
+          { todo: "T3", event: "recovery" },
+          { todo: "T3", event: "block" },
+        ],
+        "# Reviews: x\n\n## Review\n",
+      ),
+    ).toBeNull();
   });
 
   test("amend refused: a passed todo with a changed Do, in plan, review, and resume modes", () => {
@@ -2697,9 +2664,7 @@ describe("plan change during a build", () => {
     restamp(sliced.root);
     const slices = "- Slice S1 — greeting. Independent test: `bun test` greets a configured name.\n- Wave 1: T1\n- Slice S2 — flag. Independent test: the CLI accepts the flag.\n- Wave 2: T2 — needs T1\n";
     writePlan(sliced.root, read(sliced.root, PLAN).replace("- Wave 1: T1\n- Wave 2: T2 — needs T1\n", slices));
-    expect(found(run(sliced.root), ...codes(run(sliced.root)))).toEqual([
-      ["MISSING_CHECK", "receipt 2: T1 has no passing 'slice:S1' check, which the plan now asks of it; a plan change must not ask a built todo for a new check"],
-    ]);
+    expect(found(run(sliced.root), ...codes(run(sliced.root)))).toEqual([["MISSING_CHECK", "receipt 2: T1 has no passing 'slice:S1' check, which the plan now asks of it; a plan change must not ask a built todo for a new check"]]);
     // A build file that cannot be parsed is reported in resume mode only.
     write(sliced.root, BUILD, "# Build: Fixture plan\n\n```json\n{ not json\n```\n");
     expect(run(sliced.root).errors).toEqual([]);
@@ -2710,8 +2675,7 @@ describe("plan change during a build", () => {
 describe("ignored plan directory", () => {
   const LINE = "Plan directory: ignored by git. Leave it out of every commit.";
   /** T0 with `Commit: yes`, as a 2.1.0 writer leaves it. */
-  const T0_COMMIT = (t: string): string =>
-    t.replace("- QA scenario: happy — the file exists; failure — n/a.\n- Strict: no.\n- Commit: no.", "- QA scenario: happy — the file exists; failure — n/a.\n- Strict: no.\n- Commit: yes — `docs(plans): add fixture plan`.");
+  const T0_COMMIT = (t: string): string => t.replace("- QA scenario: happy — the file exists; failure — n/a.\n- Strict: no.\n- Commit: no.", "- QA scenario: happy — the file exists; failure — n/a.\n- Strict: no.\n- Commit: yes — `docs(plans): add fixture plan`.");
   /** One slice that holds both waves. */
   const ONE_SLICE = (t: string): string => t.replace("- Wave 1: T1\n", "- Slice S1 — greeting. Independent test: `bun test` greets a configured name.\n- Wave 1: T1\n");
   /** An ignore rule for the plan directory, committed. */
@@ -2877,12 +2841,7 @@ describe("format 2", () => {
       return s;
     };
     const ok = build();
-    ok.record.receipts = receipts(ok.baseline, [
-      ...ok.inputs.slice(0, 1),
-      { todo: "T1", event: "pass", after: ok.after as Ref },
-      { todo: "T2", event: "pass", after: "same" },
-      { todo: "F4", event: "fix", after: "same", checks: [check("blocking:D1")] },
-    ]);
+    ok.record.receipts = receipts(ok.baseline, [...ok.inputs.slice(0, 1), { todo: "T1", event: "pass", after: ok.after as Ref }, { todo: "T2", event: "pass", after: "same" }, { todo: "F4", event: "fix", after: "same", checks: [check("blocking:D1")] }]);
     writeBuild(ok.root, ok.record);
     const good = run(ok.root, ["--review", "--resume"]);
     expect(good.errors).toEqual([]);
@@ -2913,10 +2872,7 @@ describe("stamp-evidence", () => {
     const filled = index.citations[1].sha256;
     index.citations[0].sha256 = "";
     delete index.citations[5].sha256;
-    const blocks = [
-      { ...index, citations: index.citations.slice(0, 5) },
-      { citations: [index.citations[5]] },
-    ];
+    const blocks = [{ ...index, citations: index.citations.slice(0, 5) }, { citations: [index.citations[5]] }];
     write(root, EVIDENCE, `# Evidence index: Fixture plan\n\n\`\`\`json\n${JSON.stringify(blocks[0], null, 2)}\n\`\`\`\n\n\`\`\`json\n${JSON.stringify(blocks[1])}\n\`\`\`\n`);
     expect(codes(run(root))).toContain("CITATION");
     const p = spawnSync("bun", [stamp, PLAN, "--root", root], { encoding: "utf8" });
@@ -2933,9 +2889,12 @@ describe("stamp-evidence", () => {
 
   test("a missing or unsafe cited file stays empty and exits 1", () => {
     const root = makeProject();
-    writePlan(root, planText(root, {
-      mutateIndex: (i) => (i.citations as Record<string, unknown>[]).push({ id: "C7", kind: "source", path: "../outside.ts", startLine: 1, endLine: 1, sha256: "" }),
-    }));
+    writePlan(
+      root,
+      planText(root, {
+        mutateIndex: (i) => (i.citations as Record<string, unknown>[]).push({ id: "C7", kind: "source", path: "../outside.ts", startLine: 1, endLine: 1, sha256: "" }),
+      }),
+    );
     const p = spawnSync("bun", [stamp, PLAN, "--root", root], { encoding: "utf8" });
     expect(p.status).toBe(1);
     expect(p.stdout).toContain("unreadable: C7 (../outside.ts)");
@@ -3109,8 +3068,16 @@ describe("skeleton and grammar commands", () => {
     const scope = text.slice(text.indexOf("\n## Scope\n"), text.indexOf("\n## Research\n")).split("\n");
     expect(scope.filter((l) => l.startsWith("### ")).map((l) => l.slice(4))).toEqual([...SCOPE_SUBSECTIONS]);
     expect(text).toContain("## Questions\n\n### Product\n\n<!-- todo: product -->\n\n### Technical\n\n<!-- todo: technical -->\n");
-    expect(parsed.finals.map((f) => [f.id, f.box])).toEqual([["F1", "Open"], ["F2", "Open"], ["F3", "Open"], ["F4", "Open"]]);
-    expect(parsed.todos.map((t) => [t.id, t.title, t.box])).toEqual([["T0", "Copy the plan into the project", "Open"], ["T1", "Title", "Open"]]);
+    expect(parsed.finals.map((f) => [f.id, f.box])).toEqual([
+      ["F1", "Open"],
+      ["F2", "Open"],
+      ["F3", "Open"],
+      ["F4", "Open"],
+    ]);
+    expect(parsed.todos.map((t) => [t.id, t.title, t.box])).toEqual([
+      ["T0", "Copy the plan into the project", "Open"],
+      ["T1", "Title", "Open"],
+    ]);
     const t0 = parsed.todos[0];
     expect(Object.keys(t0.fields)).toEqual([...TODO_FIELDS]);
     expect(t0.fields.Acceptance).toBe(`\`test -f ${specRel(DEMO)}\` exits 0`);
@@ -3438,14 +3405,9 @@ describe("record-receipt", () => {
   /** T1's edit, as the build fixture makes it. */
   const editT1 = (root: string): void => writeFileSync(join(root, "src/app.ts"), APP.replace("return register(config);", "return register(`hello ${config}`);"));
   /** Two slices: S1 ends with T1, and S2 holds T2. */
-  const SLICES = (t: string): string =>
-    t.replace(
-      "- Wave 1: T1\n- Wave 2: T2 — needs T1\n",
-      "- Slice S1 — greeting. Independent test: `bun test` greets a configured name.\n- Wave 1: T1\n- Slice S2 — flag. Independent test: the CLI accepts the flag.\n- Wave 2: T2 — needs T1\n",
-    );
+  const SLICES = (t: string): string => t.replace("- Wave 1: T1\n- Wave 2: T2 — needs T1\n", "- Slice S1 — greeting. Independent test: `bun test` greets a configured name.\n- Wave 1: T1\n- Slice S2 — flag. Independent test: the CLI accepts the flag.\n- Wave 2: T2 — needs T1\n");
   /** T0 with `Commit: yes`, as a 2.1.0 writer leaves it. */
-  const T0_COMMIT = (t: string): string =>
-    t.replace("- QA scenario: happy — the file exists; failure — n/a.\n- Strict: no.\n- Commit: no.", "- QA scenario: happy — the file exists; failure — n/a.\n- Strict: no.\n- Commit: yes — `docs(plans): add fixture plan`.");
+  const T0_COMMIT = (t: string): string => t.replace("- QA scenario: happy — the file exists; failure — n/a.\n- Strict: no.\n- Commit: no.", "- QA scenario: happy — the file exists; failure — n/a.\n- Strict: no.\n- Commit: yes — `docs(plans): add fixture plan`.");
   const ignorePlans = (root: string): void => {
     write(root, ".gitignore", "/docs/plans/\n");
     git(root, "add", ".gitignore");
@@ -3493,32 +3455,31 @@ describe("record-receipt", () => {
   const T1_DO = (t: string): string => t.replace("- Do: change start.", "- Do: change start and register.");
   /** A new todo, T3, after T2 in a wave of its own. */
   const ADD_T3 = (t: string): string =>
-    t.replace("- Wave 2: T2 — needs T1\n", "- Wave 2: T2 — needs T1\n- Wave 3: T3 — needs T2\n").replace(
-      "\n## Final verification wave",
-      [
-        "\n### T3 — Print the help text",
-        "",
-        "- [ ] Open",
-        "- Do: print the help text of the flag.",
-        "- Must not: change register.",
-        "- Closes gap: G2.",
-        "- Depends on: T2.",
-        "- References: `src/cli.ts:1-2`.",
-        "- Acceptance: `bun test` passes.",
-        "- QA scenario: happy — the help prints; failure — an unknown topic.",
-        "- Strict: no.",
-        "- Commit: no.",
-        "",
-        "## Final verification wave",
-      ].join("\n"),
-    );
+    t
+      .replace("- Wave 2: T2 — needs T1\n", "- Wave 2: T2 — needs T1\n- Wave 3: T3 — needs T2\n")
+      .replace(
+        "\n## Final verification wave",
+        [
+          "\n### T3 — Print the help text",
+          "",
+          "- [ ] Open",
+          "- Do: print the help text of the flag.",
+          "- Must not: change register.",
+          "- Closes gap: G2.",
+          "- Depends on: T2.",
+          "- References: `src/cli.ts:1-2`.",
+          "- Acceptance: `bun test` passes.",
+          "- QA scenario: happy — the help prints; failure — an unknown topic.",
+          "- Strict: no.",
+          "- Commit: no.",
+          "",
+          "## Final verification wave",
+        ].join("\n"),
+      );
   /** The review targets of the plan with T3. */
   const T3_TARGETS = [...ALL_TARGETS, "T3.start", "T3.acceptance", "T3.qa", "dep:T3:T2"];
   /** A plan with `ui: yes`, whose last gate is the Automated UI QA todo. */
-  const UI_QA = (t: string): string =>
-    t
-      .replace("ui: no", "ui: yes")
-      .replace("- Do: compare the diff.\n", "- Do: compare the diff.\n\n### Automated UI QA\n\n- [ ] Open\n- Do: open the start page at 375 and 1280 pixels and save a screenshot of each.\n");
+  const UI_QA = (t: string): string => t.replace("ui: no", "ui: yes").replace("- Do: compare the diff.\n", "- Do: compare the diff.\n\n### Automated UI QA\n\n- [ ] Open\n- Do: open the start page at 375 and 1280 pixels and save a screenshot of each.\n");
   /** The coordinator's plan-only commit of a plan change. */
   const commitPlan = (root: string): void => {
     git(root, "add", "--", DIR);
@@ -3533,14 +3494,12 @@ describe("record-receipt", () => {
     return s;
   };
   /** The box under each todo or gate heading, as Open or Done. */
-  const boxes = (root: string, ids: string[]): string[] =>
-    ids.map((id) => new RegExp(`\\n### ${id} — [^\\n]+\\n\\n- \\[[ x]\\] (Open|Done)\\n`).exec(read(root, PLAN))?.[1] ?? "none");
+  const boxes = (root: string, ids: string[]): string[] => ids.map((id) => new RegExp(`\\n### ${id} — [^\\n]+\\n\\n- \\[[ x]\\] (Open|Done)\\n`).exec(read(root, PLAN))?.[1] ?? "none");
   const manifestOf = (root: string, ref: { snapshot: string }) => JSON.parse(read(root, `.git/${ref.snapshot}/manifest.json`));
   const slopCheck = (observed: string) => ({ id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed });
   const lastCheck = (r: { checks: { id: string; observed?: string }[] }) => r.checks[r.checks.length - 1];
   /** Hand-built receipts as record-receipt writes them, each pass and fix with its slop check, so the scan's --build form reads them. */
-  const scanned = (inputs: ReceiptInput[]): ReceiptInput[] =>
-    inputs.map((i) => (i.event === "pass" || i.event === "fix" ? { ...i, checks: [...(i.checks ?? PASSING), slopCheck("clean; 0 changed lines, 0 files")] } : i));
+  const scanned = (inputs: ReceiptInput[]): ReceiptInput[] => inputs.map((i) => (i.event === "pass" || i.event === "fix" ? { ...i, checks: [...(i.checks ?? PASSING), slopCheck("clean; 0 changed lines, 0 files")] } : i));
   /** A narrating comment the scan reports as one hit. */
   const addHit = (root: string): void => writeFileSync(join(root, "src/app.ts"), `${read(root, "src/app.ts")}// Added validation\n`);
   const SCAN = join(repo, "skills/planning/plan-builder/scripts/slop-scan.ts");
@@ -3787,8 +3746,7 @@ describe("record-receipt", () => {
       const p = spawnSync("sh", ["-c", `${command} --root '${root}'`], { encoding: "utf8" });
       return { code: p.status, out: `${p.stdout}${p.stderr}`.trim() };
     };
-    const OWNER_QA = (t: string): string =>
-      T1_COMMIT(t).replace("- QA scenario: happy — greets; failure — empty name.", "- QA scenario: happy — greets; owner — the greeting on the start page, yes when it reads hello.");
+    const OWNER_QA = (t: string): string => T1_COMMIT(t).replace("- QA scenario: happy — greets; failure — empty name.", "- QA scenario: happy — greets; owner — the greeting on the start page, yes when it reads hello.");
     const scenario = () => {
       const s = buildScenario({ stopAfter: "T0", mutatePlan: OWNER_QA });
       expect(read(s.root, PLAN)).toContain("owner — the greeting on the start page");
@@ -3800,21 +3758,14 @@ describe("record-receipt", () => {
     const yesRoot = scenario().root;
     git(yesRoot, "commit", "-q", "-am", "feat: greet");
     expect(refused(yesRoot, "T1", "pass", ...arg("acceptance"), ...arg("qa:happy"), "--commit", "HEAD")).toContain('"qa:owner"');
-    expect(writeInputs(yesRoot, yes)).toEqual([
-      "<run directory>/owner/T<n>/words",
-      "<run directory>/owner/T<n>/checks/acceptance",
-      "<run directory>/owner/T<n>/checks/qa.happy",
-      "<run directory>/owner/T<n>/exits/qa.happy",
-    ]);
+    expect(writeInputs(yesRoot, yes)).toEqual(["<run directory>/owner/T<n>/words", "<run directory>/owner/T<n>/checks/acceptance", "<run directory>/owner/T<n>/checks/qa.happy", "<run directory>/owner/T<n>/exits/qa.happy"]);
     expect(yes.split("\n").find((l) => l.includes("/words"))).toMatch(/^\d+\. coordinator:/);
     const yesCommands = commands(yesRoot, yes);
     expect(yesCommands.length).toBe(1);
     expect(runCommand(yesRoot, yesCommands[0])).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible true; next T2" });
     const passes = recorded(yesRoot).filter((r) => r.todo === "T1");
     expect(passes.map((r) => r.event)).toEqual(["pass"]);
-    expect(
-      passes[0].checks.map((c: { id: string; command: string; exit: number; expectedExit?: number; observed?: string }) => [c.id, c.command, c.exit, c.expectedExit, c.observed]),
-    ).toEqual([
+    expect(passes[0].checks.map((c: { id: string; command: string; exit: number; expectedExit?: number; observed?: string }) => [c.id, c.command, c.exit, c.expectedExit, c.observed])).toEqual([
       ["acceptance", ACCEPTANCE, 0, 0, undefined],
       ["qa:happy", HAPPY, 1, 1, undefined],
       ["qa:owner", "owner check", 0, 0, `owner: yes — ${WORDS}`],
@@ -3829,13 +3780,7 @@ describe("record-receipt", () => {
     const keptHead = git(keptRoot, "rev-parse", "HEAD").toString().trim();
     git(keptRoot, "commit", "-q", "-am", "feat: greet");
     expect(git(keptRoot, "rev-list", "--count", `${keptHead}..HEAD`).toString().trim()).toBe("1");
-    expect(writeInputs(keptRoot, yes, true)).toEqual([
-      "<run directory>/owner/T<n>/words",
-      "<run directory>/owner/T<n>/checks/acceptance",
-      "<run directory>/owner/T<n>/checks/qa.happy",
-      "<run directory>/owner/T<n>/exits/qa.happy",
-      "<run directory>/owner/T<n>/note",
-    ]);
+    expect(writeInputs(keptRoot, yes, true)).toEqual(["<run directory>/owner/T<n>/words", "<run directory>/owner/T<n>/checks/acceptance", "<run directory>/owner/T<n>/checks/qa.happy", "<run directory>/owner/T<n>/exits/qa.happy", "<run directory>/owner/T<n>/note"]);
     const keptCommands = commands(keptRoot, yes);
     expect(keptCommands.length).toBe(1);
     expect(runCommand(keptRoot, keptCommands[0])).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible true; next T2" });
@@ -4070,7 +4015,11 @@ describe("record-receipt", () => {
     expect([t1.todoDigest, t2.todoDigest]).toEqual([digestOf("T1"), digestOf("T2")]);
     expect([t1.todoDigest, t2.todoDigest]).toEqual([fixtureTodoDigest(text, "T1"), fixtureTodoDigest(text, "T2")]);
     // A recovery, a block, and a fix receipt hold none.
-    expect([recovery, block, fix].map((r) => [r.event, "todoDigest" in r])).toEqual([["recovery", false], ["block", false], ["fix", false]]);
+    expect([recovery, block, fix].map((r) => [r.event, "todoDigest" in r])).toEqual([
+      ["recovery", false],
+      ["block", false],
+      ["fix", false],
+    ]);
     expect(resume(root).errors).toEqual([]);
   });
 
@@ -4273,7 +4222,10 @@ describe("prior copy", () => {
     expect(out).toContain("-- Do: add the flag.");
     expect(out).toContain("+- Do: add the flag and its help text.");
     // The todos whose captured or current --todo output holds a removed or added line.
-    const changed = out.filter((l) => /^[-+]/.test(l) && !/^(---|\+\+\+) /.test(l)).map((l) => l.slice(1)).filter((l) => l.trim() !== "");
+    const changed = out
+      .filter((l) => /^[-+]/.test(l) && !/^(---|\+\+\+) /.test(l))
+      .map((l) => l.slice(1))
+      .filter((l) => l.trim() !== "");
     const current = briefs(root);
     const touched = ["T1", "T2", "T3"].filter((id) => [captured[id], current[id]].some((b) => b.split("\n").some((l) => changed.includes(l))));
     expect(touched).toEqual(["T1", "T2"]);
@@ -4342,8 +4294,7 @@ describe("prior copy", () => {
   });
 
   /** Runs `--keep-prior` after a fixed shell limit, such as a umask or a file-size limit. */
-  const keepUnder = (root: string, limit: string) =>
-    spawnSync("sh", ["-c", `${limit} && exec "$0" "$@"`, "bun", rootCli, PLAN, "--keep-prior", "--root", root], { encoding: "utf8" });
+  const keepUnder = (root: string, limit: string) => spawnSync("sh", ["-c", `${limit} && exec "$0" "$@"`, "bun", rootCli, PLAN, "--keep-prior", "--root", root], { encoding: "utf8" });
   const mode = (root: string, path: string): number => lstatSync(join(root, path)).mode & 0o777;
 
   test("prior copy: --keep-prior replaces a hard link at a copy without writing the file it shares", () => {

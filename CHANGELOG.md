@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `quality-gates` 0.1.1: Reformatted the tool detection script with Biome. No behavior changes.
+- `plan-builder` 4.0.1: Reformatted the scripts with Biome and kept the intentional control-character match in the scan. No behavior changes.
+- `plan-result-review` 2.4.1: Reformatted the inventory script with Biome, typed the plan brief, removed an unused import, and simplified a guard. No behavior changes.
+- `plan-review` 4.0.1: Reformatted the validator with Biome, typed file stats, and simplified a guard. No behavior changes.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added
