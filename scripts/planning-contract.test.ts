@@ -37,6 +37,10 @@
  * The `slop flow` tests hold plan-builder's SKILL.md and receipts reference to
  * their byte budget, and check the slop reference, the todo child's scan, the
  * order of step 3, and the NEVER line on hooks, each against a broken copy.
+ *
+ * The `quality config` tests check that plan-result-review weighs a weakened
+ * lint, hook, or CI check as blocking and names those files as strict, and
+ * that step 5 of plan-writer names `quality-gates` when a project lacks them.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -147,7 +151,7 @@ const BODY_BYTE_CAPS: Record<string, number> = {
   "plan-writer": 39703 + 1500, // budget: 1500 bytes
   "plan-builder": 20611 + 1141, // budget: 1141 bytes
   "plan-loop": 9317 + 300, // budget: 300 bytes
-  "plan-result-review": 14682 + 0, // budget: none
+  "plan-result-review": 14682 + 13, // budget: 13 bytes
   "plan-scout": 8284 + 0, // budget: none
 };
 
@@ -734,5 +738,66 @@ describe("plan-builder: slop flow", () => {
     expect(ownFolderLinks(builderFile("references/receipts.md"), dir)).toEqual([]);
     // A link to a file beside it is found.
     expect(ownFolderLinks("See [slop](slop.md) and [contract](../../plan-review/references/validator-contract.md).", dir)).toEqual(["slop.md"]);
+  });
+});
+
+/** The rows of the `## Weight` table in a differences reference, each with its weight. */
+function weightRows(text: string): { difference: string; weight: string }[] {
+  const lines = text.split("\n");
+  const start = lines.findIndex((l) => l.trim() === "## Weight");
+  if (start < 0) return [];
+  const rows: { difference: string; weight: string }[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (/^## /.test(line)) break;
+    const row = /^\| (.+?) \| ([a-z]+) \|$/.exec(line);
+    if (row) rows.push({ difference: row[1], weight: row[2] });
+  }
+  return rows;
+}
+
+/** What the plan-result-review and plan-writer texts lack of the rules on lint, hook, and CI configuration. */
+function qualityConfigGaps(differences: string, resultReview: string, writer: string): string[] {
+  const gaps: string[] = [];
+  const row = weightRows(differences).find((r) => /lint/.test(r.difference) && /hook/.test(r.difference) && /CI/.test(r.difference));
+  if (!row) gaps.push("the Weight table has no row for lint, hook, and CI configuration");
+  else if (row.weight !== "blocking") gaps.push(`the lint, hook, and CI row is ${row.weight}, not blocking`);
+  const five = workflowSteps(resultReview).find((s) => s.number === 5);
+  if (!five?.text.includes("deploy, CI, lint, and hook files")) gaps.push("step 5 of plan-result-review does not name lint and hook files as strict");
+  const baseline = workflowSteps(writer).find((s) => s.number === 5);
+  if (!baseline?.text.includes("`quality-gates`")) gaps.push("step 5 of plan-writer does not name `quality-gates`");
+  else if (!baseline.text.includes("run or install nothing")) gaps.push("step 5 of plan-writer does not say to run or install nothing");
+  return gaps;
+}
+
+describe("quality config", () => {
+  const differences = () => readFileSync(join(repo, "skills/planning/plan-result-review/references/differences.md"), "utf8");
+
+  test("plan-result-review weighs a weakened lint, hook, or CI check as blocking, and plan-writer names quality-gates in its baseline", () => {
+    expect(qualityConfigGaps(differences(), skillText("plan-result-review"), skillText("plan-writer"))).toEqual([]);
+  });
+
+  test("a copy without the Weight row, or with the row weighed as recorded, is reported", () => {
+    const text = differences();
+    const rows = weightRows(text).length;
+    const without = text
+      .split("\n")
+      .filter((l) => !l.startsWith("| A check weakened in lint, hook, or CI configuration |"))
+      .join("\n");
+    // The copy drops that one row and keeps every other row.
+    expect(weightRows(without).length).toBe(rows - 1);
+    expect(qualityConfigGaps(without, skillText("plan-result-review"), skillText("plan-writer"))).toEqual([
+      "the Weight table has no row for lint, hook, and CI configuration",
+    ]);
+    const recorded = text.replace("| A check weakened in lint, hook, or CI configuration | blocking |", "| A check weakened in lint, hook, or CI configuration | recorded |");
+    expect(qualityConfigGaps(recorded, skillText("plan-result-review"), skillText("plan-writer"))).toEqual(["the lint, hook, and CI row is recorded, not blocking"]);
+  });
+
+  test("copies without the strict files or without quality-gates are reported", () => {
+    const review = skillText("plan-result-review").replace("deploy, CI, lint, and hook files", "deploy and CI files");
+    const writer = skillText("plan-writer").replace(/ When the project has no lint command[^.]*\./, "");
+    expect(qualityConfigGaps(differences(), review, writer)).toEqual([
+      "step 5 of plan-result-review does not name lint and hook files as strict",
+      "step 5 of plan-writer does not name `quality-gates`",
+    ]);
   });
 });

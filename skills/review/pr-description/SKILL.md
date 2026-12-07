@@ -3,7 +3,7 @@ name: pr-description
 description: Writes a pull request description from the real diff. It fills the repository's pull request template, then adds a marked review-guidance block: blast radius as contained or critical, complexity, risk and rollback, whether an AI can review it, the files a human must read, a Mermaid diagram of what changed, and an AI authorship disclosure. Use when you prepare or write a PR description, describe this merge request, summarize what this branch changes, tell reviewers where to look, or add an AI disclosure to a PR. It writes description text only. It never creates a branch, a commit, or a pull request, never runs a project command, and never edits code.
 license: CC-BY-ND-4.0
 metadata:
-  version: "0.1.0"
+  version: "1.0.0"
   category: review
 ---
 
