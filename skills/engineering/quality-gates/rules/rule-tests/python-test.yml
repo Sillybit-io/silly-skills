@@ -1,0 +1,49 @@
+# Rule tests for python.yml. Each rule has a snippet that passes and one that fails.
+id: narrating-comment-python
+valid:
+  - |
+    # Sort first: the report groups rows by date.
+    rows.sort()
+invalid:
+  - |
+    # Now we sort the rows
+    rows.sort()
+  - |
+    rows.sort()  # Fixed the order
+---
+id: emoji-in-comment-python
+valid:
+  - |
+    # Sort first: the report groups rows by date.
+    rows.sort()
+invalid:
+  - |
+    # Sorted ✅
+    rows.sort()
+---
+id: debug-leftover-python
+valid:
+  - |
+    # Sort first: the report groups rows by date.
+    rows.sort()
+  - |
+    import pdb
+invalid:
+  - |
+    breakpoint()
+  - |
+    import pdb; pdb.set_trace()
+---
+id: new-suppression-python
+valid:
+  - |
+    # Sort first: the report groups rows by date.
+    rows.sort()
+invalid:
+  - |
+    import os  # noqa: F401
+  - |
+    count: int = "a"  # type: ignore[assignment]
+  - |
+    # ast-grep-ignore
+    breakpoint()

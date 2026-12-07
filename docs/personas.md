@@ -19,7 +19,7 @@ sh scripts/agent-install.sh --tool cursor --agent ui-engineer --model claude-opu
 | Tool | Persona installs to | Invoke it |
 | --- | --- | --- |
 | Claude Code | `.claude/agents/<persona>.md` (or `~/.claude/agents/` with `--global`) | the subagent name, e.g. `plan-reviewer` |
-| OpenCode | `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/`) | Shift+Tab or `/agents` for `plan-writer`, `plan-reviewer`, `plan-builder`, and `plan-loop`; ask the main agent to use `plan-scout`, `plan-result-reviewer`, `bug-fixer`, `bug-fix-reviewer`, `tech-writer`, or `ui-engineer` |
+| OpenCode | `.opencode/agents/<persona>.md` (or `~/.config/opencode/agents/`) | Shift+Tab or `/agents` for `plan-writer`, `plan-reviewer`, `plan-builder`, and `plan-loop`; ask the main agent to use `plan-scout`, `plan-result-reviewer`, `bug-fixer`, `bug-fix-reviewer`, `tech-writer`, or `ui-engineer`; Shift+Tab or `/agents` for `quality-engineer` too |
 | Cursor | `.cursor/agents/<persona>.md` (or `~/.cursor/agents/`) | the subagent name, e.g. `plan-reviewer` |
 
 Claude Code runs Claude models only, so a wrapper for a skill that suggests a non-Anthropic model pins the nearest Claude tier and says so in its own text.
@@ -34,6 +34,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | plan-result-review | `openai/gpt-6.2-astra` | high |
 | fix-bug | `anthropic/claude-sonnet-5-5` | high |
 | bug-fix-review | `openai/gpt-6.2-astra` | max |
+| quality-gates | `anthropic/claude-sonnet-5-5` | high |
 | ui-engineering | `anthropic/claude-opus-5-5` | max |
 | tech-writing | `anthropic/claude-fable-5-2` | medium |
 
@@ -49,8 +50,9 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | build a reviewed plan | plan-builder | the main session: say "build this plan" |
 | change a plan that is being built | plan-builder, in the building session: say what to change | the building session: say what to change |
 | fix a small bug | none: say "fix bug" in the main session, such as Build | the main session: say "fix bug" |
+| set up quality gates in a project | quality-engineer | the main session with the quality-gates skill, so it can ask about the table |
 
-The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. The main session that loads the `fix-bug` skill launches `bug-fixer` and `bug-fix-reviewer`. You start `tech-writer` and `ui-engineer` yourself, as the install table above shows. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
+The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. The main session that loads the `fix-bug` skill launches `bug-fixer` and `bug-fix-reviewer`. You start `quality-engineer`, `tech-writer`, and `ui-engineer` yourself, as the install table above shows. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
 
 "In the picker" means the OpenCode mode is `primary` or `all`. Claude Code and Cursor have no mode field: a persona there runs as a subagent. Claude Code can also start one as the main session with `claude --agent <persona>`.
 
@@ -64,6 +66,7 @@ The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agen
 | plan-scout | subagent | no | none |
 | bug-fixer | subagent | no | none |
 | bug-fix-reviewer | subagent | no | none |
+| quality-engineer | all | yes | none |
 | tech-writer | subagent | no | none |
 | ui-engineer | subagent | no | none |
 

@@ -1,0 +1,50 @@
+# Rule tests for javascript.yml. Each rule has a snippet that passes and one that fails.
+id: narrating-comment-javascript
+valid:
+  - |
+    // Read the file once: the watcher fires twice on save.
+    const text = read(path);
+invalid:
+  - |
+    // Here we read the file
+    const text = read(path);
+  - |
+    // Refactored the loop
+    for (const item of items) {}
+---
+id: emoji-in-comment-javascript
+valid:
+  - |
+    // Read the file once: the watcher fires twice on save.
+    const text = read(path);
+invalid:
+  - |
+    // Fast path 🚀
+    const text = read(path);
+---
+id: debug-leftover-javascript
+valid:
+  - |
+    // Read the file once: the watcher fires twice on save.
+    test("reads", () => {});
+invalid:
+  - |
+    function f() { debugger; }
+  - |
+    test.only("reads", () => {});
+---
+id: new-suppression-javascript
+valid:
+  - |
+    // Read the file once: the watcher fires twice on save.
+    const text = read(path);
+invalid:
+  - |
+    /* eslint-disable no-undef */
+    run();
+  - |
+    // biome-ignore lint/style/noVar: legacy
+    var a = 1;
+  - |
+    // @ts-ignore
+    run(1);

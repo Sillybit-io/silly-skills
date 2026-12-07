@@ -1,0 +1,97 @@
+{
+  "JSON": {
+    "blanks": 0,
+    "code": 15,
+    "comments": 0,
+    "reports": [
+      {
+        "stats": { "blanks": 0, "code": 15, "comments": 0, "blobs": {} },
+        "name": "./package.json"
+      }
+    ],
+    "children": {},
+    "inaccurate": false
+  },
+  "Markdown": {
+    "blanks": 12,
+    "code": 0,
+    "comments": 40,
+    "reports": [
+      {
+        "stats": {
+          "blanks": 12,
+          "code": 0,
+          "comments": 40,
+          "blobs": {
+            "Shell": { "blanks": 0, "code": 2, "comments": 0, "blobs": {} }
+          }
+        },
+        "name": "./README.md"
+      }
+    ],
+    "children": {
+      "Shell": [
+        {
+          "stats": { "blanks": 0, "code": 2, "comments": 0, "blobs": {} },
+          "name": "./README.md"
+        }
+      ]
+    },
+    "inaccurate": false
+  },
+  "TypeScript": {
+    "blanks": 9,
+    "code": 120,
+    "comments": 14,
+    "reports": [
+      {
+        "stats": { "blanks": 5, "code": 70, "comments": 8, "blobs": {} },
+        "name": "./scripts/validate.ts"
+      },
+      {
+        "stats": { "blanks": 4, "code": 50, "comments": 6, "blobs": {} },
+        "name": "./scripts/validate.test.ts"
+      }
+    ],
+    "children": {},
+    "inaccurate": false
+  },
+  "Total": {
+    "blanks": 21,
+    "code": 137,
+    "comments": 54,
+    "reports": [],
+    "children": {
+      "JSON": [
+        {
+          "stats": { "blanks": 0, "code": 15, "comments": 0, "blobs": {} },
+          "name": "./package.json"
+        }
+      ],
+      "Markdown": [
+        {
+          "stats": {
+            "blanks": 12,
+            "code": 0,
+            "comments": 40,
+            "blobs": {
+              "Shell": { "blanks": 0, "code": 2, "comments": 0, "blobs": {} }
+            }
+          },
+          "name": "./README.md"
+        }
+      ],
+      "TypeScript": [
+        {
+          "stats": { "blanks": 5, "code": 70, "comments": 8, "blobs": {} },
+          "name": "./scripts/validate.ts"
+        },
+        {
+          "stats": { "blanks": 4, "code": 50, "comments": 6, "blobs": {} },
+          "name": "./scripts/validate.test.ts"
+        }
+      ]
+    },
+    "inaccurate": false
+  }
+}

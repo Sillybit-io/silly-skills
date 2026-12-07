@@ -1,0 +1,55 @@
+# Rule tests for tsx.yml. Each rule has a snippet that passes and one that fails.
+id: narrating-comment-tsx
+valid:
+  - |
+    // Keep the list short: the panel has room for five rows.
+    const view = <List rows={5} />;
+invalid:
+  - |
+    // Now we render the list
+    const view = <List rows={5} />;
+  - |
+    const view = (
+      <div>
+        {/* Changed the layout */}
+        <List />
+      </div>
+    );
+---
+id: emoji-in-comment-tsx
+valid:
+  - |
+    // Keep the list short: the panel has room for five rows.
+    const view = <List rows={5} />;
+invalid:
+  - |
+    // Looks great 🎉
+    const view = <List />;
+---
+id: debug-leftover-tsx
+valid:
+  - |
+    // Keep the list short: the panel has room for five rows.
+    it("renders", () => render(<List />));
+invalid:
+  - |
+    it.only("renders", () => render(<List />));
+  - |
+    function View() { debugger; return <List />; }
+---
+id: new-suppression-tsx
+valid:
+  - |
+    // Keep the list short: the panel has room for five rows.
+    const view = <List rows={5} />;
+invalid:
+  - |
+    // @ts-expect-error the prop is missing upstream
+    const view = <List rows="5" />;
+  - |
+    const view = (
+      <div>
+        {/* eslint-disable-next-line react/no-danger */}
+        <List />
+      </div>
+    );

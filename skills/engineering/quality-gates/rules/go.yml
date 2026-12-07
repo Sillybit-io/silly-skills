@@ -1,0 +1,36 @@
+# quality-gates rule pack: Go (.go).
+# Each rule fails the scan. A file with problems from before the setup goes in a rule's `ignores`, with a reason.
+id: narrating-comment-go
+language: Go
+severity: error
+message: "Comment narrates the code or the change. Fix: delete it, or say why the code is this way."
+rule:
+  kind: comment
+  regex: '(?i)^(?:/[/*]+!?|#+|\*+)\s*(?:(?:now|here|next|then|first),?\s+(?:we|I|let''s|let us)\b|let''s\s|(?:we|I)\s+now\b|(?:added|removed|changed|updated|fixed|refactored|moved|renamed|replaced)\s)'
+---
+id: emoji-in-comment-go
+language: Go
+severity: error
+message: "Emoji in a comment. Fix: say it in plain words."
+rule:
+  kind: comment
+  regex: '\p{Emoji_Presentation}|\p{Extended_Pictographic}\x{FE0F}'
+---
+id: debug-leftover-go
+language: Go
+severity: error
+message: "Debug leftover: the builtin print or println. Fix: remove it, or write through fmt or the log package."
+rule:
+  any:
+    - pattern: print($$$ARGS)
+    - pattern: println($$$ARGS)
+---
+# ast-grep-ignore at the end of a line hides that line from every rule,
+# this one too; an ast-grep-ignore on its own line is caught.
+id: new-suppression-go
+language: Go
+severity: error
+message: "New comment that silences a checker. Fix: fix what the checker reports, and remove the comment."
+rule:
+  kind: comment
+  regex: '\bnolint\b|ast-grep-ignore'

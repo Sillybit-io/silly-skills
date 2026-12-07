@@ -1,0 +1,74 @@
+# Rule tests for typescript.yml. Each rule has a snippet that passes and one that fails.
+id: narrating-comment-typescript
+valid:
+  - |
+    // Retry once: the API drops the first request after a cold start.
+    const retries = 1;
+  - |
+    /** The user count, cached because the query is slow. */
+    let count = 0;
+invalid:
+  - |
+    // Now we loop over the users
+    for (const user of users) {}
+  - |
+    // Added error handling
+    try { run(); } catch (error) { report(error); }
+  - |
+    /* Let's set the flag here */
+    flag = true;
+---
+id: emoji-in-comment-typescript
+valid:
+  - |
+    // Retry once: the API drops the first request after a cold start.
+    const retries = 1;
+  - |
+    // Copyright © 2026 Example Ltd.
+    export {};
+invalid:
+  - |
+    // Done ✅
+    const done = true;
+  - |
+    const ok = 1; // works ❤️
+---
+id: debug-leftover-typescript
+valid:
+  - |
+    // Retry once: the API drops the first request after a cold start.
+    test("retries", () => {});
+  - |
+    const only = list.only;
+invalid:
+  - |
+    function f() { debugger; }
+  - |
+    test.only("retries", () => {});
+  - |
+    describe.only("users", () => {});
+---
+id: new-suppression-typescript
+valid:
+  - |
+    // Retry once: the API drops the first request after a cold start.
+    const retries = 1;
+invalid:
+  - |
+    // @ts-ignore
+    const a: number = "a";
+  - |
+    // @ts-expect-error the type is wrong upstream
+    call(1);
+  - |
+    // @ts-nocheck
+    export {};
+  - |
+    // eslint-disable-next-line no-console
+    console.log(1);
+  - |
+    // biome-ignore lint/suspicious/noExplicitAny: legacy
+    let a: any;
+  - |
+    // ast-grep-ignore
+    debugger;

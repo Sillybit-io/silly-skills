@@ -1,0 +1,47 @@
+# quality-gates rule pack: Rust (.rs).
+# Each rule fails the scan. A file with problems from before the setup goes in a rule's `ignores`, with a reason.
+id: narrating-comment-rust
+language: Rust
+severity: error
+message: "Comment narrates the code or the change. Fix: delete it, or say why the code is this way."
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  regex: '(?i)^(?:/[/*]+!?|#+|\*+)\s*(?:(?:now|here|next|then|first),?\s+(?:we|I|let''s|let us)\b|let''s\s|(?:we|I)\s+now\b|(?:added|removed|changed|updated|fixed|refactored|moved|renamed|replaced)\s)'
+---
+id: emoji-in-comment-rust
+language: Rust
+severity: error
+message: "Emoji in a comment. Fix: say it in plain words."
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  regex: '\p{Emoji_Presentation}|\p{Extended_Pictographic}\x{FE0F}'
+---
+id: debug-leftover-rust
+language: Rust
+severity: error
+message: "Debug leftover: dbg!. Fix: remove it, or log through the app's logger."
+rule:
+  pattern: dbg!($$$ARGS)
+---
+# ast-grep-ignore at the end of a line hides that line from every rule,
+# this one too; an ast-grep-ignore on its own line is caught.
+id: new-suppression-rust
+language: Rust
+severity: error
+message: "New allow attribute or comment that silences a checker. Fix: fix what the checker reports, and remove it."
+rule:
+  any:
+    - all:
+        - any:
+            - kind: attribute_item
+            - kind: inner_attribute_item
+        - regex: '^#!?\[\s*allow\s*\('
+    - all:
+        - any:
+            - kind: line_comment
+            - kind: block_comment
+        - regex: 'ast-grep-ignore'

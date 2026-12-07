@@ -3,8 +3,8 @@
 [![CI](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Sillybit-io/silly-skills/badge)](https://scorecard.dev/viewer/?uri=github.com/Sillybit-io/silly-skills)
 ![License: CC BY-ND 4.0](https://img.shields.io/badge/license-CC%20BY--ND%204.0-lightgrey)
-![Skills: 20](https://img.shields.io/badge/skills-20-blue)
-![Agents: 10](https://img.shields.io/badge/agents-10-blue)
+![Skills: 21](https://img.shields.io/badge/skills-21-blue)
+![Agents: 11](https://img.shields.io/badge/agents-11-blue)
 
 AI skills for work quality, review, speed, and standardization. Each skill is a `SKILL.md` file that runs unchanged in Claude Code, Cursor, and OpenCode, so it works the same way every time, for everyone on the team. A skill that recommends a model also has a persona under `agents/` for each of the three tools.
 
@@ -56,6 +56,7 @@ npx skills remove ai-review
 | docs | [tech-writing](skills/docs/tech-writing/SKILL.md) | Writes a new README, how-to, reference page, or decision record from repository facts, naming the reader and their next action before it writes a word of prose. |
 | engineering | [bug-fix-review](skills/engineering/bug-fix-review/SKILL.md) | Checks one local bug-fix commit in a fresh read-only session: the committed test must be the one you approved, by SHA-256, and the diff, the test, and the note must fix the reported bug. Returns PASS, CHANGES NEEDED, or INCOMPLETE for that exact commit. |
 | engineering | [fix-bug](skills/engineering/fix-bug/SKILL.md) | Diagnoses one small bug with a regression test that fails for the reported reason and a named cause, asks you once, then commits only the fix, the test, and a short bug note on a local fix branch for a fresh reviewer to check. Nothing is pushed. |
+| engineering | [quality-gates](skills/engineering/quality-gates/SKILL.md) | Detects a project's languages and tools, shows one table of missing checks, and after your yes writes commit hooks, one check and one fix command, a pinned CI workflow, an ast-grep rule pack against narrating comments and debug leftovers, and a short rules block. It installs and runs nothing; it ends with the commands for you to run. |
 | engineering | [ui-engineering](skills/engineering/ui-engineering/SKILL.md) | Builds UI code design-system first: reads existing components, extends tokens instead of hardcoding values, checks WCAG 2.2 accessibility, and renders or screenshots the result. |
 | planning | [plan-builder](skills/planning/plan-builder/SKILL.md) | Builds a reviewed plan from your main session, which coordinates while a fresh child builds each todo: a byte-exact baseline snapshot, one receipt per todo with its real Acceptance and QA, commits scoped to that todo's own paths, and at most two independent result reviews before it reports complete. |
 | planning | [plan-loop](skills/planning/plan-loop/SKILL.md) | Drives a plan to a reviewed state with one `plan-writer` child for every fix and a fresh `plan-reviewer` child every round — never itself — with a two-round consent boundary and a structured handback on anything it cannot do alone. Runs in your main session. |

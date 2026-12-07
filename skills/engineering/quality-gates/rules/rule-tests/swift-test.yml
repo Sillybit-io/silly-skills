@@ -1,0 +1,50 @@
+# Rule tests for swift.yml. Each rule has a snippet that passes and one that fails.
+id: narrating-comment-swift
+valid:
+  - |
+    // Load on the main actor: the view reads the list right away.
+    let items = load()
+invalid:
+  - |
+    // Now we load the items
+    let items = load()
+  - |
+    /* Updated the loader */
+    let items = load()
+---
+id: emoji-in-comment-swift
+valid:
+  - |
+    // Load on the main actor: the view reads the list right away.
+    let items = load()
+invalid:
+  - |
+    // Loaded 🚀
+    let items = load()
+  - |
+    /* Works ✅ */
+    let items = load()
+---
+id: debug-leftover-swift
+valid:
+  - |
+    // Load on the main actor: the view reads the list right away.
+    print(items.count)
+invalid:
+  - |
+    dump(items)
+  - |
+    debugPrint("items", items)
+---
+id: new-suppression-swift
+valid:
+  - |
+    // Load on the main actor: the view reads the list right away.
+    let items = load()
+invalid:
+  - |
+    // swiftlint:disable:next force_cast
+    let items = value as! [Item]
+  - |
+    // swift-format-ignore
+    let items = load()
