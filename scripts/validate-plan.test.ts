@@ -3538,6 +3538,9 @@ describe("record-receipt", () => {
   const manifestOf = (root: string, ref: { snapshot: string }) => JSON.parse(read(root, `.git/${ref.snapshot}/manifest.json`));
   const slopCheck = (observed: string) => ({ id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed });
   const lastCheck = (r: { checks: { id: string; observed?: string }[] }) => r.checks[r.checks.length - 1];
+  /** Hand-built receipts as record-receipt writes them, each pass and fix with its slop check, so the scan's --build form reads them. */
+  const scanned = (inputs: ReceiptInput[]): ReceiptInput[] =>
+    inputs.map((i) => (i.event === "pass" || i.event === "fix" ? { ...i, checks: [...(i.checks ?? PASSING), slopCheck("clean; 0 changed lines, 0 files")] } : i));
   /** A narrating comment the scan reports as one hit. */
   const addHit = (root: string): void => writeFileSync(join(root, "src/app.ts"), `${read(root, "src/app.ts")}// Added validation\n`);
   const SCAN = join(repo, "skills/planning/plan-builder/scripts/slop-scan.ts");
@@ -3560,7 +3563,9 @@ describe("record-receipt", () => {
   });
 
   test("record-receipt refuses slop hits that stay without a reason, and records them as kept with one", () => {
-    const { root } = buildScenario({ stopAfter: "T0" });
+    const { root, record, baseline, inputs } = buildScenario({ stopAfter: "T0" });
+    record.receipts = receipts(baseline, scanned(inputs));
+    writeBuild(root, record);
     editT1(root);
     addHit(root);
     const line = refused(root, "T1", "pass", ...CHECKS);
@@ -3585,6 +3590,24 @@ describe("record-receipt", () => {
     addHit(root);
     expect(call(root, "T1", "pass", ...CHECKS, ...NOTE("r".repeat(200))).code).toBe(0);
     expect(lastCheck(recorded(root)[1]).observed).toStartWith("1 kept");
+  });
+
+  test("record-receipt counts a kept reason in characters, not UTF-16 units", () => {
+    // U+1D49C is one character and two UTF-16 units.
+    const wide = "\u{1D49C}";
+    for (const [reason, kept] of [
+      [`${"r".repeat(199)}${wide}`, true],
+      [wide.repeat(200), true],
+      [`${"r".repeat(200)}${wide}`, false],
+    ] as const) {
+      const { root } = buildScenario({ stopAfter: "T0" });
+      editT1(root);
+      addHit(root);
+      if (kept) {
+        expect(call(root, "T1", "pass", ...CHECKS, ...NOTE(reason)).code).toBe(0);
+        expect(recorded(root)[1].note).toBe(reason);
+      } else expect(refused(root, "T1", "pass", ...CHECKS, ...NOTE(reason))).toContain("1 slop hits stay");
+    }
   });
 
   test("record-receipt records a scan that throws as not run, and a missing build record exits 2 before any scan", () => {
@@ -3872,12 +3895,18 @@ describe("record-receipt", () => {
 
   test("record-receipt records a fix for F4 that keeps a hit after a clean F2, and the scan's --build form lists it", () => {
     const s = buildScenario();
-    s.record.receipts = receipts(s.baseline, [...s.inputs, { todo: "T2", event: "pass", after: "same" }]);
+    s.record.receipts = receipts(s.baseline, scanned([...s.inputs, { todo: "T2", event: "pass", after: "same" }]));
     writeBuild(s.root, s.record);
     setBoxes(s.root, ["T2", "F1", "F2", "F3"]);
     const before = buildScan(s.root);
     expect(before[0]).toStartWith("slop: clean");
     expect(before.some((l) => l.startsWith("kept "))).toBe(false);
+    // A record whose passes lack the slop check stops the --build form: no fallback reads it.
+    s.record.receipts = receipts(s.baseline, [...s.inputs, { todo: "T2", event: "pass", after: "same" }]);
+    writeBuild(s.root, s.record);
+    expect(buildScan(s.root)[0]).toBe("error: the pass receipt seq 1 has no slop check");
+    s.record.receipts = receipts(s.baseline, scanned([...s.inputs, { todo: "T2", event: "pass", after: "same" }]));
+    writeBuild(s.root, s.record);
     addHit(s.root);
     expect(refused(s.root, "F4", "fix", ...arg("blocking:D1"))).toContain("1 slop hits stay");
     const reason = "the comment explains why the greeting validates";

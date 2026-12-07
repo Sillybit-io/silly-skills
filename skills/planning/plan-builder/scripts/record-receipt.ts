@@ -455,6 +455,7 @@ function amendRefusals(v: V, args: Args, loaded: Loaded): Parts | { reason: stri
 
 type Scan = (plan: string, options: { root?: string }) => ScanResult;
 
+/** The cap on a kept hit's reason, in characters, counted as the scan counts a commit message. */
 const KEEP_CAP = 200;
 
 /** The `slop` check of a pass or a fix, or the refusal of hits kept without a reason. A scan that throws is recorded as not run. */
@@ -467,7 +468,7 @@ function slopCheck(args: Args, loaded: Loaded, run: Scan): Check | { reason: str
     return { id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed: `not run: ${why.length > 180 ? `${why.slice(0, 180)}…` : why}` };
   }
   const n = result.hits.length;
-  if (n > 0 && (!isText(args.note) || args.note.length > KEEP_CAP)) {
+  if (n > 0 && (!isText(args.note) || [...args.note].length > KEEP_CAP)) {
     return { reason: `${n} slop hits stay; fix them, or give the reason as --note, at most ${KEEP_CAP} characters` };
   }
   const size = `${result.size.lines} changed lines, ${result.size.files} files${result.size.large ? ", large" : ""}`;

@@ -4,10 +4,11 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { scan as scanExport } from "../../skills/planning/plan-builder/scripts/slop-scan.ts";
+import { addedLines, normal, readInside, scan as scanExport } from "../../skills/planning/plan-builder/scripts/slop-scan.ts";
 
 setDefaultTimeout(60_000);
 
@@ -322,19 +323,24 @@ describe("slop-scan", () => {
     expect(scan(root, "--message", "feat(app): add a value")).toEqual({ code: 0, out: ["slop: not run — the pass receipt seq 2 has no after-snapshot"] });
   });
 
-  test("--build names a pass with no slop check, and reads kept hits only from passes and fixes", () => {
+  test("--build stops on a pass or a fix with no slop check, and reads kept hits only from passes and fixes", () => {
     const { root, baseline } = project({ "src/app.ts": text(...APP) });
     put(root, "src/app.ts", text(...APP, "export const a = 1;"));
     const t1 = capture(root, "2-T1", [baseline]);
-    const slop = { id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed: "1 kept; 1 changed lines, 1 files" };
+    const slop = (observed: string) => ({ id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed });
+    const pass = (checks: unknown[]) => ({ seq: 2, todo: "T1", event: "pass", before: baseline, after: t1, checks, note: "" });
+    writeBuild(root, baseline, [pass([])]);
+    expect(scan(root, "--build")).toEqual({ code: 2, out: ["error: the pass receipt seq 2 has no slop check"] });
+    // Only --build reads the slop checks; the plain scan runs from the last after-snapshot.
+    expect(scan(root)).toEqual({ code: 0, out: ["slop: clean — 0 changed lines, 0 files"] });
+    writeBuild(root, baseline, [pass([slop("clean; 1 changed lines, 1 files")]), { seq: 3, todo: "F4", event: "fix", before: t1, after: t1, checks: [], note: "" }]);
+    expect(scan(root, "--build")).toEqual({ code: 2, out: ["error: the fix receipt seq 3 has no slop check"] });
     writeBuild(root, baseline, [
-      { seq: 2, todo: "T1", event: "pass", before: baseline, after: t1, checks: [], note: "" },
-      { seq: 3, todo: "T2", event: "block", before: t1, after: t1, checks: [slop], note: "a block keeps nothing" },
+      pass([slop("not run: git is missing")]),
+      { seq: 3, todo: "T2", event: "block", before: t1, after: t1, checks: [slop("1 kept; 1 changed lines, 1 files")], note: "a block keeps nothing" },
+      { seq: 4, todo: "T2", event: "recovery", before: t1, after: t1, checks: [], note: "a recovery has no slop check" },
     ]);
-    expect(scan(root, "--build")).toEqual({
-      code: 0,
-      out: ["slop: clean — 1 changed lines, 1 files", "unchecked T1: its pass receipt, seq 2, has no slop check, so its hits are not known"],
-    });
+    expect(scan(root, "--build")).toEqual({ code: 0, out: ["slop: clean — 1 changed lines, 1 files"] });
   });
 
   test("a file under an explicit include and a new empty file are counted", () => {
@@ -391,6 +397,209 @@ describe("slop-scan", () => {
   });
 });
 
+describe("slop-scan reads only what it can show is in the project", () => {
+  const unreadable = process.getuid?.() === 0;
+  /** Makes a path unreadable for the test, and readable again before the project is removed. */
+  const lock = (root: string, path: string): void => {
+    chmodSync(join(root, path), 0o000);
+    afterLocks.push(() => chmodSync(join(root, path), 0o755));
+  };
+  const afterLocks: (() => void)[] = [];
+  afterEach(() => {
+    while (afterLocks.length > 0) (afterLocks.pop() as () => void)();
+  });
+
+  test("a directory swapped for a link around the open is never read", () => {
+    const { root } = project({ "lib/a.ts": text(...APP) });
+    const outside = mkdtempSync(join(tmpdir(), "slop-outside-"));
+    dirs.push(outside);
+    put(outside, "a.ts", "OUTSIDE_WORD\n");
+    const toLink = (): void => {
+      renameSync(join(root, "lib"), join(root, "lib.real"));
+      symlinkSync(outside, join(root, "lib"));
+    };
+    const back = (): void => {
+      unlinkSync(join(root, "lib"));
+      renameSync(join(root, "lib.real"), join(root, "lib"));
+    };
+    expect(readInside(root, "lib/a.ts")?.toString()).toBe(text(...APP));
+    // Swapped before the open and back after it: the open file is not the one at the path.
+    expect(() => readInside(root, "lib/a.ts", { beforeOpen: toLink, afterOpen: back })).toThrow("lib/a.ts changed while the scan read it");
+    // Swapped before the open and left: a parent is a link when the open file is checked.
+    expect(() => readInside(root, "lib/a.ts", { beforeOpen: toLink })).toThrow("lib/a.ts changed while the scan read it");
+    back();
+    // The file itself swapped for a link: the open does not follow it.
+    const toFileLink = (): void => {
+      renameSync(join(root, "lib/a.ts"), join(root, "lib/a.real"));
+      symlinkSync(join(outside, "a.ts"), join(root, "lib/a.ts"));
+    };
+    expect(() => readInside(root, "lib/a.ts", { beforeOpen: toFileLink })).toThrow("cannot read lib/a.ts: ELOOP");
+    unlinkSync(join(root, "lib/a.ts"));
+    renameSync(join(root, "lib/a.real"), join(root, "lib/a.ts"));
+    // An absent path and a path under a file read as absent.
+    expect(readInside(root, "lib/none.ts")).toBe(null);
+    expect(readInside(root, "lib/a.ts/x")).toBe(null);
+  });
+
+  test.skipIf(unreadable)("a file or directory it cannot read stops the scan: exit 2 by itself, not run with --message", () => {
+    const { root } = project({ "src/app.ts": text(...APP), "src/old.ts": text(...APP), "src/gone.ts": text(...APP) });
+    rmSync(join(root, "src/gone.ts"));
+    expect(scan(root)).toEqual({ code: 0, out: ["slop: clean — 3 changed lines, 1 files"] });
+    const cases: [string, () => void][] = [
+      ["src/new.ts", () => {
+        put(root, "src/new.ts", text("export const a = 1;"));
+        lock(root, "src/new.ts");
+      }],
+      ["src/old.ts", () => {
+        put(root, "src/old.ts", text(...APP, "export const a = 1;"));
+        lock(root, "src/old.ts");
+      }],
+      ["src", () => lock(root, "src")],
+      ["fresh", () => {
+        put(root, "fresh/b.ts", text("export const b = 1;"));
+        lock(root, "fresh");
+      }],
+    ];
+    for (const [path, make] of cases) {
+      make();
+      const alone = scan(root);
+      expect(alone.code).toBe(2);
+      expect(alone.out[0]).toStartWith(`error: cannot read ${path}`);
+      const guarded = scan(root, "--message", "feat(app): add a value");
+      expect(guarded.code).toBe(0);
+      expect(guarded.out).toEqual([expect.stringMatching(new RegExp(`^slop: not run — cannot read ${path}`))]);
+      while (afterLocks.length > 0) (afterLocks.pop() as () => void)();
+      rmSync(join(root, "src/new.ts"), { force: true });
+      rmSync(join(root, "fresh"), { recursive: true, force: true });
+      put(root, "src/old.ts", text(...APP));
+    }
+  });
+
+  test("normal gives one spelling to a relative path and refuses one that leaves the project", () => {
+    expect(["generated", "./generated", "generated/", "./generated/", "generated//", "a/./b", "."].map(normal)).toEqual(["generated", "generated", "generated", "generated", "generated", "a/b", ""]);
+    expect(["../x", "a/../../x", "/etc", ".git/config", "./.git", "a\0b"].map(normal)).toEqual([null, null, null, null, null, null]);
+  });
+
+  test.each(["generated", "./generated", "generated/", "./generated/"])("an include spelled %p scans the same files once", (include) => {
+    const { root } = project({ ".gitignore": "generated/\n", "generated/keep.ts": text(...APP), "src/app.ts": text(...APP) }, [include]);
+    put(root, "generated/out.ts", text("export const a = 1;", "// Added validation"));
+    expect(scan(root)).toEqual({ code: 1, out: ["generated/out.ts:2 narration — describe the code, not the change", "slop: 2 changed lines, 1 files", expect.stringMatching(/^slop: fix these/)] });
+  });
+
+  test("an include of a tracked directory adds no second copy of its files", () => {
+    const { root } = project({ "src/app.ts": text(...APP) }, ["./src"]);
+    put(root, "src/app.ts", text(...APP, "debugger;"));
+    expect(scan(root)).toEqual({ code: 1, out: ["src/app.ts:4 debug — remove the debugger or breakpoint call", "slop: 1 changed lines, 1 files", expect.stringMatching(/^slop: fix these/)] });
+  });
+
+  test.each(["a/../../outside", "./.git"])("a snapshot that includes %p stops the scan", (include) => {
+    const { root, baseline } = project({ "src/app.ts": text(...APP) });
+    const path = join(root, ".git", baseline.snapshot, "manifest.json");
+    const manifest = JSON.parse(readFileSync(path, "utf8"));
+    manifest.includes = [include];
+    const raw = `${JSON.stringify(manifest, null, 2)}\n`;
+    writeFileSync(path, raw);
+    writeBuild(root, { ...baseline, manifestSha256: createHash("sha256").update(raw).digest("hex") });
+    expect(scan(root)).toEqual({ code: 2, out: [`error: the snapshot ${baseline.snapshot} includes ${JSON.stringify(include)}, which leaves the project`] });
+  });
+});
+
+describe("slop-scan finds every added line of a hunk", () => {
+  test.each([
+    ["a replacement, a context line, and an addition", "@@ -2 +2,3 @@\n-a\n+b\n c\n+d\n", [2, 4]],
+    ["a blank context line printed empty", "@@ -1,3 +1,4 @@\n-a\n+b\n\n+d\n x\n", [1, 3]],
+    ["a no-newline note", "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n", [1]],
+    ["lines that start with ++ and --", "@@ -1,2 +1,2 @@\n--x\n+++y\n x2\n", [1]],
+    ["two hunks", "@@ -1 +1 @@\n-a\n+b\n@@ -5,0 +6,2 @@\n+c\n+d\n", [1, 6, 7]],
+  ])("%s", (_name, diff, lines) => {
+    expect(addedLines(diff)).toEqual(lines);
+  });
+
+  test("git settings that join hunks or print blank context lines empty keep the line numbers", () => {
+    const { root } = project({ "src/app.ts": text(...APP, "", "export const z = 0;") });
+    git(root, "config", "diff.interHunkContext", "3");
+    git(root, "config", "diff.suppressBlankEmpty", "true");
+    put(root, "src/app.ts", text("export function start(name: string): string {", "  return name.trim();", "}", "// Added validation", "", "export const z = 0;", "// Now checks the name"));
+    expect(hits(scan(root).out)).toEqual(["src/app.ts:4 narration", "src/app.ts:7 narration"]);
+  });
+});
+
+describe("slop-scan tells string text from code", () => {
+  const P = PRINT;
+  test("text inside a string that spans lines is no code and no comment", () => {
+    const { root } = project({ "src/app.ts": text(...APP), "tool.py": "x = 1\n", "main.go": text("package main"), "app.swift": text("let a = 1"), "lib.rs": text("fn main() {}") });
+    put(root, "src/app.ts", text(...APP, "export const help = `", `  ${P}(value)`, "  // Added validation", "  debugger;", "`;", `export const quoted = 'it\\'s ${P}(x)';`));
+    put(root, "tool.py", text("x = 1", 'HELP = """', "print(x)", "# Added validation", '"""', "NAME = f'{{print(x)}}'"));
+    put(root, "main.go", text("package main", "", "var help = `", "fmt.Println(x)", "`"));
+    put(root, "app.swift", text("let a = 1", 'let help = """', "print(x)", '"""'));
+    put(root, "lib.rs", text("fn main() {}", 'const HELP: &str = r#"println!("x")"#;', 'const MORE: &str = "', 'println!("y")', '";'));
+    expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
+  });
+
+  test("code interpolated into a string is code, on its line or across lines", () => {
+    const { root } = project({ "src/app.ts": text(...APP), "tool.py": "x = 1\n", "app.swift": text("let a = 1"), "lib.rs": text("fn main() {}") });
+    put(root, "src/app.ts", text(...APP, `export const a = \`\${${P}(1)}\`;`, "export const b = `x ${", `  ${P}(2)`, "} y`;", `export const c = \`\${\`\${${P}(3)}\`}\`;`));
+    put(root, "tool.py", text("x = 1", "NAME = f'{print(x)}'"));
+    put(root, "app.swift", text("let a = 1", 'let s = "\\(debugPrint(a))"'));
+    put(root, "lib.rs", text("fn main() {}", "fn f<'a>(x: &'a str) { let q = '\"'; println!(\"{}\", x); }"));
+    expect(hits(scan(root).out)).toEqual(["app.swift:2 debug", "lib.rs:2 debug", "src/app.ts:4 debug", "src/app.ts:6 debug", "src/app.ts:8 debug", "tool.py:2 debug"]);
+  });
+});
+
+describe("slop-scan signals by the stated rules", () => {
+  test("suppression: the rule list ends where the directive's syntax says", () => {
+    const { root } = project({ "app.swift": text("let a = 1"), "src/app.ts": text(...APP), "tool.py": "x = 1\n" });
+    put(root, "app.swift", text("let a = 1", "// swiftlint:disable colon comma todo", "let b = 2", "// swiftlint:disable:next line_length the value is fine", "let c = 3"));
+    put(root, "src/app.ts", text(...APP, "// eslint-disable-next-line no-console because we log here", "export const a = 1;"));
+    put(root, "tool.py", text("x = 1", "y = 2  # noqa: E501, W291", "z = 3  # noqa"));
+    expect(hits(scan(root).out)).toEqual(["app.swift:2 suppression", "app.swift:4 suppression", "src/app.ts:4 suppression", "tool.py:2 suppression", "tool.py:3 suppression"]);
+    put(root, "app.swift", text("let a = 1", "// swiftlint:disable colon comma todo - the generated table keeps its layout", "let b = 2", "// swiftlint:disable:next force_cast - the type is checked above", "let c = 3"));
+    put(root, "src/app.ts", text(...APP, "// eslint-disable-next-line no-console -- the command prints its result", "export const a = 1;"));
+    put(root, "tool.py", text("x = 1", "y = 2  # noqa: E501, W291 the line holds a long url", "z = 3  # noqa the url cannot wrap"));
+    expect(scan(root)).toEqual({ code: 0, out: [expect.stringMatching(/^slop: clean — /)] });
+  });
+
+  test.each([
+    ["src/a.ts", "// this.first = 1", "// this.second = 2"],
+    ["src/a.ts", "// null", "// true"],
+    ["main.go", "// map[string]int", "// chan int"],
+    ["tool.py", "# not ready", "# and done"],
+    ["app.swift", "// self.first = 1", "// try run()"],
+    ["lib.rs", "// mut first", "// crate::run"],
+    ["run.sh", "# in", "# select x"],
+  ])("dead-code: %s comment lines that open with a keyword", (path, first, second) => {
+    const { root } = project({ [path]: text("x") });
+    put(root, path, text("x", first, second));
+    expect(hits(scan(root).out)).toEqual([`${path}:2 dead-code`]);
+  });
+
+  test.each([
+    ["src/a.ts", "// This first value", "// Then the second"],
+    ["src/a.ts", "// thistle grows", "// nullable values"],
+    ["tool.py", "# nothing here", "# android phones"],
+    ["lib.rs", "// selfish code", "// crates are fine"],
+  ])("dead-code: %s comment lines that only start like a keyword are prose", (path, first, second) => {
+    const { root } = project({ [path]: text("x") });
+    put(root, path, text("x", first, second));
+    expect(scan(root).code).toBe(0);
+  });
+
+  test("emoji: every Markdown heading form, and no paragraph, code, or front matter", () => {
+    const { root } = project({ "README.md": text("# Fixture") });
+    put(root, "README.md", text("# Fixture", "", "Ship 🚀", "===", "", "Notes 🚀", "---", "", "   ## Indented 🚀", "", "## Closed 🚀 ##"));
+    expect(hits(scan(root).out)).toEqual(["README.md:3 emoji", "README.md:6 emoji", "README.md:9 emoji", "README.md:11 emoji"]);
+    put(
+      root,
+      "README.md",
+      text("# Fixture", "", "A paragraph 🚀", "", "- item 🚀", "---", "", "    # code 🚀", "", "#Tag 🚀", "", "````", "```", "# fenced 🚀", "```", "````", "", "> quote 🚀", "---"),
+    );
+    expect(scan(root).code).toBe(0);
+    const { root: other } = project({ "NOTES.md": text("---", "title: notes", "---", "", "# Notes") });
+    put(other, "NOTES.md", text("---", "title: notes 🚀", "---", "", "# Notes"));
+    expect(scan(other).code).toBe(0);
+  });
+});
+
 describe("slop-scan chained to git commit", () => {
   test("a message hit with --keep holds the commit before the commit-msg hook runs", () => {
     const { root } = project({ "src/app.ts": text(...APP) });
@@ -419,6 +628,17 @@ describe("slop-scan chained to git commit", () => {
     put(root, "main.go", text("package main", "", 'var sample = "fmt.Println(x)"'));
     const landed = chain(root, "feat(app): add the samples");
     expect([landed.code, landed.moved]).toEqual([0, true]);
+  });
+
+  test("a print as text in a multiline template lands; a print in a template expression holds the commit", () => {
+    const { root } = project({ "src/app.ts": text(...APP) });
+    put(root, "src/app.ts", text(...APP, "export const help = `", `  run ${PRINT}(value) to see it`, "`;"));
+    const landed = chain(root, "feat(app): add the help text");
+    expect([landed.code, landed.moved]).toEqual([0, true]);
+    put(root, "src/app.ts", text(...APP, "export const help = `", `  run ${PRINT}(value) to see it`, "`;", `export const shown = \`\${${PRINT}("x")}\`;`));
+    const held = chain(root, "feat(app): show the value");
+    expect([held.code, held.moved]).toEqual([1, false]);
+    expect(held.out).toContain("src/app.ts:7 debug");
   });
 
   test("a missing build file lets the commit land", () => {
