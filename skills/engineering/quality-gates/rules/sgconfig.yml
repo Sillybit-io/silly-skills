@@ -1,0 +1,15 @@
+# ast-grep config for the quality-gates rule pack and its rule tests.
+# Each rule file is listed by name, so ast-grep does not read this file or
+# the rule tests as rules. In a project, the skill writes its own
+# sgconfig.yml at the root, with rules/quality-gates under ruleDirs.
+ruleDirs:
+  - typescript.yml
+  - tsx.yml
+  - javascript.yml
+  - python.yml
+  - swift.yml
+  - go.yml
+  - rust.yml
+  - markdown.yml
+testConfigs:
+  - testDir: rule-tests

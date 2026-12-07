@@ -1,0 +1,33 @@
+# quality-gates CI workflow. The skill copies this file to
+# .github/workflows/quality.yml, or adds its install and check steps to a
+# workflow the project already has, and replaces every <...> placeholder.
+# Each action is pinned to a full commit SHA, with its release tag in the
+# comment: <commit> and <tag> come from `git ls-remote --tags` on the action's
+# repository, never from a floating tag. One setup step per tool the project's
+# package manager needs.
+
+name: Quality
+
+on:
+  push:
+    branches: [<default branch>]
+  pull_request:
+    branches: [<default branch>]
+
+# The workflow only reads the repository.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      LEFTHOOK_NO_AUTO_INSTALL: "1"
+    steps:
+      # Nothing here pushes, so the checkout leaves no token on disk.
+      - uses: actions/checkout@<commit> # <tag>
+        with:
+          persist-credentials: false
+      - uses: <setup action>@<commit> # <tag>
+      - run: <install command>
+      - run: <check command>

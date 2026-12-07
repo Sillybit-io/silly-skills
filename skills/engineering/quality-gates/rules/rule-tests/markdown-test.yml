@@ -1,0 +1,18 @@
+# Rule tests for markdown.yml. The rule has snippets that pass and snippets that fail.
+id: emoji-in-heading-markdown
+valid:
+  - |
+    # Setup
+
+    Run the check command first: the hook reads its output. ✅
+  - |
+    Setup
+    =====
+invalid:
+  - |
+    # Setup 🚀
+  - |
+    ## Done ✅
+  - |
+    Setup 🎉
+    =====

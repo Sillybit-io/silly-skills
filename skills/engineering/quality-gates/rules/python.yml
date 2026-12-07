@@ -1,0 +1,36 @@
+# quality-gates rule pack: Python (.py, .py3, .pyi, .bzl).
+# Each rule fails the scan. The skill adds old findings to a rule's `ignores`.
+id: narrating-comment-python
+language: Python
+severity: error
+message: "Comment narrates the code or the change. Fix: delete it, or say why the code is this way."
+rule:
+  kind: comment
+  regex: '(?i)^(?:/[/*]+!?|#+|\*+)\s*(?:(?:now|here|next|then|first),?\s+(?:we|I|let''s|let us)\b|let''s\s|(?:we|I)\s+now\b|(?:added|removed|changed|updated|fixed|refactored|moved|renamed|replaced)\s)'
+---
+id: emoji-in-comment-python
+language: Python
+severity: error
+message: "Emoji in a comment. Fix: say it in plain words."
+rule:
+  kind: comment
+  regex: '\p{Emoji_Presentation}|\p{Extended_Pictographic}\x{FE0F}'
+---
+id: debug-leftover-python
+language: Python
+severity: error
+message: "Debug leftover: breakpoint() or pdb.set_trace(). Fix: remove it, so the code runs without stopping."
+rule:
+  any:
+    - pattern: breakpoint()
+    - pattern: pdb.set_trace()
+---
+# ast-grep-ignore at the end of a line hides that line from every rule,
+# this one too; an ast-grep-ignore on its own line is caught.
+id: new-suppression-python
+language: Python
+severity: error
+message: "New comment that silences a checker. Fix: fix what the checker reports, and remove the comment."
+rule:
+  kind: comment
+  regex: '(?i)\bnoqa\b|\btype:\s*ignore\b|ast-grep-ignore'

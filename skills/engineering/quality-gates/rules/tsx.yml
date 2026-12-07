@@ -1,0 +1,39 @@
+# quality-gates rule pack: TSX (.tsx).
+# Each rule fails the scan. The skill adds old findings to a rule's `ignores`.
+id: narrating-comment-tsx
+language: Tsx
+severity: error
+message: "Comment narrates the code or the change. Fix: delete it, or say why the code is this way."
+rule:
+  kind: comment
+  regex: '(?i)^(?:/[/*]+!?|#+|\*+)\s*(?:(?:now|here|next|then|first),?\s+(?:we|I|let''s|let us)\b|let''s\s|(?:we|I)\s+now\b|(?:added|removed|changed|updated|fixed|refactored|moved|renamed|replaced)\s)'
+---
+id: emoji-in-comment-tsx
+language: Tsx
+severity: error
+message: "Emoji in a comment. Fix: say it in plain words."
+rule:
+  kind: comment
+  regex: '\p{Emoji_Presentation}|\p{Extended_Pictographic}\x{FE0F}'
+---
+id: debug-leftover-tsx
+language: Tsx
+severity: error
+message: "Debug leftover: a debugger statement or a test marked .only. Fix: remove it, so the code runs and every test runs."
+rule:
+  any:
+    - kind: debugger_statement
+    - pattern: $SUITE.only($$$ARGS)
+constraints:
+  SUITE:
+    regex: '^(?:describe|it|test|suite|context)$'
+---
+# ast-grep-ignore at the end of a line hides that line from every rule,
+# this one too; an ast-grep-ignore on its own line is caught.
+id: new-suppression-tsx
+language: Tsx
+severity: error
+message: "New comment that silences a checker. Fix: fix what the checker reports, and remove the comment."
+rule:
+  kind: comment
+  regex: 'biome-ignore|eslint-disable|@ts-ignore|@ts-expect-error|@ts-nocheck|ast-grep-ignore'
