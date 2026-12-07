@@ -14,14 +14,14 @@ the defaults below fill only what is missing.
 Glob for swift-format: `**/*.swift`. SwiftLint reads the project from its
 `.swiftlint.yml`, so its job takes no file list.
 
-## Old findings
+## Existing problems
 
 - SwiftLint: the owner runs `swiftlint lint --write-baseline Baseline.json`
   once, commits the file, and the skill adds `baseline: Baseline.json` to
   `.swiftlint.yml` with a comment that says why. SwiftLint does not fail on a
   baseline entry that no longer matches, so say in the table that the owner
   writes the baseline again after a cleanup.
-- swift-format has no record of old findings. When the first
+- swift-format has no way to record existing problems. When the first
   `<check command>` fails on formatting, the owner runs
   `<fix command> --all-files` and commits the result, or turns the row off.
 

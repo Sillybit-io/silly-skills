@@ -15,9 +15,9 @@ Both read the whole crate, so neither job takes a file list. The `pre-commit`
 job keeps the glob `**/*.rs`, so it runs only when a Rust file is staged.
 Before Cargo 1.97, the Clippy job is `cargo clippy --all-targets -- -D warnings`.
 
-## Old findings
+## Existing problems
 
-Neither tool has a record of old findings. When the first `<check command>`
+Neither tool has a way to record existing problems. When the first `<check command>`
 fails, the owner runs `<fix command> --all-files` for formatting and fixes the
 Clippy findings, or turns the row off. An `#[allow(...)]` the owner adds for
 one finding carries a comment that says why.

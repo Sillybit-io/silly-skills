@@ -53,7 +53,7 @@ hand, and say why in the table.
 - A scan by path sees a file that a `.ignore` file hides from a directory scan.
   Name the files the report lists under `ignoreHidden` in the table, so the
   owner knows they are checked.
-- Old findings: the owner adds each file to the rule's `ignores` list, with a
+- Existing problems: the owner adds each file to the rule's `ignores` list, with a
   comment on the line above that says why. Removing the entry later is how the
   file is cleaned up. ast-grep does not fail on an entry that no longer
   matches, so say this in the table.

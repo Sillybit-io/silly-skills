@@ -61,8 +61,8 @@ npm registry, and showed the table:
 Kept as they are: TypeScript (`tsconfig.json`), `.github/workflows/ci.yml`.
 Checked by path although `.ignore` hides them: none.
 Not covered: `ci-files`.
-Biome and `tsc` keep no record of old findings: if the first check fails on
-old findings, fix them first or turn that row off.
+Biome and `tsc` cannot record existing problems: if the first check fails on
+them, fix them first or turn that row off.
 Answer yes or no per row; a row comes only with the rows it needs.
 ```
 
@@ -93,7 +93,7 @@ Run these yourself, in order:
 1. Install the tools: `bun add -d -E lefthook@2.3.1 @biomejs/biome@2.6.10 @ast-grep/cli@0.51.3`.
 2. Read the warning at the top of `lefthook.yml`, then install the hooks: `bun --bun lefthook install`.
 3. Run the checks: `bun run check`.
-4. If old findings fail it, record them: for the rule pack, add each file to the rule's `ignores` with a comment that says why; Biome and `tsc` keep no record, so fix those findings or turn that row off.
+4. If it fails on existing problems, record them: for the rule pack, add each file to the rule's `ignores` with a comment that says why; Biome and `tsc` keep no record, so fix those findings or turn that row off.
 5. Time the commit hook on a typical change: stage it, then `time bun --bun lefthook run pre-commit`. Over 30 seconds, move the slowest job from `pre-commit` to `check`.
 ```
 

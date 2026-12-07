@@ -31,14 +31,14 @@ the pinned copy: `bun --bun <tool>`, `pnpm exec <tool>`, or
 `npm exec -- <tool>`. Never `bunx`, `npx`, or `pnpm dlx`: they can download a
 package the project does not pin.
 
-## Old findings
+## Existing problems
 
 - ESLint: the owner runs `eslint --fix --suppress-all` once. It writes
   `eslint-suppressions.json`, which is committed. A suppression that no longer
   matches makes `eslint` fail until the owner runs `eslint --prune-suppressions`.
   Only rules set to `"error"` are suppressed.
-- Biome and `tsc` have no record of old findings. When the owner's first
-  `<check command>` fails on old findings for one of them, the owner chooses:
+- Biome and `tsc` have no way to record existing problems. When the owner's first
+  `<check command>` fails on existing problems for one of them, the owner chooses:
   fix them first with `<fix command> --all-files` and by hand, or turn the row
   off. Say this in the table.
 

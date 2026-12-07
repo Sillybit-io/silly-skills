@@ -27,7 +27,7 @@ Do NOT use quality-gates when you:
 
 - Have an empty folder. Run the ecosystem's own init first, then this skill.
 - Already use lefthook, husky, or pre-commit. The skill stops and names the config; integrating with it is your call.
-- Want old findings cleaned up. The skill records how to keep them quiet; cleaning them is separate work.
+- Want existing problems cleaned up. Existing problems are what a new check finds in code written before the check was added. The skill shows how to record them so only new problems fail; fixing them is separate work.
 - Want a secret scan or edit-time agent hooks. Neither is part of this skill.
 
 ## Workflow
@@ -75,7 +75,7 @@ Run these yourself, in order:
 1. Install the tools: <one exact command per tool, with its version>.
 2. Read the warning at the top of `lefthook.yml`, then install the hooks: `<lefthook> install`.
 3. Run the checks: `<check command>`.
-4. If old findings fail it, record them: <the command or file edit per tool, from its reference>, or turn that row off.
+4. If it fails on existing problems, record them: <the command or file edit per tool, from its reference>, or turn that row off.
 5. Time the commit hook on a typical change: stage it, then `time <lefthook> run pre-commit`. Over 30 seconds, move the slowest job from `pre-commit` to `check`.
 ```
 
@@ -91,7 +91,7 @@ MUST:
 - MUST name each new tool's source, licence, maintainer, and exact version in the table.
 - MUST keep every `pre-commit`, `commit-msg`, and `check` job check-only, and leave `docs/plans/**` out of every hook.
 - MUST pin every CI action to a full commit SHA, with its tag in a comment.
-- MUST write each recorded old finding, ignore, or baseline entry with a comment that says why.
+- MUST write each recorded existing problem, ignore, or baseline entry with a comment that says why.
 - MUST end with the owner's commands, in order.
 
 NEVER:
@@ -100,7 +100,7 @@ NEVER:
 - NEVER run `lefthook install`, a hook, the check command, the fix command, or a project tool.
 - NEVER replace a script name, a config, or a rules file section the project already has; the rules block changes only between its markers.
 - NEVER change a project's ignore files, or add `stage_fixed`, `--no-verify`, `--force`, or `--reset-hooks-path` anywhere.
-- NEVER clean up old findings, add an app template, or support an older major version of a tool.
+- NEVER fix existing problems, add an app template, or support an older major version of a tool.
 - NEVER call ast-grep as `sg`.
 
 ## QA checklist

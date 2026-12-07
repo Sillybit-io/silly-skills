@@ -12,7 +12,7 @@ the defaults below fill only what is missing.
 | Format | Ruff | `ruff format --check <files>` | `ruff format <files>` |
 
 Glob: `**/*.{py,pyi}`. `RUF100` flags a `noqa` comment that no longer
-suppresses anything, so a recorded old finding that is gone fails the check.
+suppresses anything, so a recorded problem that has been fixed fails the check until its comment goes too.
 
 ## Tools the project already has
 
@@ -25,14 +25,14 @@ Through the project's runner, so the job uses the pinned copy: `uv run ruff`
 for a uv project, or `ruff` when the project installs tools another way. Never
 `uvx` or `pipx run`: they can download a version the project does not pin.
 
-## Old findings
+## Existing problems
 
 The owner runs `ruff check --add-noqa="<reason>" <path>` once, with the reason
-the old findings stay, such as `baseline <date>, cleaned up separately`. It
+the existing problems stay, such as `baseline <date>, cleaned up separately`. It
 adds a `noqa` comment with the rule codes and that reason to each failing
 line. `RUF100` keeps the record honest.
 
-Ruff's formatter has no record of old findings. When the first
+Ruff's formatter has no way to record existing problems. When the first
 `<check command>` fails on formatting, the owner runs `<fix command> --all-files`
 and commits the result, or turns the format row off.
 
