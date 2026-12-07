@@ -15,7 +15,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import type * as Validator from "../../plan-review/scripts/validate-plan.ts";
 
@@ -38,7 +38,9 @@ it is the baseline. The plan directory, binary files, lockfiles, env files
   --keep            Keep the file hits: report them and exit 0. A hit in the
                     commit message is never kept.
   --build           Scan the whole build, from the baseline, and list each
-                    receipt that kept hits as "kept <todo>: <its note>".
+                    receipt that kept hits as "kept <todo>: <its note>", and
+                    each pass or fix receipt with no slop check as
+                    "unchecked <todo>: ...".
   --diff            With --build: print the build's diff for a judgment read
                     instead, files with the most changed lines first, at most
                     1000 changed lines in all.
@@ -51,21 +53,22 @@ above 400 changed lines or 10 files. Otherwise one line per hit,
 size line, and one line that says what to do.
 
 Exit codes: 0 clean, or hits kept with --keep; 1 hits; 2 a bad argument, a
-missing build file, or an unreadable snapshot. With --message: 1 on a hit in
+missing build file, a last pass, fix, or amend receipt with no
+after-snapshot, or an unreadable snapshot. With --message: 1 on a hit in
 the message, or on a file hit without --keep; 0 otherwise.`;
 
 type V = typeof Validator;
 type Ref = { snapshot: string; manifestSha256: string; stateDigest: string };
 type Row = { path: string; worktree: { state: string; sha256?: string } };
-type Snapshot = { location: string; dir: string; rows: Map<string, Row> };
+type Snapshot = { location: string; dir: string; rows: Map<string, Row>; includes: string[] };
 type Context = { v: V; root: string; inGit: boolean; planDir: string; baselineRef: Ref; baseRef: Ref; receipts: Record<string, unknown>[] };
-type Changed = { path: string; lang: Lang | null; markdown: boolean; left: string; right: string; base: Buffer | null; current: Buffer | null; added: number; removed: number; newLines: number[] };
+type Changed = { path: string; lang: Lang | null; markdown: boolean; left: string; base: Buffer | null; current: Buffer | null; added: number; removed: number; newLines: number[] };
 type Args = { plan: string; root: string; message?: string; keep: boolean; build: boolean; diff: boolean };
 
 export type Signal = "comment-share" | "narration" | "suppression" | "commit-message" | "emoji" | "debug" | "dead-code";
 export type Hit = { path: string; line: number; signal: Signal; fix: string };
 export type Size = { lines: number; files: number; large: boolean };
-export type ScanResult = { hits: Hit[]; counts: Record<Signal, number>; size: Size; kept: { todo: string; note: string }[] };
+export type ScanResult = { hits: Hit[]; counts: Record<Signal, number>; size: Size; kept: { todo: string; note: string }[]; unchecked: { todo: string; event: string; seq: number }[] };
 
 /** A problem that keeps the scan from running: a missing build file, an unreadable snapshot, or a failed git call. */
 export class ScanError extends Error {}
@@ -81,6 +84,8 @@ const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: 
 type Lang = {
   line: string[];
   block?: [string, string];
+  /** The quote characters of its string literals, masked before a code part is matched. */
+  quotes: string;
   keyword: RegExp;
   suppress: RegExp;
   attribute?: RegExp;
@@ -91,17 +96,29 @@ type Lang = {
 const AST_GREP = /(?<![\w-])ast-grep-ignore(?![\w-])/;
 const C_BLOCK: [string, string] = ["/*", "*/"];
 
+/** A comment reads as code when it has the given shape, or opens with one of the language's keywords, in lower case. */
+const keywords = (shape: RegExp | null, words: string): RegExp =>
+  new RegExp(`${shape === null ? "" : `${shape.source}|`}^(?:${words.trim().split(/\s+/).join("|")})(?![\\w$-])`);
+
 const JS: Lang = {
   line: ["//"],
   block: C_BLOCK,
-  keyword: /^(const|let|var)\s+\S+\s*[:=]|^(function|class|interface|enum)\s+\w+|^import\s.*(\bfrom\b|["'])|^export\s+(default|const|function|class|type|interface|\{|\*)|^(if|for|while|switch|catch)\s*\(/,
+  quotes: "\"'`",
+  keyword: keywords(
+    /^(const|let|var)\s+\S+\s*[:=]|^import\s.*(\bfrom\b|["'])/,
+    "async await break case catch class const continue debugger default delete do else enum export finally for function if import interface let new return switch throw try type typeof var void while yield",
+  ),
   suppress: /(?<![\w-])(biome-ignore(?:-all|-start|-end)?|eslint-disable(?:-next-line|-line)?|@ts-ignore|@ts-expect-error|@ts-nocheck|ast-grep-ignore)(?![\w-])/,
-  stop: /^\s*debugger\s*;?\s*$/,
+  stop: /(?:^|[;{})])\s*debugger\s*(?:[;}]|$)/,
   print: /\bconsole\.(?:log|debug|info|trace|dir|table)\s*\(/,
 };
 const PYTHON: Lang = {
   line: ["#"],
-  keyword: /^(def|class)\s+\w+|^(import|raise|elif|lambda)\s|^from\s+\S+\s+import\b|^(if|for|while|with|try|except|else)\b.*:$/,
+  quotes: "\"'",
+  keyword: keywords(
+    /^from\s+\S+\s+import\b/,
+    "assert async await break class continue def del elif else except finally for from global if import lambda nonlocal pass raise return try while with yield",
+  ),
   suppress: /(?<![\w-])(noqa|type:\s*ignore|ast-grep-ignore)(?![\w-])/,
   stop: /(?<![\w.])(breakpoint\s*\(\s*\)|i?pdb\.set_trace\s*\()/,
   print: /(?<![\w.])print\s*\(/,
@@ -109,7 +126,8 @@ const PYTHON: Lang = {
 const SWIFT: Lang = {
   line: ["//"],
   block: C_BLOCK,
-  keyword: /^(let|var)\s+\w+\s*[:=]|^(func|struct|enum|protocol|extension|class)\s+\w+|^import\s+\w+$|^guard\s.*\belse\b/,
+  quotes: '"',
+  keyword: keywords(null, "break case catch class continue defer deinit do else enum extension fallthrough for func guard if import init let protocol repeat return struct switch throw var while"),
   suppress: /(?<![\w-])(swiftlint:disable(?::next|:this|:previous)?|swift-format-ignore(?:-file)?|ast-grep-ignore)(?![\w-])/,
   stop: /\braise\s*\(\s*SIGTRAP\s*\)/,
   print: /(?<![\w.])(print|debugPrint|dump)\s*\(/,
@@ -117,7 +135,8 @@ const SWIFT: Lang = {
 const GO: Lang = {
   line: ["//"],
   block: C_BLOCK,
-  keyword: /^(func|defer)\s+[\w(]|^package\s+\w+$|^import\s+["(]|^(var|const)\s+\w+\s.*=|^\w+(,\s*\w+)*\s*:=/,
+  quotes: "\"'`",
+  keyword: keywords(/^\w+(,\s*\w+)*\s*:=/, "break case const continue default defer else fallthrough for func go goto if import package range return select struct switch type var"),
   suppress: /(?<![\w-])(nolint|ast-grep-ignore)(?![\w-])/,
   stop: /\bruntime\.Breakpoint\s*\(/,
   print: /\bfmt\.Print(?:ln|f)?\s*\(|(?<![\w.])print(?:ln)?\s*\(/,
@@ -125,7 +144,8 @@ const GO: Lang = {
 const RUST: Lang = {
   line: ["//"],
   block: C_BLOCK,
-  keyword: /^(fn|impl|pub|struct|enum|mod|trait)\s+[\w<(]|^let\s+(mut\s+)?\w+\s*[:=]|^use\s+[\w:]+(::|;)/,
+  quotes: '"',
+  keyword: keywords(null, "break const continue else enum fn for if impl let loop match mod pub return static struct trait type unsafe use where while"),
   suppress: AST_GREP,
   attribute: /#!?\[allow\([^)]*\)\]/,
   stop: /\bdbg!\s*\(/,
@@ -133,15 +153,16 @@ const RUST: Lang = {
 };
 const SHELL: Lang = {
   line: ["#"],
-  keyword: /^(if\s+\[|for\s+\w+\s+in\b|local\s+\w+=|export\s+\w+=|set\s+-)|^(then|fi|do|done|esac)$/,
+  quotes: "\"'",
+  keyword: keywords(/^(local|export)\s+\w+=|^set\s+-/, "case do done elif else esac exit fi for function if return shift then unset until while"),
   suppress: AST_GREP,
   stop: null,
   print: /^\s*(echo|printf)\b/,
 };
-const YAML: Lang = { line: ["#"], keyword: /^-?\s*[\w.-]+:(\s+\S+)?$/, suppress: AST_GREP, stop: null, print: null };
-const TOML: Lang = { line: ["#"], keyword: /^\[[\w.-]+\]$|^[\w.-]+\s*=\s*\S/, suppress: AST_GREP, stop: null, print: null };
-const CSS: Lang = { line: [], block: C_BLOCK, keyword: /^@(media|import|supports|keyframes)\b/, suppress: AST_GREP, stop: null, print: null };
-const HTML: Lang = { line: [], block: ["<!--", "-->"], keyword: /^<\/?[a-zA-Z][\w-]*(\s|>|\/>|$)/, suppress: AST_GREP, stop: null, print: null };
+const YAML: Lang = { line: ["#"], quotes: "\"'", keyword: /^-?\s*[\w.-]+:(\s+\S+)?$/, suppress: AST_GREP, stop: null, print: null };
+const TOML: Lang = { line: ["#"], quotes: "\"'", keyword: /^\[[\w.-]+\]$|^[\w.-]+\s*=\s*\S/, suppress: AST_GREP, stop: null, print: null };
+const CSS: Lang = { line: [], block: C_BLOCK, quotes: "\"'", keyword: /^@(media|import|supports|keyframes)\b/, suppress: AST_GREP, stop: null, print: null };
+const HTML: Lang = { line: [], block: ["<!--", "-->"], quotes: '"', keyword: /^<\/?[a-zA-Z][\w-]*(\s|>|\/>|$)/, suppress: AST_GREP, stop: null, print: null };
 
 const LANGS: Record<string, Lang> = {
   ".ts": JS, ".tsx": JS, ".mts": JS, ".cts": JS, ".js": JS, ".jsx": JS, ".mjs": JS, ".cjs": JS,
@@ -218,13 +239,11 @@ function open(plan: string, rootArg: string): Context {
   if (!Array.isArray(record.receipts)) throw new ScanError(`the build file ${files.build} has no receipts list`);
   const receipts = record.receipts.filter(isObject);
   let baseRef = baselineRef;
-  for (let i = receipts.length - 1; i >= 0; i--) {
-    const r = receipts[i];
-    const after = refOf(r.after);
-    if ((r.event === "pass" || r.event === "fix" || r.event === "amend") && after !== null) {
-      baseRef = after;
-      break;
-    }
+  const last = receipts.findLast((r) => r.event === "pass" || r.event === "fix" || r.event === "amend");
+  if (last !== undefined) {
+    const after = refOf(last.after);
+    if (after === null) throw new ScanError(`the ${String(last.event)} receipt seq ${String(last.seq)} has no after-snapshot`);
+    baseRef = after;
   }
   return { v, root, inGit: v.isGitRoot(root), planDir: files.dir, baselineRef, baseRef, receipts };
 }
@@ -246,8 +265,60 @@ function loadSnapshot(ctx: Context, ref: Ref): Snapshot {
   }
   if (!isObject(manifest) || manifest.kind !== "silly-skills.build-state" || !Array.isArray(manifest.paths)) throw new ScanError(`the snapshot ${ref.snapshot} has an unknown manifest`);
   const rows = new Map<string, Row>();
-  for (const row of manifest.paths as Row[]) if (isObject(row) && typeof row.path === "string" && isObject(row.worktree)) rows.set(row.path, row);
-  return { location: ref.snapshot, dir, rows };
+  for (const row of manifest.paths as Row[]) {
+    if (!isObject(row) || typeof row.path !== "string" || !isObject(row.worktree)) continue;
+    if (!inside(row.path)) throw new ScanError(`the snapshot ${ref.snapshot} holds the path ${JSON.stringify(printable(row.path))}, which leaves the project`);
+    rows.set(row.path, row);
+  }
+  const includes = Array.isArray(manifest.includes) ? manifest.includes.filter((x): x is string => typeof x === "string") : [];
+  const bad = includes.find((x) => !inside(x));
+  if (bad !== undefined) throw new ScanError(`the snapshot ${ref.snapshot} includes ${JSON.stringify(printable(bad))}, which leaves the project`);
+  return { location: ref.snapshot, dir, rows, includes };
+}
+
+/** True for a relative path whose every component is a plain name, so it cannot leave the project or enter .git. */
+function inside(path: string): boolean {
+  const parts = path.split("/");
+  return !path.includes("\0") && parts[0] !== ".git" && parts.every((p) => p !== "" && p !== "." && p !== "..");
+}
+
+/** The kind of the entry at a path, or null when it is absent or a parent is not a real directory. */
+function entryKind(root: string, path: string): "file" | "dir" | "other" | null {
+  const parts = path.split("/");
+  let at = root;
+  for (const [i, part] of parts.entries()) {
+    at = join(at, part);
+    let st: ReturnType<typeof lstatSync>;
+    try {
+      st = lstatSync(at);
+    } catch {
+      return null;
+    }
+    if (i < parts.length - 1) {
+      if (!st.isDirectory()) return null;
+    } else return st.isFile() ? "file" : st.isDirectory() ? "dir" : "other";
+  }
+  return null;
+}
+
+/**
+ * The working-tree bytes of a path, or null when it is no regular file. Every
+ * parent must be a real directory and the file is opened without following a
+ * link, so a replaced directory or a link cannot widen what the scan reads.
+ */
+function readCurrent(root: string, path: string): Buffer | null {
+  if (entryKind(root, path) !== "file") return null;
+  let fd: number;
+  try {
+    fd = openSync(join(root, path), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    return fstatSync(fd).isFile() ? readFileSync(fd) : null;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** The bytes a snapshot holds for a path, or null when the path is no file there. */
@@ -261,74 +332,89 @@ function snapshotBytes(ctx: Context, snap: Snapshot, path: string): Buffer | nul
   }
 }
 
-function currentPaths(ctx: Context): string[] {
+/** The paths to compare: git's tracked and untracked ones, or a walk outside git, plus each file under a snapshot's explicit include. */
+function currentPaths(ctx: Context, includes: string[]): string[] {
   const found = new Set<string>();
+  const walk = (rel: string): void => {
+    for (const entry of readdirSync(rel === "" ? ctx.root : join(ctx.root, rel), { withFileTypes: true })) {
+      if (rel === "" && entry.name === ".git") continue;
+      const child = rel === "" ? entry.name : `${rel}/${entry.name}`;
+      if (entry.isDirectory()) walk(child);
+      else found.add(child);
+    }
+  };
   if (ctx.inGit) {
     const p = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: ctx.root, env: GIT_ENV, maxBuffer: 1024 * 1024 * 1024 });
     if (p.status !== 0) throw new ScanError("git ls-files failed");
     for (const path of p.stdout.toString("utf8").split("\0")) if (path !== "") found.add(path);
-  } else {
-    const walk = (rel: string): void => {
-      for (const entry of readdirSync(rel === "" ? ctx.root : join(ctx.root, rel), { withFileTypes: true })) {
-        if (entry.name === ".git") continue;
-        const child = rel === "" ? entry.name : `${rel}/${entry.name}`;
-        if (entry.isDirectory()) walk(child);
-        else found.add(child);
-      }
-    };
-    walk("");
+  } else walk("");
+  for (const include of includes) {
+    const kind = entryKind(ctx.root, include);
+    if (kind === "dir") walk(include);
+    else if (kind !== null) found.add(include);
   }
   return [...found];
 }
 
-function gitDiff(root: string, flags: string[], left: string, right: string): string {
-  const p = spawnSync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", ...flags, "--", left, right], {
+/** Runs git diff from a snapshot object to the given bytes, which git reads from its input, never from the project. */
+function gitDiff(root: string, flags: string[], left: string, current: Buffer | null): string {
+  const p = spawnSync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", ...flags, "--", left, current === null ? "/dev/null" : "-"], {
     cwd: root,
     env: GIT_ENV,
+    input: current ?? undefined,
     maxBuffer: 1024 * 1024 * 1024,
   });
   if (p.status !== 0 && p.status !== 1) throw new ScanError(`git diff failed: ${oneLine(p.stderr?.toString() ?? "")}`);
   return p.stdout.toString("utf8");
 }
 
+/** The line numbers of the added lines of a --unified=0 diff. A line counts by the hunk header's counts, so an added "+++" line is no file header. */
+function addedLines(diff: string): number[] {
+  const out: number[] = [];
+  let oldLeft = 0;
+  let newLeft = 0;
+  let next = 0;
+  for (const line of diff.split("\n")) {
+    if (oldLeft > 0 || newLeft > 0) {
+      if (line.startsWith("+")) {
+        out.push(next++);
+        newLeft--;
+      } else if (line.startsWith("-")) oldLeft--;
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
+      next = Number(hunk[2]);
+      newLeft = hunk[3] === undefined ? 1 : Number(hunk[3]);
+    }
+  }
+  return out;
+}
+
 /** Each compared path whose working-tree bytes differ from the base, with its sizes and the numbers of its new lines. */
-function compare(ctx: Context, base: Snapshot): Changed[] {
-  const paths = new Set<string>(currentPaths(ctx));
+function compare(ctx: Context, base: Snapshot, includes: string[]): Changed[] {
+  const paths = new Set<string>(currentPaths(ctx, includes));
   for (const [path, row] of base.rows) if (row.worktree.state === "file") paths.add(path);
   const out: Changed[] = [];
   for (const path of [...paths].sort(byPath)) {
-    if (leftOut(path, ctx.planDir)) continue;
-    const abs = join(ctx.root, path);
-    let isFile = false;
-    try {
-      isFile = lstatSync(abs).isFile();
-    } catch {
-      isFile = false;
-    }
-    const current = isFile ? readFileSync(abs) : null;
-    const baseSha = base.rows.get(path)?.worktree.state === "file" ? base.rows.get(path)?.worktree.sha256 : undefined;
+    if (!inside(path) || leftOut(path, ctx.planDir)) continue;
+    const current = readCurrent(ctx.root, path);
+    const layer = base.rows.get(path)?.worktree;
+    const baseSha = layer?.state === "file" ? layer.sha256 : undefined;
+    if (baseSha !== undefined && !/^[0-9a-f]{64}$/.test(baseSha)) throw new ScanError(`the snapshot ${base.location} names a bad object for ${printable(path)}`);
     if (current === null && baseSha === undefined) continue;
     if (current !== null && baseSha === ctx.v.sha256(current)) continue;
     const baseBytes = snapshotBytes(ctx, base, path);
     const left = baseSha === undefined ? "/dev/null" : join(base.dir, "objects", baseSha);
-    const right = current === null ? "/dev/null" : abs;
-    const numstat = gitDiff(ctx.root, ["--numstat"], left, right).split("\n")[0] ?? "";
+    const numstat = gitDiff(ctx.root, ["--numstat"], left, current).split("\n")[0] ?? "";
     const [a, r] = numstat.split("\t");
     if (a === "-" || r === "-") continue;
     const added = Number(a) || 0;
     const removed = Number(r) || 0;
-    if (added + removed === 0) continue;
-    const newLines: number[] = [];
-    if (current !== null) {
-      let next = 0;
-      for (const line of gitDiff(ctx.root, ["--unified=0"], left, right).split("\n")) {
-        const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-        if (hunk) next = Number(hunk[1]);
-        else if (next > 0 && line.startsWith("+") && !line.startsWith("+++")) newLines.push(next++);
-      }
-    }
+    const newLines = current === null || added === 0 ? [] : addedLines(gitDiff(ctx.root, ["--unified=0"], left, current));
     const { lang, markdown } = langOf(path, (current ?? baseBytes)?.toString("utf8") ?? null);
-    out.push({ path, lang, markdown, left, right, base: baseBytes, current, added, removed, newLines });
+    out.push({ path, lang, markdown, left, base: baseBytes, current, added, removed, newLines });
   }
   return out;
 }
@@ -336,7 +422,10 @@ function compare(ctx: Context, base: Snapshot): Changed[] {
 /* ── reading a file ──────────────────────────────────────────────────────── */
 
 type Kind = "blank" | "code" | "comment" | "directive" | "licence" | "shebang" | "heading";
-type Line = { text: string; kind: Kind; note: string };
+/** A line, with its code part (string contents masked) and its comment part. */
+type Line = { text: string; kind: Kind; note: string; code: string; comment: string };
+/** How a line meets block comments: inside one at its start, and inside one at its end. */
+type Edges = { startsInBlock: boolean; endsInBlock: boolean };
 
 function noteOf(text: string): string {
   return text
@@ -352,6 +441,66 @@ function splitLines(text: string): string[] {
   return text.split(/\r\n|\r|\n/);
 }
 
+/** The index of the quote that closes the string opened at `at`, or -1 when the line does not close it. */
+function stringEnd(text: string, at: number, quote: string): number {
+  for (let j = at + 1; j < text.length; j++) {
+    if (text[j] === "\\" && quote !== "'") j++;
+    else if (text[j] === quote) return j;
+  }
+  return -1;
+}
+
+/** A comment token counts at the start, after whitespace, or, for a slash token, after anything but a colon or a backslash. */
+function tokenAt(text: string, at: number, token: string): boolean {
+  if (!text.startsWith(token, at)) return false;
+  if (at === 0 || /\s/.test(text[at - 1])) return true;
+  return token.startsWith("/") || token.startsWith("<") ? !/[:\\/]/.test(text[at - 1]) : false;
+}
+
+/** Splits a line into its code part, with string contents masked, and its comment part, following block comments across lines. */
+function splitLine(text: string, lang: Lang, inBlock: boolean): { code: string; comment: string; endsInBlock: boolean } {
+  let code = "";
+  let comment = "";
+  let block = inBlock;
+  let i = 0;
+  const [open, close] = lang.block ?? ["", ""];
+  while (i < text.length) {
+    if (block) {
+      const end = text.indexOf(close, i);
+      if (end === -1) {
+        comment += text.slice(i);
+        break;
+      }
+      comment += text.slice(i, end + close.length);
+      i = end + close.length;
+      block = false;
+      continue;
+    }
+    const ch = text[i];
+    if (lang.quotes.includes(ch)) {
+      const end = stringEnd(text, i, ch);
+      if (end !== -1) {
+        code += `${ch}${"_".repeat(end - i - 1)}${ch}`;
+        i = end + 1;
+        continue;
+      }
+    }
+    if (open !== "" && tokenAt(text, i, open)) {
+      comment += open;
+      i += open.length;
+      block = true;
+      continue;
+    }
+    if (lang.line.some((token) => tokenAt(text, i, token))) {
+      comment += text.slice(i);
+      break;
+    }
+    code += ch;
+    i++;
+  }
+  return { code, comment, endsInBlock: block };
+}
+
 /** Sorts each line of a file into code, blank, comment, or a line that is not counted as a comment. */
 function classify(text: string, lang: Lang | null, markdown: boolean): Line[] {
   const lines: Line[] = [];
@@ -359,108 +508,105 @@ function classify(text: string, lang: Lang | null, markdown: boolean): Line[] {
     let fence = false;
     for (const t of splitLines(text)) {
       if (/^\s*(```|~~~)/.test(t)) fence = !fence;
-      lines.push({ text: t, kind: t.trim() === "" ? "blank" : !fence && /^#{1,6}\s/.test(t) ? "heading" : "code", note: "" });
+      lines.push({ text: t, kind: t.trim() === "" ? "blank" : !fence && /^#{1,6}\s/.test(t) ? "heading" : "code", note: "", code: t, comment: "" });
     }
     return lines;
   }
+  const edges: Edges[] = [];
   let inBlock = false;
   for (const [i, t] of splitLines(text).entries()) {
     const s = t.trim();
+    const startsInBlock = inBlock;
     let kind: Kind = "code";
+    let parts = { code: t, comment: "" };
     if (i === 0 && s.startsWith("#!")) kind = "shebang";
-    else if (s === "") kind = "blank";
-    else if (lang === null) kind = "code";
-    else if (inBlock) {
-      kind = "comment";
-      if (lang.block && s.includes(lang.block[1])) inBlock = false;
-    } else if (lang.block && s.startsWith(lang.block[0])) {
-      kind = "comment";
-      if (!s.slice(lang.block[0].length).includes(lang.block[1])) inBlock = true;
-    } else if (lang.line.some((token) => s.startsWith(token))) kind = "comment";
+    else if (lang !== null) {
+      const split = splitLine(t, lang, inBlock);
+      inBlock = split.endsInBlock;
+      parts = split;
+      if (s === "") kind = "blank";
+      else if (split.code.trim() === "") kind = "comment";
+    } else if (s === "") kind = "blank";
     const note = kind === "comment" ? noteOf(s) : "";
     if (kind === "comment" && lang !== null && (DIRECTIVE.test(note) || lang.suppress.test(note))) kind = "directive";
-    lines.push({ text: t, kind, note });
+    lines.push({ text: t, kind, note, ...parts });
+    edges.push({ startsInBlock, endsInBlock: inBlock });
   }
-  const head: number[] = [];
-  for (const [i, line] of lines.entries()) {
-    if (line.kind === "code") break;
-    if (line.kind === "comment") head.push(i);
-  }
-  if (head.some((i) => LICENCE.test(lines[i].text))) for (const i of head) lines[i].kind = "licence";
+  markLicence(lines, edges, lang);
   return lines;
 }
 
-/** Where the comment of a code line starts, or -1. A token counts only at the start or after whitespace, so a URL or a string does not. */
-function commentStart(text: string, lang: Lang): number {
-  const marks = [...lang.line, ...(lang.block ? [lang.block[0]] : [])];
-  let at = -1;
-  for (const mark of marks) {
-    let from = 0;
-    for (;;) {
-      const i = text.indexOf(mark, from);
-      if (i === -1) break;
-      if (i === 0 || /\s/.test(text[i - 1])) {
-        if (at === -1 || i < at) at = i;
-        break;
-      }
-      from = i + 1;
+/**
+ * Marks the licence header: each comment group before the first code line
+ * that names a licence, copyright, or SPDX. A group is one block comment, or
+ * line comments in a row, so a later comment keeps its kind.
+ */
+function markLicence(lines: Line[], edges: Edges[], lang: Lang | null): void {
+  if (lang === null) return;
+  const isComment = (line: Line): boolean => line.kind === "comment" || line.kind === "directive";
+  const viaLine = (i: number): boolean => !edges[i].startsInBlock && lang.line.some((token) => lines[i].text.trim().startsWith(token));
+  let group: number[] = [];
+  const close = (): void => {
+    if (group.some((i) => LICENCE.test(lines[i].text))) for (const i of group) if (lines[i].kind === "comment") lines[i].kind = "licence";
+    group = [];
+  };
+  for (const [i, line] of lines.entries()) {
+    if (line.kind === "code") break;
+    if (!isComment(line)) {
+      if (!edges[i].startsInBlock) close();
+      continue;
     }
+    const joins = group.length > 0 && (edges[i].startsInBlock || (viaLine(i) && viaLine(group[group.length - 1]) && i === group[group.length - 1] + 1));
+    if (!joins) close();
+    group.push(i);
   }
-  return at;
-}
-
-function commentPart(line: Line, lang: Lang): string {
-  if (line.kind === "comment" || line.kind === "directive" || line.kind === "licence") return line.text;
-  const at = commentStart(line.text, lang);
-  return at === -1 ? "" : line.text.slice(at);
-}
-
-function codePart(line: Line, lang: Lang): string {
-  const at = commentStart(line.text, lang);
-  return at === -1 ? line.text : line.text.slice(0, at);
+  close();
 }
 
 const isRule = (w: string): boolean => /^[\w@/.:-]+,?$/.test(w) && (/[/_.@\d:-]/.test(w) || /[a-z][A-Z]/.test(w));
 
-/** True when the text after a suppression holds a reason: three words or more after its rule names. */
-function hasReason(rest: string): boolean {
-  const s = rest
-    .replace(/(\*\/|-->)\s*$/, "")
-    .replace(/^\s*[[(][^\])]*[\])]+/, "")
-    .replace(/^:[\w@/.,-]+/, "")
-    .replace(/^\s*:/, "");
-  const words = s.trim().split(/\s+/).filter(Boolean);
-  let i = 0;
-  while (i < words.length) {
-    const w = words[i];
-    if (SEPARATOR.test(w) || w.endsWith(":")) {
-      i++;
-      break;
-    }
-    if (!isRule(w)) break;
-    i++;
-  }
-  if (i < words.length && SEPARATOR.test(words[i])) i++;
-  return words.slice(i).filter((w) => /\p{L}/u.test(w)).length >= 3;
+/** Drops a comma-separated rule list from the front: its first name, and one more after each name that ends with a comma. */
+function dropList(words: string[]): string[] {
+  if (words.length === 0 || SEPARATOR.test(words[0])) return words;
+  let i = 1;
+  while (i < words.length && words[i - 1].endsWith(",")) i++;
+  return words.slice(i);
+}
+
+/**
+ * True when the text after a suppression holds a reason: three words or more
+ * after its rule names. The rule names follow each directive's own syntax.
+ */
+function hasReason(directive: string, rest: string): boolean {
+  const s = rest.replace(/(\*\/|-->)\s*$/, "");
+  const split = (x: string): string[] => x.trim().split(/\s+/).filter(Boolean);
+  let words: string[];
+  if (directive.startsWith("@ts-")) words = split(s);
+  else if (directive.startsWith("eslint-")) words = dropList(split(s));
+  else if (directive.startsWith("biome-")) {
+    const all = split(s);
+    const colon = all.findIndex((w) => w.endsWith(":"));
+    words = colon === -1 ? [] : all.slice(colon + 1);
+  } else if (/^type:/.test(directive)) words = split(s.replace(/^\[[^\]]*\]/, ""));
+  else if (directive.startsWith("swiftlint:")) {
+    const all = split(s);
+    let i = 0;
+    while (i < all.length && isRule(all[i])) i++;
+    words = all.slice(i);
+  } else words = /^\s*:/.test(s) ? dropList(split(s.replace(/^\s*:/, ""))) : split(s);
+  if (words.length > 0 && SEPARATOR.test(words[0])) words = words.slice(1);
+  return words.filter((w) => /\p{L}/u.test(w)).length >= 3;
 }
 
 function suppressionAt(lines: Line[], i: number, lang: Lang): boolean {
   const line = lines[i];
-  let rest: string | null = null;
-  const part = commentPart(line, lang);
-  const found = lang.suppress.exec(part);
-  if (found) rest = part.slice(found.index + found[0].length);
-  else if (lang.attribute) {
-    const attr = lang.attribute.exec(line.text);
-    if (attr) {
-      const after = line.text.slice(attr.index + attr[0].length);
-      const at = commentStart(after, lang);
-      rest = at === -1 ? "" : after.slice(at);
-    }
-  }
-  if (rest === null) return false;
+  let found: { directive: string; rest: string } | null = null;
+  const hit = lang.suppress.exec(line.comment);
+  if (hit) found = { directive: hit[1] ?? hit[0], rest: line.comment.slice(hit.index + hit[0].length) };
+  else if (lang.attribute?.test(line.code)) found = { directive: "allow", rest: line.comment };
+  if (found === null) return false;
   const above = i > 0 ? lines[i - 1] : null;
-  return !(hasReason(rest) || above?.kind === "comment");
+  return !(hasReason(found.directive, found.rest) || above?.kind === "comment");
 }
 
 const emojiSite = (line: Line): boolean => line.kind === "comment" || line.kind === "directive" || line.kind === "licence" || line.kind === "heading";
@@ -474,19 +620,21 @@ function profile(lines: Line[], lang: Lang | null): Profile {
     if (line.kind !== "blank") p.nonBlank++;
     if (line.kind === "comment") p.comments++;
     if (emojiSite(line) && EMOJI.test(line.text)) p.emoji = true;
-    if (lang?.print && line.kind === "code" && lang.print.test(codePart(line, lang))) p.prints = true;
+    if (lang?.print && line.kind === "code" && lang.print.test(line.code)) p.prints = true;
   }
   return p;
 }
 
 /* ── the scan ────────────────────────────────────────────────────────────── */
 
-type Prepared = { ctx: Context; changed: Changed[] };
+type Prepared = { ctx: Context; baseline: Snapshot; changed: Changed[] };
 
 function prepare(plan: string, root: string, build: boolean): Prepared {
   const ctx = open(plan, root);
-  const base = loadSnapshot(ctx, build ? ctx.baselineRef : ctx.baseRef);
-  return { ctx, changed: compare(ctx, base) };
+  const baseline = loadSnapshot(ctx, ctx.baselineRef);
+  const base = build ? baseline : loadSnapshot(ctx, ctx.baseRef);
+  const includes = [...new Set([...baseline.includes, ...base.includes])];
+  return { ctx, baseline, changed: compare(ctx, base, includes) };
 }
 
 function fileHits(c: Changed, baseline: Snapshot, ctx: Context, neighbours: (path: string, lang: Lang) => Profile): Hit[] {
@@ -513,8 +661,7 @@ function fileHits(c: Changed, baseline: Snapshot, ctx: Context, neighbours: (pat
       share = n.nonBlank === 0 ? 0.1 : n.comments / n.nonBlank;
     }
     const comments = c.newLines.filter((n) => at(n)?.kind === "comment");
-    const nonBlank = c.newLines.filter((n) => at(n) !== undefined && at(n)?.kind !== "blank");
-    const limit = Math.ceil(share * nonBlank.length - 1e-9) + 2;
+    const limit = Math.ceil(share * c.newLines.length - 1e-9) + 2;
     if (comments.length > limit) hit(comments[limit], "comment-share", `${comments.length} new comment lines, the limit is ${limit}; cut the comments that repeat the code`);
     const printsAllowed = baseProfile !== null ? baseProfile.prints : neighbours(c.path, lang).prints;
     for (const n of c.newLines) {
@@ -523,7 +670,7 @@ function fileHits(c: Changed, baseline: Snapshot, ctx: Context, neighbours: (pat
       if (line.kind === "comment" && NARRATION.test(line.note)) hit(n, "narration", "describe the code, not the change");
       if (suppressionAt(lines, n - 1, lang)) hit(n, "suppression", "fix the cause, or give a reason of three words or more");
       if (line.kind === "code") {
-        const code = codePart(line, lang);
+        const code = line.code;
         if (lang.stop?.test(code)) hit(n, "debug", "remove the debugger or breakpoint call");
         else if (lang.print?.test(code) && !printsAllowed) hit(n, "debug", "remove the print call; this file had none");
       }
@@ -560,8 +707,7 @@ function fileHits(c: Changed, baseline: Snapshot, ctx: Context, neighbours: (pat
  * run. It checks no commit message.
  */
 export function scan(plan: string, options: { root?: string; build?: boolean } = {}): ScanResult {
-  const { ctx, changed } = prepare(plan, options.root ?? ".", options.build === true);
-  const baseline = loadSnapshot(ctx, ctx.baselineRef);
+  const { ctx, baseline, changed } = prepare(plan, options.root ?? ".", options.build === true);
   const cache = new Map<string, Profile>();
   const neighbours = (path: string, lang: Lang): Profile => {
     const dir = dirname(path);
@@ -586,14 +732,15 @@ export function scan(plan: string, options: { root?: string; build?: boolean } =
   const counts = Object.fromEntries(SIGNALS.map((s) => [s, hits.filter((h) => h.signal === s).length])) as Record<Signal, number>;
   const lines = changed.reduce((sum, c) => sum + c.added + c.removed, 0);
   const size: Size = { lines, files: changed.length, large: lines > 400 || changed.length > 10 };
-  const kept: { todo: string; note: string }[] = [];
+  const kept: ScanResult["kept"] = [];
+  const unchecked: ScanResult["unchecked"] = [];
   for (const r of ctx.receipts) {
-    const checks = Array.isArray(r.checks) ? r.checks : [];
-    if (checks.some((c) => isObject(c) && c.id === "slop" && typeof c.observed === "string" && /^\d+ kept\b/.test(c.observed))) {
-      kept.push({ todo: String(r.todo), note: oneLine(String(r.note ?? "")) });
-    }
+    if (r.event !== "pass" && r.event !== "fix") continue;
+    const slop = (Array.isArray(r.checks) ? r.checks : []).find((c) => isObject(c) && c.id === "slop");
+    if (!isObject(slop) || typeof slop.observed !== "string") unchecked.push({ todo: String(r.todo), event: String(r.event), seq: Number(r.seq) });
+    else if (/^\d+ kept\b/.test(slop.observed)) kept.push({ todo: String(r.todo), note: oneLine(String(r.note ?? "")) });
   }
-  return { hits, counts, size, kept };
+  return { hits, counts, size, kept, unchecked };
 }
 
 /** The hits of a commit message: its subject form and length, its body, and any emoji. */
@@ -641,7 +788,7 @@ function diffOutput(prepared: Prepared): string[] {
       leftFiles = order.length - i;
       break;
     }
-    const text = gitDiff(prepared.ctx.root, [], c.left, c.right).split("\n");
+    const text = gitDiff(prepared.ctx.root, [], c.left, c.current).split("\n");
     const start = text.findIndex((l) => l.startsWith("@@"));
     const body = start === -1 ? [] : text.slice(start).filter((l, j, all) => !(j === all.length - 1 && l === ""));
     const total = body.filter((l) => /^[+-]/.test(l)).length;
@@ -714,7 +861,10 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
   }
   const inMessage = args.message === undefined ? [] : messageHits(args.message);
   for (const line of report([...inMessage, ...result.hits], result.size, args.keep)) write(line);
-  if (args.build) for (const k of result.kept) write(`kept ${k.todo}: ${k.note}`);
+  if (args.build) {
+    for (const k of result.kept) write(`kept ${k.todo}: ${k.note}`);
+    for (const u of result.unchecked) write(`unchecked ${u.todo}: its ${u.event} receipt, seq ${u.seq}, has no slop check, so its hits are not known`);
+  }
   if (inMessage.length > 0) return 1;
   return result.hits.length > 0 && !args.keep ? 1 : 0;
 }

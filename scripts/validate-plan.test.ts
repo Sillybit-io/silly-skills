@@ -3688,6 +3688,13 @@ describe("record-receipt", () => {
     expect(result.unresolvedAction).toContain("needs a credential");
   });
 
+  test("record-receipt refuses a caller's slop check on a block and a recovery, and keeps their other checks", () => {
+    const { root } = buildScenario({ stopAfter: "T0" });
+    for (const event of ["block", "recovery"]) expect(refused(root, "T1", event, ...arg("slop"), ...NOTE("kept"))).toContain('the check "slop" is written by this command');
+    expect(call(root, "T1", "block", ...arg("lint"), ...NOTE("needs a credential")).code).toBe(0);
+    expect(recorded(root)[1].checks.map((c: { id: string }) => c.id)).toEqual(["lint"]);
+  });
+
   test("record-receipt records a broken assumption as a block, and resume stops at that todo", () => {
     const receiptsDoc = readFileSync(join(repo, "skills/planning/plan-builder/references/receipts.md"), "utf8");
     expect(receiptsDoc).toContain("note starts `assumption A<n> broken:`");

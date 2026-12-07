@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { scan as scanExport } from "../../skills/planning/plan-builder/scripts/slop-scan.ts";
@@ -42,8 +42,8 @@ function put(root: string, path: string, content: string | Buffer): void {
   writeFileSync(join(root, path), content);
 }
 
-function capture(root: string, label: string, carry: Ref[] = []): Ref {
-  const args = [CAPTURE, PLAN, "--root", root, "--output", `${RUN}/${label}`, "--run-id", "run", ...carry.flatMap((c) => ["--carry", c.snapshot])];
+function capture(root: string, label: string, carry: Ref[] = [], include: string[] = []): Ref {
+  const args = [CAPTURE, PLAN, "--root", root, "--output", `${RUN}/${label}`, "--run-id", "run", ...carry.flatMap((c) => ["--carry", c.snapshot]), ...include.flatMap((i) => ["--include", i])];
   const p = spawnSync("bun", args, { cwd: root, env: ENV, encoding: "utf8" });
   if (p.status !== 0) throw new Error(`capture: ${p.stdout}${p.stderr}`);
   const out = JSON.parse(p.stdout);
@@ -55,7 +55,7 @@ function writeBuild(root: string, baseline: Ref, receipts: unknown[] = []): void
   put(root, BUILD, `# Build: fixture\n\n\`\`\`json\n${JSON.stringify(record, null, 2)}\n\`\`\`\n`);
 }
 
-function project(files: Record<string, string | Buffer> = {}): { root: string; baseline: Ref } {
+function project(files: Record<string, string | Buffer> = {}, include: string[] = []): { root: string; baseline: Ref } {
   const root = mkdtempSync(join(tmpdir(), "slop-scan-"));
   dirs.push(root);
   git(root, "init", "-q", "-b", "main");
@@ -65,7 +65,7 @@ function project(files: Record<string, string | Buffer> = {}): { root: string; b
   for (const [path, content] of Object.entries(files)) put(root, path, content);
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "chore(fixture): start");
-  const baseline = capture(root, "baseline");
+  const baseline = capture(root, "baseline", [], include);
   writeBuild(root, baseline);
   return { root, baseline };
 }
@@ -300,6 +300,95 @@ describe("slop-scan", () => {
     rmSync(join(root, BUILD));
     expect(() => scanExport(PLAN, { root })).toThrow("no build file");
   });
+
+  test("a path under a directory replaced by a link reads as absent, in every output", () => {
+    const { root } = project({ "lib/a.ts": text(...APP) });
+    const outside = mkdtempSync(join(tmpdir(), "slop-outside-"));
+    dirs.push(outside);
+    put(outside, "a.ts", text(...APP, "// Added OUTSIDE_WORD"));
+    rmSync(join(root, "lib"), { recursive: true });
+    symlinkSync(outside, join(root, "lib"));
+    for (const args of [[], ["--build"], ["--build", "--diff"], ["--message", "feat(app): move lib"]]) {
+      expect(scan(root, ...args).out.join("\n")).not.toContain("OUTSIDE_WORD");
+    }
+    expect(scan(root)).toEqual({ code: 0, out: ["slop: clean — 3 changed lines, 1 files"] });
+  });
+
+  test("a last pass receipt with no after-snapshot: exit 2 by itself, not run with --message", () => {
+    const { root, baseline } = project({ "src/app.ts": text(...APP) });
+    put(root, "src/app.ts", text(...APP, "export const a = 1;"));
+    writeBuild(root, baseline, [{ seq: 2, todo: "T1", event: "pass", before: baseline, after: null, checks: [], note: "" }]);
+    expect(scan(root)).toEqual({ code: 2, out: ["error: the pass receipt seq 2 has no after-snapshot"] });
+    expect(scan(root, "--message", "feat(app): add a value")).toEqual({ code: 0, out: ["slop: not run — the pass receipt seq 2 has no after-snapshot"] });
+  });
+
+  test("--build names a pass with no slop check, and reads kept hits only from passes and fixes", () => {
+    const { root, baseline } = project({ "src/app.ts": text(...APP) });
+    put(root, "src/app.ts", text(...APP, "export const a = 1;"));
+    const t1 = capture(root, "2-T1", [baseline]);
+    const slop = { id: "slop", command: "slop-scan", exit: 0, expectedExit: 0, passed: true, observed: "1 kept; 1 changed lines, 1 files" };
+    writeBuild(root, baseline, [
+      { seq: 2, todo: "T1", event: "pass", before: baseline, after: t1, checks: [], note: "" },
+      { seq: 3, todo: "T2", event: "block", before: t1, after: t1, checks: [slop], note: "a block keeps nothing" },
+    ]);
+    expect(scan(root, "--build")).toEqual({
+      code: 0,
+      out: ["slop: clean — 1 changed lines, 1 files", "unchecked T1: its pass receipt, seq 2, has no slop check, so its hits are not known"],
+    });
+  });
+
+  test("a file under an explicit include and a new empty file are counted", () => {
+    const { root } = project({ ".gitignore": "generated/\n", "generated/keep.ts": text(...APP), "src/app.ts": text(...APP) }, ["generated"]);
+    put(root, "generated/out.ts", text("export const a = 1;", "export const b = 2;"));
+    put(root, "src/empty.ts", "");
+    expect(scan(root)).toEqual({ code: 0, out: ["slop: clean — 2 changed lines, 2 files"] });
+  });
+
+  test("an added line that starts with ++ is a new line, not a file header", () => {
+    const { root } = project({ "src/counter.ts": text("let count = 0;") });
+    put(root, "src/counter.ts", text("let count = 0;", "++count;", "// Added validation"));
+    expect(hits(scan(root).out)).toEqual(["src/counter.ts:3 narration"]);
+  });
+
+  test("a block comment opened after code is a comment, and the licence exemption ends with its header", () => {
+    const { root } = project({ "src/app.ts": text(...APP), "src/head.ts": text("// SPDX-License-Identifier: MIT", "", ...APP) });
+    put(root, "src/app.ts", text(...APP, "export const a = 1; /* the value", "   Added validation", "*/"));
+    put(root, "src/head.ts", text("// SPDX-License-Identifier: MIT", "", "// Added validation", ...APP));
+    put(root, "src/lic.ts", text("// Copyright 2026 Fixture", "// Changed terms apply; see the licence file", ...APP));
+    expect(hits(scan(root).out)).toEqual(["src/app.ts:5 narration", "src/head.ts:3 narration"]);
+  });
+
+  test("suppression: an eslint rule list alone is no reason, a list with a reason after -- is", () => {
+    const { root } = project({ "src/app.ts": text(...APP) });
+    put(root, "src/app.ts", text(...APP, "// eslint-disable-next-line eqeqeq, curly, complexity", "export const a = 1;"));
+    expect(hits(scan(root).out)).toEqual(["src/app.ts:4 suppression"]);
+    put(root, "src/app.ts", text(...APP, "// eslint-disable-next-line eqeqeq, curly -- the input is trusted here", "export const a = 1;"));
+    expect(scan(root).code).toBe(0);
+  });
+
+  test("dead-code: comment lines that open with a keyword of the language, with no closing mark", () => {
+    const { root } = project({ "tool.py": text("def pick(items):", "    return items[0]") });
+    put(root, "tool.py", text("def pick(items):", "    # return first", "    # return second", "    return items[0]"));
+    expect(hits(scan(root).out)).toEqual(["tool.py:2 dead-code"]);
+    put(root, "tool.py", text("def pick(items):", "    # Returns the first item", "    # of the list given.", "    return items[0]"));
+    expect(scan(root).code).toBe(0);
+  });
+
+  test("comment-share multiplies the baseline share by every new line, blank ones included", () => {
+    const { root } = project({ "src/app.ts": text("// names the start", "export const start = 1;") });
+    const lines = (comments: number, blanks: number): string[] => {
+      const out: string[] = [];
+      for (let i = 0; i < comments; i++) out.push(`// keeps note ${i} here`, ...(i < blanks ? [""] : []));
+      for (let i = comments; i < blanks; i++) out.push("");
+      return out;
+    };
+    put(root, "src/app.ts", text("// names the start", "export const start = 1;", ...lines(8, 10)));
+    expect(scan(root).code).toBe(0);
+    put(root, "src/app.ts", text("// names the start", "export const start = 1;", ...lines(11, 7)));
+    expect(scan(root).code).toBe(0);
+    put(root, "src/app.ts", text("// names the start", "export const start = 1;", ...lines(12, 6)));
+    expect(hits(scan(root).out)).toEqual(["src/app.ts:20 comment-share"]);
+  });
 });
 
 describe("slop-scan chained to git commit", () => {
@@ -318,6 +407,18 @@ describe("slop-scan chained to git commit", () => {
     put(root, "src/app.ts", text(...APP, "debugger;"));
     const r = chain(root, "feat(app): add a stop");
     expect([r.code, r.moved]).toEqual([1, false]);
+  });
+
+  test("a debugger in a one-line function holds the commit, a print inside a string does not", () => {
+    const { root } = project({ "src/app.ts": text(...APP), "main.go": text("package main") });
+    put(root, "src/app.ts", text(...APP, "export function stop(): void { debugger; }"));
+    const held = chain(root, "feat(app): add a stop");
+    expect([held.code, held.moved]).toEqual([1, false]);
+    expect(held.out).toContain("src/app.ts:4 debug");
+    put(root, "src/app.ts", text(...APP, `export const sample = "${PRINT}(value)";`));
+    put(root, "main.go", text("package main", "", 'var sample = "fmt.Println(x)"'));
+    const landed = chain(root, "feat(app): add the samples");
+    expect([landed.code, landed.moved]).toEqual([0, true]);
   });
 
   test("a missing build file lets the commit land", () => {

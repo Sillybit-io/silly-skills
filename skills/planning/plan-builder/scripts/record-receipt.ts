@@ -628,8 +628,8 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
 
   const parts = args.event === "amend" ? amendRefusals(v, args, loaded) : refusal(v, args, loaded);
   if ("reason" in parts) return refuse(parts.reason);
+  if (args.checks.some((c) => c.id === "slop")) return refuse('the check "slop" is written by this command; do not pass it with --check');
   if (args.event === "pass" || args.event === "fix") {
-    if (parts.checks.some((c) => c.id === "slop")) return refuse('the check "slop" is written by this command; do not pass it with --check');
     const slop = slopCheck(args, loaded, runScan);
     if ("reason" in slop) return refuse(slop.reason);
     parts.checks.push(slop);
