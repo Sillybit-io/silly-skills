@@ -1,0 +1,90 @@
+# Install the git hooks once per clone with `bun --bun lefthook install`. An agent never
+# runs it. Read first what it changes: it writes pre-commit and commit-msg into
+# git's hooks directory, moves a hook file it did not write to <name>.old,
+# replaces one it wrote before, edits included, and deletes
+# .github/hooks/lefthook.json. Save what is yours first. When core.hooksPath is
+# set, it refuses: other repositories may share that directory, so check with
+# whoever set it before you add a flag that writes there or unsets it.
+
+glob_matcher: doublestar
+no_auto_install: true
+assert_lefthook_installed: true
+output:
+  - failure
+
+pre-commit:
+  fail_on_changes: always
+  exclude:
+    - "docs/plans/**"
+  jobs:
+    - name: branch
+      run: >-
+        [ -z "$CI" ] || exit 0;
+        branch=$(git symbolic-ref -q --short HEAD) || exit 0;
+        case "$branch" in main|master) printf '%s\n' "Commit on $branch refused: the default branch takes no direct commits. Fix: git switch -c <type>/<kebab-name>, then commit there"; exit 1;; esac;
+        printf '%s\n' "$branch" | grep -Eq '^((build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)/[a-z0-9]+(-[a-z0-9]+)*|(claude|cursor)/.+|worktree-.+)$' && exit 0;
+        printf '%s\n' "Branch name $branch refused: it is not <type>/<kebab-name>, claude/<name>, cursor/<name>, or worktree-<name>. Fix: git branch -m <type>/<kebab-name>, with a type from build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test"; exit 1
+    - name: guard-paths
+      run: >-
+        fail=0;
+        for f in {staged_files}; do name=${f##*/};
+        case "$name" in .env.example) ;; .env|.env.*) printf '%s\n' "$f refused: an env file. Fix: keep it out of git with git rm --cached -- $f, and list its keys in .env.example"; fail=1;; esac;
+        case "/$f" in */dist/*|*/build/*|*/out/*|*/target/*) printf '%s\n' "$f refused: build output. Fix: keep it out of git with git rm --cached -- $f, and ignore its directory"; fail=1;; esac;
+        case "$f" in */*) ;; *.[Pp][Nn][Gg]|*.[Jj][Pp][Gg]|*.[Jj][Pp][Ee][Gg]|*.[Gg][Ii][Ff]|*.[Ww][Ee][Bb][Pp]|*.[Bb][Mm][Pp]) printf '%s\n' "$f refused: an image at the repository root. Fix: move it into a folder, such as docs/, with git mv -- $f docs/$f"; fail=1;; esac;
+        done; exit $fail
+    - name: guard-size
+      run: >-
+        fail=0;
+        for f in {staged_files}; do size=$(git cat-file -s ":0:$f" 2>/dev/null) || continue;
+        [ "$size" -le 2097152 ] || { printf '%s\n' "$f refused: its blob is $size bytes, over the 2097152-byte (2 MB) limit. Fix: keep it out of git with git rm --cached -- $f, and store it outside the repository"; fail=1; };
+        done; exit $fail
+    - name: biome
+      glob: "**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,json,jsonc}"
+      run: out=$(bun --bun biome check --no-errors-on-unmatched --error-on-warnings {staged_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
+    - name: ast-grep
+      glob: "**/*.{ts,cts,mts,md,markdown}"
+      run: out=$(bun --bun ast-grep scan {staged_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
+
+commit-msg:
+  jobs:
+    - name: commit-message
+      run: |
+        subject=$(sed -n '1p' {1})
+        if printf '%s\n' "$subject" | grep -Eq '^((build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([^()]+\))?!?: [^ ]|Merge |Revert "|(fixup|squash|amend)! )'; then exit 0; fi
+        printf '%s\n' "Commit subject refused: $subject" 'Fix: write the subject as type(scope): summary, with a type from build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test'
+        exit 1
+
+check:
+  fail_on_changes: always
+  exclude:
+    - "docs/plans/**"
+  jobs:
+    - name: guard-paths
+      run: >-
+        fail=0;
+        for f in {all_files}; do name=${f##*/};
+        case "$name" in .env.example) ;; .env|.env.*) printf '%s\n' "$f refused: an env file. Fix: keep it out of git with git rm --cached -- $f, and list its keys in .env.example"; fail=1;; esac;
+        case "/$f" in */dist/*|*/build/*|*/out/*|*/target/*) printf '%s\n' "$f refused: build output. Fix: keep it out of git with git rm --cached -- $f, and ignore its directory"; fail=1;; esac;
+        case "$f" in */*) ;; *.[Pp][Nn][Gg]|*.[Jj][Pp][Gg]|*.[Jj][Pp][Ee][Gg]|*.[Gg][Ii][Ff]|*.[Ww][Ee][Bb][Pp]|*.[Bb][Mm][Pp]) printf '%s\n' "$f refused: an image at the repository root. Fix: move it into a folder, such as docs/, with git mv -- $f docs/$f"; fail=1;; esac;
+        done; exit $fail
+    - name: guard-size
+      run: >-
+        fail=0;
+        for f in {all_files}; do size=$(git cat-file -s ":0:$f" 2>/dev/null) || continue;
+        [ "$size" -le 2097152 ] || { printf '%s\n' "$f refused: its blob is $size bytes, over the 2097152-byte (2 MB) limit. Fix: keep it out of git with git rm --cached -- $f, and store it outside the repository"; fail=1; };
+        done; exit $fail
+    - name: biome
+      glob: "**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,json,jsonc}"
+      run: out=$(bun --bun biome check --no-errors-on-unmatched --error-on-warnings {all_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
+    - name: ast-grep
+      glob: "**/*.{ts,cts,mts,md,markdown}"
+      run: out=$(bun --bun ast-grep scan {all_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code
+
+fix:
+  files: git ls-files --modified --others --exclude-standard --deduplicate
+  exclude:
+    - "docs/plans/**"
+  jobs:
+    - name: biome
+      glob: "**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,json,jsonc}"
+      run: bun --bun biome check --write --no-errors-on-unmatched {files}

@@ -7,10 +7,13 @@
     "test": "bun test",
     "lint": "bun --bun markdownlint-cli2",
     "bump-skill": "bun scripts/bump-skill-version.ts",
-    "prepare-release": "bun scripts/prepare-release.ts"
+    "prepare-release": "bun scripts/prepare-release.ts",
+    "check": "bun --bun lefthook run check",
+    "fix": "bun --bun lefthook run fix"
   },
   "devDependencies": {
     "@ast-grep/cli": "0.51.3",
+    "@biomejs/biome": "2.6.10",
     "lefthook": "2.2.4",
     "markdownlint-cli2": "0.24.2"
   },
