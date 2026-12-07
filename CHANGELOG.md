@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The Release workflow runs `bun install --frozen-lockfile` before its checks, as CI does. Without it, the tests that run the pinned `ast-grep` and `lefthook` binaries failed, and no release could be cut.
 - `bun install` from the lockfile no longer runs `lefthook install` in this repository. Bun 1.4.3 ran `lefthook`'s install script there despite an empty `trustedDependencies`, so `bunfig.toml` now sets `install.ignoreScripts = true`. `SECURITY-REVIEW.md` records the correction.
 
 ## [1.4.0] - 2026-11-30
