@@ -9,6 +9,9 @@
  * skill-count test are updated, without hiding a real catalogue failure: the
  * full `bun run validate` still checks those.
  *
+ * The `suggested effort` test checks each planning skill's suggested effort
+ * against its docs/personas.md row and its persona's OpenCode model variant.
+ *
  * The two `reviewed replies` tests check that the approved replies of
  * plan-review and plan-loop tell the owner to start the build in a new session.
  *
@@ -19,6 +22,13 @@
  * way and check that it names the writer, the reviewer, the block and amend
  * receipts, and the checkpoint.
  *
+ * The `owner check example` test parses the worked example in plan-writer's
+ * owner-checks reference and checks the check ids its pass receipt needs.
+ *
+ * The `fix-induced example` test copies the `Exact text:` of the fix-induced
+ * example blocker in plan-review's evidence gate into a fixture todo, and
+ * checks that the plan still validates without the QA part the fix removed.
+ *
  * Two more `plan-builder` tests find the new-build step by its label and check
  * that it reaches the Branch section before the baseline, and check that each
  * reply block of a branch stop is found once in the skill and not in a copy
@@ -26,10 +36,12 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CATEGORIES, FOOTER, validate } from "./validate.ts";
+import { parsePlan, requiredCheckIds, validatePlan } from "./validate-plan.ts";
+import { CATEGORIES, FOOTER, parseFrontmatter, validate } from "./validate.ts";
 
 const repo = join(import.meta.dir, "..");
 const dirs: string[] = [];
@@ -125,6 +137,61 @@ describe("planning packages", () => {
   }
 });
 
+/** Each planning SKILL.md body's size in UTF-8 bytes before the review-convergence build, plus its budget. */
+const BODY_BYTE_CAPS: Record<string, number> = {
+  "plan-review": 25377 + 1800, // budget: 1800 bytes
+  "plan-writer": 39703 + 1500, // budget: 1500 bytes
+  "plan-builder": 20611 + 900, // budget: 900 bytes
+  "plan-loop": 9317 + 300, // budget: 300 bytes
+  "plan-result-review": 14682 + 0, // budget: none
+  "plan-scout": 8284 + 0, // budget: none
+};
+
+describe("SKILL.md byte budget", () => {
+  for (const [skill, cap] of Object.entries(BODY_BYTE_CAPS)) {
+    test(`${skill}: SKILL.md body stays within its byte budget`, () => {
+      const text = readFileSync(join(repo, "skills/planning", skill, "SKILL.md"), "utf8");
+      const body = text.slice(text.indexOf("\n---", 3) + 4);
+      const bytes = Buffer.byteLength(body, "utf8");
+      expect({ skill, bytes, cap, withinCap: bytes <= cap }).toEqual({ skill, bytes, cap, withinCap: true });
+    });
+  }
+});
+
+/**
+ * Compares each planning skill's `metadata.suggested-effort` with its row in
+ * docs/personas.md's suggested-model table and with the `#<variant>` its
+ * persona's OpenCode model carries. A skill without an effort has `none set`
+ * in its row and no variant. Returns one line per difference.
+ */
+function effortDifferences(): string[] {
+  const rows = new Map<string, string>();
+  for (const line of readFileSync(join(repo, "docs/personas.md"), "utf8").split(/\r?\n/)) {
+    const row = /^\| (plan-[a-z-]+) \| [^|]+ \| ([^|]+) \|$/.exec(line);
+    if (row) rows.set(row[1], row[2].trim());
+  }
+  const differences: string[] = [];
+  const planning = readdirSync(join(repo, "skills/planning")).filter((n) => existsSync(join(repo, "skills/planning", n, "SKILL.md")));
+  for (const skill of planning.sort()) {
+    const lines = readFileSync(join(repo, "skills/planning", skill, "SKILL.md"), "utf8").split(/\r?\n/);
+    const effort = parseFrontmatter(lines).nested.metadata?.["suggested-effort"];
+    const row = rows.get(skill);
+    if (row === undefined) differences.push(`${skill}: no docs/personas.md row`);
+    else if (row !== (effort ?? "none set")) differences.push(`${skill}: docs/personas.md says ${row}, not ${effort ?? "none set"}`);
+    for (const persona of personasFor(skill)) {
+      const path = join(repo, "agents", persona, "opencode.md");
+      const model = parseFrontmatter(readFileSync(path, "utf8").split(/\r?\n/), { permissionList: true }).top.model ?? "";
+      const variant = model.includes("#") ? model.slice(model.indexOf("#") + 1) : undefined;
+      if (variant !== effort) differences.push(`${persona}: opencode.md variant is ${variant ?? "none"}, not ${effort ?? "none"}`);
+    }
+  }
+  return differences;
+}
+
+test("suggested effort: each planning skill's effort matches its docs/personas.md row and its OpenCode model variant", () => {
+  expect(effortDifferences()).toEqual([]);
+});
+
 /** The reply a skill gives when a plan is approved, by the verdict line it starts with. */
 const REVIEWED_REPLIES = [
   { skill: "plan-review", verdict: "PLAN-REVIEW: OKAY" },
@@ -195,6 +262,221 @@ test("reviewed replies: the check reports a copy of each reply without its last 
     expect({ skill, cut: copy.includes("\n") && whole.startsWith(copy) && copy.length < whole.length }).toEqual({ skill, cut: true });
   }
   expect(missingNewSession(cut)).toEqual(["plan-review", "plan-loop"]);
+});
+
+/** The worked example's todo in plan-writer's owner-checks reference: the one `markdown` block that starts with a todo heading. */
+function ownerCheckExample(): string {
+  const text = readFileSync(join(repo, "skills/planning/plan-writer/references/owner-checks.md"), "utf8");
+  const blocks = fencedBlocks(text).filter((b) => b.info === "markdown" && /^### T\d+ — /.test(b.lines[0] ?? ""));
+  if (blocks.length !== 1) throw new Error(`owner-checks.md: ${blocks.length} markdown blocks start with a todo heading, expected 1`);
+  return blocks[0].lines.join("\n");
+}
+
+test("plan-writer: the owner check example's todo requires acceptance, qa:happy, and qa:owner", () => {
+  const plan = parsePlan(["---", "title: Owner check example", "---", "", "# Owner check example", "", "## Todos", "", ownerCheckExample(), ""].join("\n"));
+  expect(plan.todos.length).toBe(1);
+  expect(requiredCheckIds(plan.todos[0], plan)).toEqual(["acceptance", "qa:happy", "qa:owner"]);
+});
+
+/** The `fix-induced` example blocker in plan-review's evidence gate: the one `markdown` block whose blocker is labelled `fix-induced`. */
+function fixInducedExample(): string {
+  const text = readFileSync(join(repo, "skills/planning/plan-review/references/evidence-gate.md"), "utf8");
+  const blocks = fencedBlocks(text).filter((b) => b.info === "markdown" && /^\d+\. \*\*B\d+ — fix-induced — /.test(b.lines[0] ?? ""));
+  if (blocks.length !== 1) throw new Error(`evidence-gate.md: ${blocks.length} markdown blocks hold a fix-induced blocker, expected 1`);
+  return blocks[0].lines.join("\n");
+}
+
+/** The corrected field line an `Exact text:` carries, in a single- or double-backtick code span. */
+function exactText(blocker: string): string {
+  const m = /Exact text: (`+) (.+?) \1(?!`)/.exec(blocker) ?? /Exact text: (`)([^`]+)`/.exec(blocker);
+  if (!m) throw new Error("the blocker has no Exact text");
+  return m[2];
+}
+
+/** The writer's copy rule: the exact text replaces the line of the field it names in the todo's section. */
+function copyExactText(plan: string, todo: string, exact: string): string {
+  const field = /^- ([^:]+):/.exec(exact)?.[1];
+  if (!field) throw new Error(`exact text names no field: ${exact}`);
+  const lines = plan.split("\n");
+  const start = lines.indexOf(`### ${todo} — Add the greeting`);
+  const at = lines.findIndex((line, i) => i > start && line.startsWith(`- ${field}:`));
+  if (start < 0 || at < 0) throw new Error(`${todo} has no ${field} line`);
+  return [...lines.slice(0, at), exact, ...lines.slice(at + 1)].join("\n");
+}
+
+const GREET = ["export function greet(name: string): string {", '  if (name === "") throw new Error("name required");', "  return `hello ${name}`;", "}", ""].join("\n");
+
+/** A fixture plan whose T1 holds the `interrupted` QA part the last fix added, the case the fix-induced example names. */
+function greetingPlan(): string {
+  return `---
+title: Greeting
+request: "Add a greeting."
+source: chat
+date: 2026-12-04
+status: planned
+tier: standard
+intent: change
+branch: feat/greeting
+ui: no
+review: optional
+review_round: 1
+---
+
+<!-- markdownlint-disable-next-line MD025 -->
+# Greeting
+
+Files: [Evidence index](2026-12-04-greeting.evidence-index.md) · [Reviews](2026-12-04-greeting.reviews.md) · [Gate record](2026-12-04-greeting.gate-record.json) · [Build](2026-12-04-greeting.build.md)
+
+## TL;DR
+
+- Effort: S — one function.
+
+## Scope
+
+### IS / GAP ledger
+
+| Gap | IS today (evidence) | GAP |
+| --- | --- | --- |
+| G1 | \`src/greet.ts:1-4\` — greet returns a fixed text | No name check |
+
+### Risks
+
+| Risk | What breaks | Mitigation | Carried by |
+| --- | --- | --- | --- |
+| R1 | Callers | Keep the signature | T1 |
+
+### Must have
+
+- MH1: An empty name is refused.
+
+### Must NOT have
+
+- MN1: No network access.
+
+### Critical flows
+
+None: a pure function.
+
+### Baseline
+
+Clean fixture.
+
+## Research
+
+No useful public source found.
+
+## Questions
+
+### Product
+
+- Who it is for — answer: fixture users.
+
+### Technical
+
+- Where it lives — answer: src/greet.ts.
+
+## Design
+
+Diagram: omitted — a one-file change.
+
+## Execution strategy
+
+Finish T0, then each wave in order, then the final wave.
+
+- T0 runs alone before wave 1.
+- Wave 1: T1
+
+## Todos
+
+Every todo starts with \`- [ ] Open\`.
+
+### T0 — Copy the plan into the project
+
+- [ ] Open
+- Do: keep the existing copy.
+- Must not: copy twice.
+- Closes gap: none.
+- Depends on: none.
+- References: this file.
+- Acceptance: \`test -f docs/plans/2026-12-04-greeting/2026-12-04-greeting.md\` exits 0.
+- QA scenario: happy — the file exists; failure — n/a.
+- Strict: no.
+- Commit: no.
+
+### T1 — Add the greeting
+
+- [ ] Open
+- Do: refuse an empty name in greet.
+- Must not: change the signature.
+- Closes gap: G1.
+- Depends on: T0.
+- References: \`src/greet.ts:1-4\`.
+- Acceptance: \`bun test src/greet.test.ts\` prints \`0 fail\`.
+- QA scenario: happy — \`bun test src/greet.test.ts\` prints \`0 fail\`; failure — an empty name prints \`name required\`; interrupted — kill the run between the two writes, and the rerun finishes
+- Strict: no.
+- Commit: no.
+
+## Final verification wave
+
+### F1 — Plan compliance
+
+- [ ] Open
+- Do: compare with the plan.
+
+### F2 — Code quality
+
+- [ ] Open
+- Do: run tests.
+
+### F3 — Scenario QA
+
+- [ ] Open
+- Do: run scenarios.
+
+### F4 — Scope fidelity
+
+- [ ] Open
+- Do: compare the diff.
+
+## Success criteria
+
+| Gap | Closed by | Proof |
+| --- | --- | --- |
+| G1 | T1 | tests |
+`;
+}
+
+test("plan-review: the fix-induced example's exact text removes the QA part the last fix added", () => {
+  const root = mkdtempSync(join(tmpdir(), "fix-induced-"));
+  dirs.push(root);
+  const stem = "2026-12-04-greeting";
+  const plan = `docs/plans/${stem}/${stem}.md`;
+  mkdirSync(join(root, "src"), { recursive: true });
+  mkdirSync(join(root, "docs/plans", stem), { recursive: true });
+  writeFileSync(join(root, "src/greet.ts"), GREET);
+  const index = {
+    schemaVersion: 2,
+    citations: [
+      { id: "C1", kind: "source", path: "src/greet.ts", startLine: 1, endLine: 4, sha256: createHash("sha256").update(GREET).digest("hex") },
+      { id: "C2", kind: "self" },
+    ],
+    coverage: [{ id: "V1", paths: ["src/greet.ts"], citationIds: ["C1"], state: "inspected" }],
+    frontier: [],
+    flows: [],
+    noRuntimeFlowReason: "a pure function",
+    baseline: { revision: "fixture", dirty: [], checks: [{ command: "bun test", exit: 0, result: "fixture baseline" }] },
+  };
+  writeFileSync(join(root, "docs/plans", stem, `${stem}.evidence-index.md`), `# Evidence index: Greeting\n\n\`\`\`json\n${JSON.stringify(index, null, 2)}\n\`\`\`\n`);
+  const before = greetingPlan();
+  expect(requiredCheckIds(parsePlan(before).todos[1])).toEqual(["acceptance", "qa:happy", "qa:failure", "qa:interrupted"]);
+
+  const after = copyExactText(before, "T1", exactText(fixInducedExample()));
+  writeFileSync(join(root, plan), after);
+  const result = validatePlan(plan, { root });
+  expect(result.errors).toEqual([]);
+  expect(result.exitCode).toBe(0);
+  const todo = parsePlan(after).todos.find((t) => t.id === "T1");
+  expect(todo === undefined ? null : requiredCheckIds(todo)).toEqual(["acceptance", "qa:happy", "qa:failure"]);
 });
 
 /** A numbered Workflow step that a test finds by its bold label, with the step number and the names it must hold. */

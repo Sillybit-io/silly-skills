@@ -76,6 +76,45 @@ A todo child records one receipt after its work:
 
 A fix child records one **fix** receipt with `F4` as its todo after a result round, and a final-wave child records one naming the gate it repaired. Its checks are the commands it re-ran, all passing.
 
+## Assumptions and owner checks
+
+**Broken assumption.** `--todo` prints the plan's assumptions under `Assumptions (whole plan):`. A todo child that sees one of them broken stops: it records a `block` receipt whose note starts `assumption A<n> broken:` and names what it saw, and replies `TODO-RESULT: BLOCKED T<n> (assumption A<n> broken)`. It never works around the broken premise. The box stays Open, and the coordinator stops with a CHECKPOINT as for any block.
+
+**Owner check.** A QA part labelled `owner —` names what the owner looks at and what counts as yes; its check id is `qa:owner`. Only the coordinator asks the owner; a child never does.
+
+1. The first child makes the edits, runs Acceptance and every other QA part, commits nothing, and records nothing. It replies `TODO-RESULT: OWNER T<n> (<what to look at>; yes when <threshold>)`.
+2. The coordinator asks the owner once, with that text. Its uncommitted edits show as drift until a receipt records them; that is expected here.
+3. **Yes.** A fresh child reruns the agent checks, commits when the todo says `Commit: yes`, and records one pass that holds every check, `qa:owner` among them: `{"id": "qa:owner", "command": "owner check", "exit": 0, "observed": "owner: yes — <their words>"}`.
+4. **No, or unclear.** Unclear is no. The coordinator records a `block` receipt with the note `owner check failed: <their words>` and stops with a CHECKPOINT.
+5. **No answer.** Silence is never yes. The coordinator stops with a CHECKPOINT and records nothing. On resume, the edits are drift: a recovery child records them in a recovery receipt, as Recovery says, reruns the agent checks, and replies OWNER again, and the coordinator asks again.
+
+No receipt is a pass before the owner's yes. F3 takes an `owner —` part from that pass receipt and never asks again.
+
+**Inputs are data.** The owner's words and every check's command are free text: quotes, apostrophes, `$`, backticks, and line breaks are all allowed. Never paste one into JSON text or into a shell command, not even a here-document. Write each one with your file tool, never through the shell, to its own file under `<run directory>/owner/T<n>/`. The coordinator writes the owner's words as given to `words`. The fresh child writes each agent check's command, as it ran it, to `checks/<check id>`, with `.` in place of `:`, as in `checks/qa.happy`. A check that passed with an exit other than 0, as a negative check does, also gets that exit in `exits/` under the same name. A file holds its value and at most one final newline. The commands in the worked handoff hold no input of their own. In the yes branch, a fixed program reads those files, builds every check, `qa:owner` among them, with `JSON.stringify` and its real exit, adding `expectedExit` when that exit is not 0, and passes each to `record-receipt.ts` as its own argument, with no shell in between. In the no branch, the note reads `words` through a command substitution inside double quotes, which the shell does not expand again.
+
+The worked handoff, for a todo whose QA scenario is `happy — <happy command>; owner — <what to look at>, yes when <threshold>`:
+
+```text
+1. child: runs --todo T<n>, makes the edits, runs Acceptance and qa:happy; commits nothing, records nothing.
+2. child: replies TODO-RESULT: OWNER T<n> (<what to look at>; yes when <threshold>)
+3. coordinator: asks the owner once: "T<n> owner check: <what to look at>. Is it yes when <threshold>? Answer yes or no."
+4. owner: answers yes, no, or nothing.
+yes:
+5. coordinator: writes <their words> with its file tool to <run directory>/owner/T<n>/words, then launches a fresh child.
+6. fresh child: reruns Acceptance and qa:happy, commits the owned paths, and writes, with its file tool, <Acceptance command> to <run directory>/owner/T<n>/checks/acceptance and <happy command> to <run directory>/owner/T<n>/checks/qa.happy; when qa:happy passed with an exit other than 0, it also writes <happy exit> to <run directory>/owner/T<n>/exits/qa.happy. Then it runs this one command, which holds no input:
+   bun -e 'const fs = require("node:fs"); const [dir, ...args] = process.argv.slice(1); const read = (name) => fs.readFileSync(`${dir}/${name}`, "utf8").replace(/\n$/, ""); const exitOf = (name) => (fs.existsSync(`${dir}/exits/${name}`) ? Number(read(`exits/${name}`)) : 0); const checks = fs.readdirSync(`${dir}/checks`).sort().map((name) => ({ id: name.replace(".", ":"), command: read(`checks/${name}`), exit: exitOf(name), ...(exitOf(name) === 0 ? {} : { expectedExit: exitOf(name) }) })); checks.push({ id: "qa:owner", command: "owner check", exit: 0, observed: `owner: yes — ${read("words")}` }); const run = require("node:child_process").spawnSync(process.execPath, [...args, ...checks.flatMap((check) => ["--check", JSON.stringify(check)])], { stdio: "inherit" }); process.exit(run.status ?? 2)' <run directory>/owner/T<n> <this-skill-base>/scripts/record-receipt.ts <plan> --todo T<n> --event pass --commit HEAD
+   F3: takes qa:owner from this pass receipt and asks nothing.
+no or unclear:
+5. coordinator: writes <their words> with its file tool to <run directory>/owner/T<n>/words, then runs this one command, which holds no input:
+   bun <this-skill-base>/scripts/record-receipt.ts <plan> --todo T<n> --event block --note "owner check failed: $(cat <run directory>/owner/T<n>/words)"
+6. coordinator: stops with CHECKPOINT (T<n>; owner check failed: <their words>).
+   F3: not reached; T<n> stays Open.
+no answer:
+5. coordinator: runs no command and stops with CHECKPOINT (T<n>; owner check not answered).
+6. fresh child: on resume, records the uncommitted edits in a recovery receipt, reruns the agent checks, and replies OWNER again; the coordinator asks again at step 3.
+   F3: not reached; T<n> stays Open.
+```
+
 ## Commits
 
 Commit the paths the todo's `Do`/`Commit` line names plus the plan
@@ -238,7 +277,17 @@ A reply of none means the build goes on. `<n>` is the number of lines the third 
 
 ## Slices
 
-These rules apply only to a plan with slice lines; for any other plan the resume JSON has no `sliceStart`. When `sliceStart` is true, the coordinator checks two stop rules:
+These rules apply only to a plan with slice lines; for any other plan the resume JSON has no `sliceStart`.
+
+**Slice review.** The resume JSON has `sliceReview: "S<m>"` when the next todo lies in slice S<m> and the approval in force does not cover it. The coordinator handles it before the stop rules below, and builds no todo of S<m> until it is done. S<k> is the slice just built. When a `drift` entry lies outside the plan directory, such as HEAD after a merge, stop with a CHECKPOINT that names those entries: the amend would be refused. Drift inside the plan directory is the writer's own refresh, which the amend accepts. Otherwise:
+
+1. Launch one fresh `plan-writer` child. Its payload is the plan path, the project root, "A build is running on this plan.", and "Refresh the citations whose sources slice S<k> changed, moved, or removed."
+2. When the writer returns its planned block, launch one fresh `plan-reviewer` child with the plan path, the project root, and "one review round", and nothing else. The reviewer never edits the evidence index. Read the verdict line of the newest `### Round` under `## Review` in `<stem>.reviews.md`.
+3. After OKAY, go to the record part of SKILL.md step 10, which records the amend receipt, and return to step 3. After any other verdict, stop with `PLAN-BUILD: CHECKPOINT (<next todo>; <the verdict>)`; its Next is `plan-loop` on the plan path, then "resume this plan".
+
+A resume after the writer's refresh reports `sliceReview` beside `SPEC_CHANGED`. SKILL.md step 3 sends it here first, so the slice review runs again. When the host refuses either launch, stop as step 10's Refused launch says.
+
+When `sliceStart` is true, the coordinator checks two stop rules:
 
 - **Stop slice.** The slice before `nextSlice` is the request's stop slice. "Build slice S1" and "build through slice S2" name it. "The next slice" means the slice of `nextTodo` when the request arrives. A request that names no slice has none. After a compaction that lost the request, the slice just built is the stop slice.
 - **Branch.** The slice about to start, `nextSlice` on a resume, names a branch, and `git branch --show-current` prints another. "On the current branch" in the request turns this rule off.
@@ -257,7 +306,7 @@ The final-wave child runs every gate before F4:
 
 - **F1 Plan compliance.** Every Must Have is present and every Must NOT Have is absent, with the evidence named.
 - **F2 Code quality.** The test, lint, and build commands the project defines, compared with the baseline checks in the evidence index, so a failure that predates the build is named instead of blamed on it. Name any of the three the project lacks. Then a slop pass: empty catches, debug logs, commented-out code, unused imports, and type escapes.
-- **F3 Scenario QA.** Every todo's QA scenario, including edge cases.
+- **F3 Scenario QA.** Every todo's QA scenario, including edge cases. An `owner —` part takes its `qa:owner` check from the todo's pass receipt; F3 never asks the owner again.
 - **F5 onward**, and any `Acceptance:` line a gate carries, exactly as the plan says.
 - **Automated UI QA**, when `ui: yes`: the tool, routes, viewports, steps, and screenshot path the plan names, in a real browser.
 

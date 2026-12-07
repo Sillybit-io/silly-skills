@@ -55,7 +55,7 @@ For example, in an app with no layout rule of its own:
 
 The plan traces the flows in a strict area and the flows that write or migrate stored data. Trace each of them across todo boundaries. When the plan touches a strict area or stored data and traces no flow there, that is a blocker. Small file-only changes can have zero flows; the evidence index says why. Do not manufacture migration, network, or UI checks for a plan that has none.
 
-For each applicable flow, record the entry point, starting state, preconditions, ordered reads and writes, external effects, result, and recovery. Try a concrete counterexample before calling the flow verified. Record the counterexample and the evidence that confirms or refutes it. A source trace is sufficient when it resolves the question. If ordering or state remains uncertain, use a disposable probe; if that cannot resolve it, keep the flow unverified.
+For each applicable flow, record the entry point, starting state, preconditions, ordered reads and writes, external effects, result, and recovery. Try a concrete counterexample before calling the flow verified. Pick it inside the domain the Blocker bar below sets: a normal run or a severe case. Record the counterexample and the evidence that confirms or refutes it. A source trace is sufficient when it resolves the question. If ordering or state remains uncertain, use a disposable probe; if that cannot resolve it, keep the flow unverified.
 
 | Flow | Questions the trace must answer |
 | --- | --- |
@@ -73,15 +73,45 @@ The table is a starting point, not a requirement to invent absent features. Trac
 
 Migration and rollback checks must go beyond directory existence or bank-data preservation when the plan promises a working installation. Follow each changed pointer to its consumer. A hook that returns a harmless-looking empty response after its engine disappeared is still broken.
 
-For stateful changes, trace failure before and after each distinct irreversible or externally visible boundary. Where configuration is rewritten, include a failure after that rewrite. Record the planned restore/remove behavior for installer-owned entries and how unrelated user settings survive. If a relevant recovery decision is absent, report the missing decision as a blocker; if a decision exists but its premise cannot be checked, record the evidence gap.
+For stateful changes, trace failure before and after each distinct irreversible or externally visible boundary. Trace the failure points inside the Blocker bar's domain; a failure point outside it is an unlikely case. Where configuration is rewritten, include a failure after that rewrite. Record the planned restore/remove behavior for installer-owned entries and how unrelated user settings survive. If a relevant recovery decision is absent, report the missing decision as a blocker; if a decision exists but its premise cannot be checked, record the evidence gap.
 
 ## Re-review without anchoring
 
-Fix verification and approval verification answer different questions. First establish that each listed defect is resolved. Then revisit all critical flows and requirement mappings before approval, including unchanged sections.
+Round 1 of a scope covers all of it. A later round checks what the fix changed, in this order:
 
-Reuse an observation only if its source content and the supporting plan text, dependencies, and contracts still match. A repository revision plus the word `dirty` is insufficient: dirty file contents can change without either value changing. An unchanged spec digest proves plan-text equality; if it changed, compare against a retained prior spec or Git version whose digest matches the previous round. Without that comparison, recheck the obligation. Preserve the original evidence entries and source hashes in the new gate record; a reuse note supplements them, never replaces them. Re-read or probe when dependencies changed or the earlier review has no supporting evidence.
+1. Run `bun <plan-review-base>/scripts/validate-plan.ts <plan> --changes --root <project>`. It compares the plan with the prior copy the writer kept with `--keep-prior` before its first edit. Exit 0 prints `prior: matches round <n>` and the diff of the spec and of the evidence index; read every hunk. Exit 1 prints `prior: missing` or `prior: mismatch`: check the whole scope again, as in round 1.
+2. Recheck each fixed blocker, every changed or deleted text, every todo whose `--todo` output includes that text, and every caller and test of it. For deleted text, the todos are the ones that named it in the prior copy, `<stem>.prior.md`.
+3. Unchanged text keeps its earlier result. Copy its evidence into the new gate record, as the reuse rule below says.
 
-Newly demonstrated failures remain reportable even when an earlier round passed that area. Preserve the old verdict and explicitly state why the new one supersedes it. Do not invent findings to justify a confidence challenge, and do not treat a user's confidence as evidence.
+Fix verification and approval verification answer different questions. First establish that each fixed blocker is resolved. Then decide the verdict on the rechecked text and the results unchanged text keeps.
+
+Reuse an observation only if its source content and the supporting plan text, dependencies, and contracts still match. A repository revision plus the word `dirty` is insufficient: dirty file contents can change without either value changing. An unchanged spec digest proves plan-text equality; if it changed, compare against the prior copy `--changes` reads, or a Git version, whose digest matches the previous round. Without that comparison, recheck the obligation. Preserve the original evidence entries and source hashes in the new gate record; a reuse note supplements them, never replaces them. Re-read or probe when dependencies changed or the earlier review has no supporting evidence.
+
+A new finding in rechecked text follows the Blocker bar. A new finding in unchanged text blocks only when it is severe, as the Blocker bar defines it; otherwise record it as a Note. A newly demonstrated failure remains reportable even when an earlier round passed that area. Preserve the old verdict and explicitly state why the new one supersedes it. Do not invent findings to justify a confidence challenge, and do not treat a user's confidence as evidence.
+
+### Blocker labels and exact text
+
+Label each blocker after its id:
+
+- `fix-induced`: its location is text a `--changes` hunk adds.
+- `unlikely`: a severe case outside a normal run.
+- `new`: any other blocker, and every blocker of round 1.
+
+A fix-induced blocker's fix names one of three ways: remove the proof, turn it into an owner check, or rule the case out with an `A<n>` assumption. Never ask for another patch on the patch. This rule wins over `Exact text:`.
+
+A mechanical blocker, such as a wrong exit code, quoting, or a count, carries `Exact text:` after `Fix:`. It holds the whole corrected field line, from `- <field>:` on, in a code span; use a double-backtick span when the line holds a backtick. The writer copies it as given in place of the field it names. On a fix-induced blocker, that text enacts one of the three ways.
+
+A `new` blocker on a lint command that also lints every file the config's globs match:
+
+```markdown
+1. **B1 — new — T4 — the lint command lints the whole repository.** Evidence: C7, `.markdownlint-cli2.jsonc` sets `globs`; P3 ran T4's Acceptance and it failed on a file T4 does not own. Fix: add `--no-globs`, so only the named file is linted. Exact text: `` - Acceptance: `bun --bun markdownlint-cli2 --no-globs docs/guide.md` exits 0 ``
+```
+
+A `fix-induced` blocker on a QA part the last fix added:
+
+```markdown
+2. **B2 — fix-induced — T1 — the `interrupted` QA part cannot run.** Evidence: a `--changes` hunk adds `interrupted — kill the run between the two writes` to T1's QA scenario; P5 shows nothing in the plan can stop the run there. Fix: remove the proof; a killed run is outside a normal run, an unlikely case. Exact text: `` - QA scenario: happy — `bun test src/greet.test.ts` prints `0 fail`; failure — an empty name prints `name required` ``
+```
 
 ## Evidence limits and verdicts
 
@@ -91,6 +121,22 @@ Newly demonstrated failures remain reportable even when an earlier round passed 
 - Zero blockers with required unverified rows is INCOMPLETE. Only zero blockers plus complete required coverage can produce OKAY.
 - Owner waivers and acceptance of risk remain separate from technical verification. If the owner actually changes the requirement, review the revised scope and record that change; do not relabel the original failure as a pass.
 - Structural validation can check report shape and arithmetic. It cannot prove that the reviewer read the cited code or that a flow works. Never use a passing validator as the sole approval evidence.
+
+## Blocker bar
+
+Before you give an obligation a status, set its domain: the normal runs of the plan, plus the severe cases. A severe case loses data, leaks a secret, locks someone out, breaks production, or takes a step that cannot be undone.
+
+Inside the domain, the statuses above hold. A demonstrated failure is contradicted. A missing proof is unverified, and the INCOMPLETE rule holds as written.
+
+A demonstrated case outside the domain is an unlikely case: it does not happen in a normal run, it fails safely, and it can be redone. It leaves the obligation's status alone. Give it its own evidence entry, and one line under `#### Unlikely cases` in the round that names the obligation, the case, and that evidence. List every unlikely case; the list has no cap. An unlikely case never stands in for an in-domain proof: an obligation whose in-domain proof is missing stays unverified.
+
+A case that an `A<n>` assumption in the plan's `### Assumptions` list rules out is outside the domain too. Do not block on it. You may ask once whether the assumption is realistic, as an unverified item.
+
+| Case | Status | Verdict |
+| --- | --- | --- |
+| Safe outlier: a run killed halfway leaves a lock, the next run stops with a clear message, and a rerun works | verified, plus one line under `#### Unlikely cases` | OKAY |
+| Severe case: the rerun after a killed run deletes the user's config, which cannot be undone | contradicted, with a blocker | REJECT |
+| In-domain proof missing: no source trace or probe shows that a normal run works | unverified | INCOMPLETE |
 
 ## Not a blocker
 

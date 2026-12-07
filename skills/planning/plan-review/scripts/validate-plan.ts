@@ -32,9 +32,12 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  closeSync,
+  constants as fsConstants,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -42,9 +45,10 @@ import {
   renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const SCHEMA_VERSION = 2;
@@ -110,6 +114,12 @@ export const SIBLINGS = {
   build: ".build.md",
 } as const;
 
+/** The prior copy `--keep-prior` writes beside the spec and `--changes` compares against. */
+export const PRIOR = {
+  plan: ".prior.md",
+  evidenceIndex: ".prior.evidence-index.md",
+} as const;
+
 export type PlanFiles = {
   dir: string;
   stem: string;
@@ -118,9 +128,14 @@ export type PlanFiles = {
   reviews: string;
   gateRecord: string;
   build: string;
+  prior: string;
+  priorEvidenceIndex: string;
 };
 
-/** Derives the five plan files from the spec's path: `<dir>/<stem>/<stem>.md`. */
+/**
+ * Derives the five plan files from the spec's path, `<dir>/<stem>/<stem>.md`,
+ * and the two files of the prior copy.
+ */
 export function planFiles(planPath: string): PlanFiles {
   const norm = planPath.split(sep).join("/");
   const slash = norm.lastIndexOf("/");
@@ -135,6 +150,8 @@ export function planFiles(planPath: string): PlanFiles {
     reviews: at(SIBLINGS.reviews),
     gateRecord: at(SIBLINGS.gateRecord),
     build: at(SIBLINGS.build),
+    prior: at(PRIOR.plan),
+    priorEvidenceIndex: at(PRIOR.evidenceIndex),
   };
 }
 
@@ -252,6 +269,12 @@ export type ValidationResult = {
   nextSlice?: string | null;
   /** Only for a plan with slices, in resume mode: no todo is active and nextTodo is the first todo of nextSlice. */
   sliceStart?: boolean;
+  /**
+   * Only for a plan with slices, in resume mode, when no todo is active and
+   * nextTodo lies in a slice the live gate record's scope does not cover: that
+   * slice's id. resumeEligible is then false, with no error of its own.
+   */
+  sliceReview?: string;
   /** Only in resume mode, when the receipt command would refuse an amend receipt now: the first reason that applies. */
   amendRefusal?: string;
   exitCode: 0 | 1 | 2;
@@ -1651,7 +1674,42 @@ function validateSlices(ctx: Context, plan: ParsedPlan): void {
     if (s.name === "") err(ctx, "SLICE", s.line, `Slice ${s.id} needs a name`);
     if (s.test === "") err(ctx, "SLICE", s.line, `Slice ${s.id} needs an independent test`);
     if (s.waves.length === 0) err(ctx, "SLICE", s.line, `Slice ${s.id} has no wave`);
+    if (s.todos.length > MAX_SLICE_TODOS) {
+      err(ctx, "SLICE_SIZE", s.line, `Slice ${s.id} holds ${s.todos.length} todos; a slice holds at most ${MAX_SLICE_TODOS}, so split it`);
+    }
   }
+}
+
+/** The most todos one slice may hold, so one review round can cover it. */
+const MAX_SLICE_TODOS = 12;
+
+/**
+ * The slice a review round covers now: walking T0 and then the waves in
+ * order, the slice of the first todo without a Done box, with T0 counting as
+ * S1, or the last slice when every todo is Done. Null for a plan without slices.
+ */
+export function planScope(plan: ParsedPlan): string | null {
+  if (plan.slices.length === 0) return null;
+  const last = plan.slices[plan.slices.length - 1].id;
+  const done = (id: string): boolean => plan.todos.find((t) => t.id === id)?.box === "Done";
+  if (plan.todos.some((t) => t.id === "T0") && !done("T0")) return plan.slices[0].id;
+  for (const wave of plan.waves) {
+    for (const id of wave.todos) {
+      if (id === "T0" || !plan.todos.some((t) => t.id === id) || done(id)) continue;
+      return sliceOf(plan, id)?.id ?? last;
+    }
+  }
+  return last;
+}
+
+/**
+ * The slice a todo or gate belongs to for review, as planScope counts it: T0
+ * in the first slice, a final gate or a todo outside every slice in the last.
+ * Only for a plan with slices.
+ */
+function slicePosition(plan: ParsedPlan, id: string): string {
+  if (id === "T0") return plan.slices[0].id;
+  return sliceOf(plan, id)?.id ?? plan.slices[plan.slices.length - 1].id;
 }
 
 /** The slice that holds a todo; undefined for T0, a final gate, or a plan without slices. */
@@ -1885,17 +1943,34 @@ function sliceTargets(plan: ParsedPlan): string[] {
   return [...new Set(plan.slices.map((s) => `slice:${s.id}`))];
 }
 
-/** The review targets every gate record must cover. */
-export function requiredTargets(plan: ParsedPlan, citations: Map<string, Citation>): string[] {
+/**
+ * What a review round covers: the todos, slices, and final gates whose targets
+ * it must hold. No scope is the whole plan. Scope S<k> holds S<k>'s todos (and
+ * T0 when k is 1), `slice:S<k>`, and the final gates only when S<k> is the last slice.
+ */
+function scopeParts(plan: ParsedPlan, scope?: string | null): { todos: Todo[]; slices: string[]; finals: boolean } {
+  if (!scope) return { todos: plan.todos, slices: sliceTargets(plan), finals: true };
+  const slice = plan.slices.find((s) => s.id === scope);
+  const first = plan.slices[0]?.id === scope;
+  const last = plan.slices[plan.slices.length - 1]?.id === scope;
+  const todos = plan.todos.filter((t) => (t.id === "T0" ? first : (slice?.todos.includes(t.id) ?? false)));
+  return { todos, slices: [`slice:${scope}`], finals: last };
+}
+
+/** One todo's review targets: its start, acceptance, QA, and each dependency. */
+function todoTargets(todo: Todo): string[] {
+  return [`${todo.id}.start`, `${todo.id}.acceptance`, `${todo.id}.qa`, ...todo.dependsOn.map((d) => `dep:${todo.id}:${d}`)];
+}
+
+/** The review targets a gate record must cover: the whole plan, or one slice and the shared text when `scope` names it. */
+export function requiredTargets(plan: ParsedPlan, citations: Map<string, Citation>, scope?: string | null): string[] {
+  const parts = scopeParts(plan, scope);
   const out: string[] = [];
   for (const r of [...plan.mustHave, ...plan.mustNotHave]) if (r.id) out.push(r.id);
   out.push(...behaviorTargets(plan));
-  for (const todo of plan.todos) {
-    out.push(`${todo.id}.start`, `${todo.id}.acceptance`, `${todo.id}.qa`);
-    for (const dep of todo.dependsOn) out.push(`dep:${todo.id}:${dep}`);
-  }
-  out.push(...sliceTargets(plan));
-  for (const final of plan.finals) out.push(`${final.id}.acceptance`);
+  for (const todo of parts.todos) out.push(...todoTargets(todo));
+  out.push(...parts.slices);
+  if (parts.finals) for (const final of plan.finals) out.push(`${final.id}.acceptance`);
   for (const flow of evidenceFlows(plan)) out.push(`flow:${flow}`);
   for (const c of citations.values()) if (c.kind === "external") out.push(`contract:${c.id}`);
   for (const letter of CHECK_LETTERS) out.push(`check:${letter}`);
@@ -2082,7 +2157,15 @@ function validateReview(
       }
     }
   }
-  const targets = requiredTargets(plan, citations);
+  // A record with a scope covers that slice and the shared text; one without covers the whole plan.
+  const scope = "scope" in g ? g.scope : undefined;
+  if (scope !== undefined && scope !== planScope(plan)) {
+    const want = planScope(plan);
+    err(ctx, "SCOPE", line, `gate record scope ${JSON.stringify(scope)} differs from the plan's scope ${want === null ? "(none: the plan has no slices)" : want}`);
+  }
+  // A scope that names no slice of the plan is already SCOPE; its record must still cover the whole plan.
+  const known = typeof scope === "string" && plan.slices.some((s) => s.id === scope);
+  const targets = requiredTargets(plan, citations, known ? scope : null);
   const uncovered = targets.filter((t) => !covered.has(t));
   for (const t of uncovered) ctx.gaps.push(`required target ${t} has no required obligation`);
 
@@ -2835,11 +2918,27 @@ function namedDesignSubsections(plan: ParsedPlan, text: string): { title: string
 }
 
 /**
+ * The bullet lines of the Scope subsection `### Assumptions`, as written, or
+ * none when the plan has no such subsection. Bullets inside a fence are not
+ * bullets. Nothing here is validated: the ids are the writer's.
+ */
+function assumptionLines(plan: ParsedPlan): string[] {
+  const scope = section(plan, "Scope");
+  if (!scope) return [];
+  const sub = sectionsOf(plan.lines, 3, scope.start, scope.end).find((s) => s.title === "Assumptions");
+  if (!sub) return [];
+  return plan.lines
+    .slice(sub.start, sub.end)
+    .filter((l) => !l.fenced && !l.fenceMarker && /^\s*[-*+] /.test(l.text))
+    .map((l) => l.text);
+}
+
+/**
  * One todo with what a todo child needs around it: its slice, the gaps it
  * closes, the Behavior lines it serves, the titles of its dependencies, its
- * strict areas, the check ids its pass receipt must record, and the Design
- * subsections it names. About one todo's worth of text instead of the whole
- * spec. With `planIgnored`, a line under the branch says that git ignores the
+ * strict areas, the check ids its pass receipt must record, the Design
+ * subsections it names, and the plan's assumptions. About one todo's worth
+ * of text instead of the whole spec. With `planIgnored`, a line under the branch says that git ignores the
  * plan directory.
  */
 export function todoBrief(plan: ParsedPlan, id: string, options: { planIgnored?: boolean } = {}): string | null {
@@ -2865,6 +2964,8 @@ export function todoBrief(plan: ParsedPlan, id: string, options: { planIgnored?:
     if (ends) out.push(`Independent test of ${ends.id}, recorded as \`slice:${ends.id}\`: ${ends.test}`);
   }
   for (const sub of namedDesignSubsections(plan, block.text)) out.push("", `Design — ${sub.title}:`, "", ...sub.lines);
+  const assumptions = assumptionLines(plan);
+  if (assumptions.length > 0) out.push("", "Assumptions (whole plan):", "", ...assumptions);
   const must = [...plan.mustHave, ...plan.mustNotHave].map((r) => plan.lines[r.line - 1].text);
   if (must.length > 0) out.push("", "Must have and must not have (whole plan):", "", ...must);
   return `${out.join("\n")}\n`;
@@ -2898,16 +2999,15 @@ function headAndDirty(root: string): { revision: string; dirty: string[] } {
 export function gateSkeleton(plan: ParsedPlan, root: string, planDigest: string): Record<string, unknown> {
   const index = plan.evidenceIndex;
   const citations = index && !("error" in index) && isObject(index.value) && Array.isArray(index.value.citations) ? index.value.citations.filter(isObject) : [];
+  const scope = planScope(plan);
+  const parts = scopeParts(plan, scope);
   const groups: string[][] = [];
   for (const r of [...plan.mustHave, ...plan.mustNotHave]) if (r.id) groups.push([r.id]);
   const behavior = behaviorTargets(plan);
   if (behavior.length > 0) groups.push(behavior);
-  for (const todo of plan.todos) {
-    groups.push([`${todo.id}.start`, `${todo.id}.acceptance`, `${todo.id}.qa`, ...todo.dependsOn.map((d) => `dep:${todo.id}:${d}`)]);
-  }
-  const slices = sliceTargets(plan);
-  if (slices.length > 0) groups.push(slices);
-  for (const final of plan.finals) groups.push([`${final.id}.acceptance`]);
+  for (const todo of parts.todos) groups.push(todoTargets(todo));
+  if (parts.slices.length > 0) groups.push(parts.slices);
+  if (parts.finals) for (const final of plan.finals) groups.push([`${final.id}.acceptance`]);
   for (const flow of evidenceFlows(plan)) groups.push([`flow:${flow}`]);
   for (const c of citations) if (c.kind === "external") groups.push([`contract:${str(c.id)}`]);
   for (const letter of CHECK_LETTERS) groups.push([`check:${letter}`]);
@@ -2916,6 +3016,8 @@ export function gateSkeleton(plan: ParsedPlan, root: string, planDigest: string)
     schemaVersion: SCHEMA_VERSION,
     round: Number(plan.frontmatter.review_round ?? 0) + 1,
     planDigest,
+    // Only a plan with slices gets a scope, so the skeleton of any other plan stays as it was.
+    ...(scope === null ? {} : { scope }),
     repository: { revision, dirty },
     sources: [],
     evidence: [],
@@ -3285,9 +3387,10 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
     const reviewCtx = mode === "resume" ? { ...ctx, errors: [] as Finding[] } : ctx;
     const review = validateReview(reviewCtx, plan, bundle, citations, digest, currentReader);
     if (mode === "resume") {
-      // Current-source drift is expected during a build; keep only record-shape errors.
+      // Current-source drift is expected during a build, and boxes move on after the approval,
+      // so the plan's scope may too; keep only record-shape errors.
       for (const e of reviewCtx.errors) {
-        if (e.code !== "SOURCE_DRIFT" && e.code !== "STALE_REVIEW") ctx.errors.push(e);
+        if (e.code !== "SOURCE_DRIFT" && e.code !== "STALE_REVIEW" && e.code !== "SCOPE") ctx.errors.push(e);
       }
     }
     result.expectedVerdict = review.expected;
@@ -3311,6 +3414,16 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
       const slice = resume.nextTodo === null ? undefined : sliceOf(plan, resume.nextTodo);
       result.nextSlice = slice?.id ?? null;
       result.sliceStart = slice !== undefined && resume.activeTodo === null && slice.todos[0] === resume.nextTodo;
+      // A slice boundary is a state, not an error: the next slice waits for a review of its own.
+      // A gate record without a scope covers every slice.
+      const scope = bundle.record?.scope;
+      if (resume.activeTodo === null && resume.nextTodo !== null && typeof scope === "string") {
+        const next = slicePosition(plan, resume.nextTodo);
+        if (next !== scope) {
+          result.sliceReview = next;
+          result.resumeEligible = false;
+        }
+      }
     }
     // Only a build whose plan change the receipt command would refuse now gets the key.
     const record = buildRecord(buildText);
@@ -3341,9 +3454,150 @@ function validateEvidenceIndexQuiet(ctx: Context, plan: ParsedPlan): Map<string,
   return citations;
 }
 
+/* ── the prior copy for a re-review ────────────────────────────────────────── */
+
+type PriorOutcome = { code: number; lines: string[] };
+
+/** The gate record's planDigest and round, or an error line when it cannot be read. */
+function gateDigest(abs: string): { planDigest: string; round: number } | { error: string } {
+  const bytes = readBytes(abs);
+  if (bytes === null) return { error: "cannot read the gate record" };
+  let value: unknown;
+  try {
+    value = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    return { error: "the gate record is not JSON" };
+  }
+  if (!isObject(value) || typeof value.planDigest !== "string" || !Number.isInteger(value.round)) return { error: "the gate record has no planDigest or round" };
+  return { planDigest: value.planDigest, round: value.round as number };
+}
+
+/**
+ * `--keep-prior`: when the gate record's planDigest equals the current spec
+ * digest, copies the spec and the evidence index verbatim to
+ * `<stem>.prior.md` and `<stem>.prior.evidence-index.md`, replacing older
+ * copies with private files as `replaceEntries` says. Otherwise exit 1, and
+ * nothing is written. Runs no git.
+ */
+export function keepPrior(root: string, planPath: string): PriorOutcome {
+  const files = planFiles(resolve(root, planPath));
+  const spec = readBytes(files.plan);
+  if (spec === null) return { code: 2, lines: [`error: cannot read plan ${planPath}`] };
+  const evidence = readBytes(files.evidenceIndex);
+  if (evidence === null) return { code: 2, lines: ["error: cannot read the evidence index"] };
+  const gate = gateDigest(files.gateRecord);
+  if ("error" in gate) return { code: 2, lines: [`error: ${gate.error}`] };
+  if (canonicalSpecDigest(spec.toString("utf8"), evidence.toString("utf8")) !== gate.planDigest) {
+    return { code: 1, lines: [`prior: not kept — the spec no longer matches round ${gate.round}`] };
+  }
+  const replaced = replaceEntries(files.plan, [
+    [files.priorEvidenceIndex, evidence],
+    [files.prior, spec],
+  ]);
+  if (replaced !== null) return { code: 2, lines: [`error: ${replaced}`] };
+  return { code: 0, lines: [`prior: kept round ${gate.round}`] };
+}
+
+/** Removes the entry at `path` itself, a link included, never what a link points to. Absent is fine. */
+function unlinkEntry(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+}
+
+/**
+ * Replaces each destination's directory entry with a new private regular file
+ * holding its bytes, and writes under no other name. Every destination must
+ * sit in the plan's own directory, and none may be a directory; otherwise
+ * nothing is written. It removes each old entry without following it, then
+ * creates the file under the same name with O_CREAT | O_EXCL | O_NOFOLLOW and
+ * mode 0600: a link's target, or another name of a hard-linked file, is left
+ * alone, and no umask can widen the copy's access. When any step fails, it
+ * removes every copy it created, so no copy is left half written, and returns
+ * the reason; `--changes` then reports the copies missing. Returns null on
+ * success.
+ */
+function replaceEntries(planAbs: string, entries: [string, Buffer][]): string | null {
+  const dir = dirname(planAbs);
+  for (const [dest] of entries) {
+    if (dirname(dest) !== dir) return `${basename(dest)} is not in the plan directory`;
+    try {
+      if (lstatSync(dest).isDirectory()) return `${basename(dest)} is a directory`;
+    } catch {
+      // Absent: it is created.
+    }
+  }
+  const created: string[] = [];
+  try {
+    for (const [dest] of entries) unlinkEntry(dest);
+    for (const [dest, bytes] of entries) {
+      // O_EXCL fails when any entry, a link included, took the name since it was removed.
+      const fd = openSync(dest, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+      created.push(dest);
+      try {
+        writeFileSync(fd, bytes);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    return null;
+  } catch (e) {
+    for (const dest of created) {
+      try {
+        unlinkEntry(dest);
+      } catch {
+        // The reason below names the first failure; a copy that cannot be removed fails --changes as missing or mismatched.
+      }
+    }
+    return `cannot write the prior copy: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+/**
+ * `--changes`: when both prior files exist and their canonical spec digest
+ * equals the gate record's planDigest, prints `prior: matches round <n>`, then
+ * `git diff --no-index` from each prior file to its current file. A missing or
+ * mismatched copy runs no git and exits 1. It classifies nothing.
+ */
+export function priorChanges(root: string, planPath: string): PriorOutcome {
+  const base = resolve(root);
+  const files = planFiles(resolve(base, planPath));
+  const gate = gateDigest(files.gateRecord);
+  if ("error" in gate) return { code: 2, lines: [`error: ${gate.error}`] };
+  const prior = readBytes(files.prior);
+  const priorEvidence = readBytes(files.priorEvidenceIndex);
+  if (prior === null || priorEvidence === null) return { code: 1, lines: ["prior: missing"] };
+  if (canonicalSpecDigest(prior.toString("utf8"), priorEvidence.toString("utf8")) !== gate.planDigest) {
+    return { code: 1, lines: ["prior: mismatch — recheck the whole scope"] };
+  }
+  const rel = (abs: string): string => (abs.startsWith(base + sep) ? abs.slice(base.length + 1).split(sep).join("/") : abs);
+  const lines = [`prior: matches round ${gate.round}`];
+  for (const [from, to] of [
+    [files.prior, files.plan],
+    [files.priorEvidenceIndex, files.evidenceIndex],
+  ]) {
+    // At git 2.47.3, --no-index implies --exit-code: 0 is no difference, 1 a difference; a missing path also exits 1, with stderr.
+    const p = spawnSync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "--", rel(from), rel(to)], {
+      cwd: base,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1" },
+      maxBuffer: 1024 * 1024 * 1024,
+    });
+    const stderr = p.stderr?.toString("utf8") ?? "";
+    if (p.error || (p.status !== 0 && p.status !== 1) || stderr !== "") {
+      return { code: 2, lines: [stderr.trimEnd() || `error: git diff did not run: ${p.error?.message ?? `exit ${String(p.status)}`}`] };
+    }
+    const out = (p.stdout ?? Buffer.alloc(0)).toString("utf8").replace(/\n$/, "");
+    if (out !== "") lines.push(out);
+  }
+  return { code: 0, lines };
+}
+
 export const USAGE = `Usage: validate-plan <plan> [--review [--resume]] [--root <project>] [--json]
        validate-plan <plan> --todo <T<n>|F<n>> [--root <project>]
        validate-plan <plan> --gate-skeleton [--root <project>]
+       validate-plan <plan> (--keep-prior | --changes) [--root <project>]
        validate-plan --init --title <title> --slug <slug> --request <text>
          --intent <intent> --tier <tier> --branch <branch>
          [--source <chat|ticket:<id>>] [--date <YYYY-MM-DD>] [--ui <yes|no>] [--root <project>]
@@ -3367,6 +3621,19 @@ docs/plans/<stem>/<stem>.md; the four sibling files are found beside it.
   --gate-skeleton Print a gate record for the next round with every required
                   target in an obligation and every status unverified, for the
                   reviewer to fill in. Does not validate.
+  --keep-prior    When the gate record's planDigest equals the current spec
+                  digest, copy the spec and the evidence index verbatim to
+                  <stem>.prior.md and <stem>.prior.evidence-index.md,
+                  replacing older copies: each old entry is removed, a link
+                  never followed, and a new 0600 file created under its name.
+                  A failed write removes the copies it created. Otherwise
+                  exit 1, writing nothing.
+  --changes       When both prior files exist and their digest equals the
+                  gate record's planDigest, print 'prior: matches round <n>'
+                  and git diff --no-index from each prior file to its current
+                  file, and exit 0. A missing or mismatched copy prints
+                  'prior: missing' or 'prior: mismatch', runs no git, and
+                  exits 1. A git failure exits 2 with git's stderr.
   --init          Create a new plan directory, docs/plans/<date>-<slug>/ under
                   the root, with the spec and evidence index skeletons, and
                   print the spec path. When that name exists, -2, -3, and so on
@@ -3382,8 +3649,9 @@ docs/plans/<stem>/<stem>.md; the four sibling files are found beside it.
 
 Exit codes: 0 structurally consistent; 1 invalid structure, inconsistent
 evidence, or unexpected drift; 2 invalid arguments or unreadable input.
-Never edits files, except that --init creates a new plan directory, and
-never calls a model, fetches a URL, or runs plan commands.`;
+Never edits files, except that --init creates a new plan directory and
+--keep-prior writes the prior copy, and never calls a model, fetches a URL,
+or runs plan commands.`;
 
 export function main(argv: string[], write: (text: string) => void = (t) => console.log(t)): number {
   let plan: string | null = null;
@@ -3395,6 +3663,8 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
   let skeleton = false;
   let init = false;
   let grammar = false;
+  let keep = false;
+  let changes = false;
   const given: Partial<Record<InitKey, string>> = {};
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -3409,6 +3679,8 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
     else if (arg === "--gate-skeleton") skeleton = true;
     else if (arg === "--init") init = true;
     else if (arg === "--grammar") grammar = true;
+    else if (arg === "--keep-prior") keep = true;
+    else if (arg === "--changes") changes = true;
     else if (initKey) {
       const value = argv[++i];
       if (value === undefined) {
@@ -3452,6 +3724,8 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
         ["--todo", todo !== null],
         ["--gate-skeleton", skeleton],
         ["--grammar", grammar],
+        ["--keep-prior", keep],
+        ["--changes", changes],
       ] as const
     ).find(([, on]) => on);
     if (other) {
@@ -3501,6 +3775,26 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
   if (plan === null) {
     write(`error: a plan path is required\n${USAGE}`);
     return 2;
+  }
+  if (keep || changes) {
+    const flag = keep ? "--keep-prior" : "--changes";
+    const other = (
+      [
+        ["--changes", keep && changes],
+        ["--review", review],
+        ["--resume", resume],
+        ["--json", json],
+        ["--todo", todo !== null],
+        ["--gate-skeleton", skeleton],
+      ] as const
+    ).find(([, on]) => on);
+    if (other) {
+      write(`error: ${flag} cannot be combined with ${other[0]}`);
+      return 2;
+    }
+    const outcome = keep ? keepPrior(resolve(root ?? process.cwd()), plan) : priorChanges(resolve(root ?? process.cwd()), plan);
+    for (const line of outcome.lines) write(line);
+    return outcome.code;
   }
   if (resume && !review) {
     write("error: --resume requires --review");

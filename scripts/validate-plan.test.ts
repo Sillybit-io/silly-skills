@@ -11,13 +11,16 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -32,6 +35,7 @@ import {
   filePathWords,
   parsePlan,
   planIgnored,
+  planScope,
   qaLabels,
   requiredCheckIds,
   requiredTargets,
@@ -675,6 +679,8 @@ type ScenarioOptions = {
   t1Checks?: unknown[];
   /** Runs after the plan and its review are written and before the baseline, such as to add an ignore rule. */
   beforeBaseline?: (root: string) => void;
+  /** Changes the gate record before it is written, such as to set a scope. */
+  mutateGate?: (g: Gate) => void;
 };
 
 function buildScenario(options: ScenarioOptions = {}) {
@@ -683,7 +689,7 @@ function buildScenario(options: ScenarioOptions = {}) {
     const changed = options.mutatePlan ? options.mutatePlan(t) : t;
     return options.t1Commit ? T1_COMMIT(changed) : changed;
   };
-  const text = reviewedPlan(root, { mutatePlan, obligations: options.obligations });
+  const text = reviewedPlan(root, { mutatePlan, obligations: options.obligations, mutateGate: options.mutateGate });
   const spec = specOf(root, text);
   const gateDigest = sha(canon(JSON.parse(read(root, GATE))));
   options.beforeBaseline?.(root);
@@ -1530,13 +1536,14 @@ describe("slices", () => {
     expect(notLast).not.toContain("Independent test");
   });
 
-  test("each slice is a review target, and --gate-skeleton puts them in one group", () => {
+  test("each slice is a review target, and --gate-skeleton holds the scope's slice in its own group", () => {
     const root = slicePlan();
     const plan = parsePlan(read(root, PLAN), read(root, EVIDENCE));
     expect(requiredTargets(plan, new Map()).filter((t) => t.startsWith("slice:"))).toEqual(["slice:S1", "slice:S2"]);
     const gate = JSON.parse(cli(root, "--gate-skeleton").stdout);
+    expect(gate.scope).toBe("S1");
     const groups = gate.obligations.map((o: Obligation) => o.targets).filter((t: string[]) => t.some((x) => x.startsWith("slice:")));
-    expect(groups).toEqual([["slice:S1", "slice:S2"]]);
+    expect(groups).toEqual([["slice:S1"]]);
     const uncovered = makeProject();
     reviewedPlan(uncovered, { mutatePlan: strategy(TWO) });
     const review = run(uncovered, ["--review"]);
@@ -1557,6 +1564,299 @@ describe("slices", () => {
     expect(requiredTargets(plan, new Map()).some((t) => t.startsWith("slice:"))).toBe(false);
     expect(plan.todos.map((t) => requiredCheckIds(t, plan))).toEqual(plan.todos.map((t) => requiredCheckIds(t)));
     expect(cli(root, "--todo", "T2").stdout).not.toContain("Slice:");
+  });
+
+  describe("slice scope", () => {
+    /** Marks the given todos Done in a plan's text. */
+    const done =
+      (ids: string[]) =>
+      (t: string): string =>
+        ids.reduce((text, id) => text.replace(new RegExp(`(### ${id} — [^\\n]+\\n\\n)- \\[ \\] Open`), "$1- [x] Done"), t);
+    const twoSlices = (ids: string[]) => (t: string) => done(ids)(strategy(TWO)(t));
+    const FINALS = ["F1.acceptance", "F2.acceptance", "F3.acceptance", "F4.acceptance"];
+    const SHARED = ALL_TARGETS.filter((t) => !/^(T\d|dep:|F\d)/.test(t));
+    const S1_TARGETS = [...SHARED, "T0.start", "T0.acceptance", "T0.qa", "T1.start", "T1.acceptance", "T1.qa", "dep:T1:T0", "slice:S1"];
+    const S2_TARGETS = [...SHARED, "T2.start", "T2.acceptance", "T2.qa", "dep:T2:T1", "slice:S2", ...FINALS];
+    const BOTH = [...ALL_TARGETS, "slice:S1", "slice:S2"];
+    const covering = (targets: string[]): Obligation[] => [
+      { id: "O1", targets, evidenceIds: ["C1", "P1"], observed: "traced", plannedQa: "Q1", status: "verified" },
+    ];
+    const scoped = (scope: string) => (g: Gate) => {
+      (g as Record<string, unknown>).scope = scope;
+    };
+    const skeleton = (ids: string[]) => {
+      const root = makeProject();
+      writePlan(root, planText(root, { mutate: twoSlices(ids) }));
+      const gate = JSON.parse(cli(root, "--gate-skeleton").stdout);
+      return { scope: gate.scope, targets: gate.obligations.flatMap((o: Obligation) => o.targets).sort() };
+    };
+    /** A two-slice plan whose wave 2 holds T2 and `extra` more todos, so S2 holds 1 + extra todos. */
+    const bigSlice = (extra: number): string => {
+      const ids = Array.from({ length: extra }, (_, i) => `T${i + 3}`);
+      const todos = ids
+        .map(
+          (id) =>
+            `### ${id} — Add flag part ${id}\n\n- [ ] Open\n- Do: add a part.\n- Must not: change register.\n- Closes gap: G2.\n- Depends on: T1.\n- References: \`src/app.ts:1-3\`.\n- Acceptance: \`bun test\` passes.\n- QA scenario: happy — works; failure — unknown flag.\n- Strict: no.\n- Commit: no.\n\n`,
+        )
+        .join("");
+      const root = makeProject();
+      const mutate = (t: string) =>
+        strategy(TWO)(t)
+          .replace("- Wave 2: T2 — needs T1", `- Wave 2: ${["T2", ...ids].join(", ")} — needs T1`)
+          .replace("## Final verification wave", `${todos}## Final verification wave`);
+      writePlan(root, planText(root, { mutate }));
+      return root;
+    };
+
+    test("planScope and the skeleton follow the first open todo: T0 counts as S1, and all Done gives the last slice", () => {
+      expect(skeleton([])).toEqual({ scope: "S1", targets: [...S1_TARGETS].sort() });
+      expect(skeleton(["T0", "T1"])).toEqual({ scope: "S2", targets: [...S2_TARGETS].sort() });
+      expect(skeleton(["T0", "T1", "T2"])).toEqual({ scope: "S2", targets: [...S2_TARGETS].sort() });
+      // T0 open keeps S1 even when T1 is Done.
+      expect(skeleton(["T1"]).scope).toBe("S1");
+      expect(planScope(parsePlan(planText(makeProject(), { mutate: done(["T0", "T1"]) })))).toBe(null);
+      const plain = makeProject();
+      writePlan(plain, planText(plain));
+      expect("scope" in JSON.parse(cli(plain, "--gate-skeleton").stdout)).toBe(false);
+    });
+
+    test("requiredTargets with a scope holds that slice's todos, T0 only in S1, and the final gates only in the last slice", () => {
+      const root = makeProject();
+      const plan = parsePlan(planText(root, { mutate: strategy(TWO) }), read(root, EVIDENCE));
+      expect(requiredTargets(plan, new Map(), "S1").sort()).toEqual(S1_TARGETS.filter((t) => !t.startsWith("contract:")).sort());
+      expect(requiredTargets(plan, new Map(), "S2").sort()).toEqual(S2_TARGETS.filter((t) => !t.startsWith("contract:")).sort());
+      expect(requiredTargets(plan, new Map(), null)).toEqual(requiredTargets(plan, new Map()));
+      expect(requiredTargets(plan, new Map())).toContain("slice:S2");
+    });
+
+    test("an S2-scoped OKAY round on the S1-Done plan is gate eligible; the same record without a scope is not", () => {
+      const root = makeProject();
+      reviewedPlan(root, { mutatePlan: twoSlices(["T0", "T1"]), obligations: covering(S2_TARGETS), mutateGate: scoped("S2") });
+      write(root, REVIEWS, read(root, REVIEWS).replace("**Scope:** whole plan;", "**Scope:** slice S2 and shared text;"));
+      const result = run(root, ["--review"]);
+      expect(result.errors).toEqual([]);
+      expect(result.gaps).toEqual([]);
+      expect(result.gateEligible).toBe(true);
+
+      const unscoped = makeProject();
+      reviewedPlan(unscoped, { mutatePlan: twoSlices(["T0", "T1"]), obligations: covering(S2_TARGETS) });
+      const whole = run(unscoped, ["--review"]);
+      expect(whole.gaps).toContain("required target T0.start has no required obligation");
+      expect(whole.gaps).toContain("required target slice:S1 has no required obligation");
+      expect(whole.gateEligible).toBe(false);
+    });
+
+    test("an unscoped record that covers both slices is gate eligible, fresh and with S1 Done", () => {
+      for (const ids of [[], ["T0", "T1"]]) {
+        const root = makeProject();
+        reviewedPlan(root, { mutatePlan: twoSlices(ids), obligations: covering(BOTH) });
+        const result = run(root, ["--review"]);
+        expect(result.errors).toEqual([]);
+        expect(result.gateEligible).toBe(true);
+      }
+    });
+
+    test("a scope that differs from the plan's is SCOPE in review mode; resume mode skips it", () => {
+      const root = makeProject();
+      reviewedPlan(root, { mutatePlan: twoSlices(["T0", "T1"]), obligations: covering(BOTH), mutateGate: scoped("S1") });
+      const p = cli(root, "--review", "--json");
+      expect(p.status).toBe(1);
+      const result = JSON.parse(p.stdout);
+      expect(codes(result)).toEqual(["SCOPE"]);
+      expect(result.errors[0].message).toBe('gate record scope "S1" differs from the plan\'s scope S2');
+      expect(result.gateEligible).toBe(false);
+
+      const plain = makeProject();
+      reviewedPlan(plain, { mutateGate: scoped("S1") });
+      expect(codes(run(plain, ["--review"]))).toEqual(["SCOPE"]);
+
+      // Approved at S1 while T0 and T1 were open; the build has since moved the boxes to S2.
+      const build = buildScenario({ mutatePlan: strategy(TWO), obligations: covering(BOTH), mutateGate: scoped("S1"), t1Checks: [...PASSING, check("slice:S1")] });
+      const resume = run(build.root, ["--review", "--resume"]);
+      expect(resume.errors).toEqual([]);
+      expect(resume.nextTodo).toBe("T2");
+      // T2 lies in S2, which the S1 approval does not cover: a state, not an error.
+      expect([resume.sliceReview, resume.resumeEligible]).toEqual(["S2", false]);
+    });
+
+    const RECORD = join(repo, "skills/planning/plan-builder/scripts/record-receipt.ts");
+    const receipt = (root: string, ...args: string[]) => {
+      const p = spawnSync("bun", [RECORD, PLAN, "--root", root, ...args], { encoding: "utf8" });
+      return { code: p.status, out: `${p.stdout}${p.stderr}`.trim() };
+    };
+    /** T1's pass: it is S1's last todo, so it also records the slice check. */
+    const PASS_T1 = ["--todo", "T1", "--event", "pass", ...["acceptance", "qa:happy", "qa:failure", "slice:S1"].flatMap((id) => ["--check", JSON.stringify({ id, command: "bun test", exit: 0 })])];
+    const editT1 = (root: string): void => writeFileSync(join(root, "src/app.ts"), APP.replace("return register(config);", "return register(`hello ${config}`);"));
+    const passes = (root: string, id: string): number =>
+      [...read(root, BUILD).matchAll(/```json\n([\s\S]*?)\n```/g)].flatMap((m) => JSON.parse(m[1]).receipts ?? []).filter((r: { todo: string; event: string }) => r.todo === id && r.event === "pass").length;
+    /** A two-slice build approved by an S1-scoped round 1, with T0 passed and its todo digest recorded. */
+    const s1Build = (options: { stopAfter?: "T0" } = { stopAfter: "T0" }) =>
+      digestedScenario({ stopAfter: options.stopAfter, mutatePlan: strategy(TWO), obligations: covering(S1_TARGETS), mutateGate: scoped("S1"), t1Checks: [...PASSING, check("slice:S1")] });
+    /** Round 2, an OKAY round scoped to `scope` on the plan as it is, with its citations stamped again unless `restamp` is false. */
+    const scopedRound = (root: string, scope: string, obligations: Obligation[], { restamp = true } = {}): void => {
+      if (restamp) write(root, EVIDENCE, evidenceText([evidenceIndex(root)]));
+      const text = read(root, PLAN).replace("review_round: 1", "review_round: 2");
+      writePlan(root, text);
+      const gate = gateRecord(root, specOf(root, text), { round: 2, obligations });
+      scoped(scope)(gate);
+      writeGate(root, gate);
+      const first = read(root, REVIEWS).split("### Round 1")[1];
+      const rendered = renderRound(gate).replace("**Scope:** whole plan;", `**Scope:** slice ${scope} and shared text;`);
+      writeReviews(root, historyTable([[1, "OKAY", 0], [2, "OKAY", 0]]), [rendered, `### Round 1${first}`]);
+    };
+
+    test("resume stops at an unreviewed slice: the pass of S1's last todo exits 0, a second pass is refused, and an S2-scoped amend lets the build go on", () => {
+      const { root } = s1Build();
+      const before = run(root, ["--review", "--resume"]);
+      expect([before.errors, before.nextTodo, before.resumeEligible, "sliceReview" in before]).toEqual([[], "T1", true, false]);
+      editT1(root);
+      expect(receipt(root, ...PASS_T1)).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible false; next T2; slice review S2" });
+      expect(passes(root, "T1")).toBe(1);
+      const again = receipt(root, ...PASS_T1);
+      expect(again.code).toBe(1);
+      expect(again.out).toContain("T1 already has a pass receipt");
+      expect(passes(root, "T1")).toBe(1);
+
+      scopedRound(root, "S2", covering(S2_TARGETS));
+      git(root, "add", "--", DIR);
+      git(root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
+      expect(receipt(root, "--event", "amend", "--note", "review slice S2", "--commit", "HEAD")).toEqual({ code: 0, out: "RECEIPT: plan amend seq 3; resumeEligible true; next T2" });
+      const after = run(root, ["--review", "--resume"]);
+      expect(after.errors).toEqual([]);
+      expect([after.nextTodo, after.nextSlice, after.resumeEligible, "sliceReview" in after]).toEqual(["T2", "S2", true, false]);
+    });
+
+    const STAMP = join(repo, "skills/planning/plan-review/scripts/stamp-evidence.ts");
+    const AMEND_S2 = ["--event", "amend", "--note", "review slice S2", "--commit", "HEAD"];
+    type Index = { citations: { id: string; path?: string; sha256?: string }[]; coverage: { paths: string[] }[] };
+    /** The writer's refresh: `edit` changes the evidence index, the citations `ids` lose their hash, and stamp-evidence fills it again. */
+    const refresh = (root: string, ids: string[], edit: (index: Index) => void = () => {}): void => {
+      const index: Index = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(read(root, EVIDENCE))?.[1] ?? "{}");
+      edit(index);
+      for (const c of index.citations) if (ids.includes(c.id)) c.sha256 = "";
+      write(root, EVIDENCE, evidenceText([index]));
+      const p = spawnSync("bun", [STAMP, PLAN, "--root", root], { encoding: "utf8" });
+      expect([p.status, p.stdout.includes(`stamped ${ids.length} citation(s): ${ids.join(", ")}`)]).toEqual([0, true]);
+    };
+    /** A copy of the fixture with its git directory, for a step the fixture itself must not take. */
+    const copyOf = (root: string): string => {
+      const dir = tempDir();
+      cpSync(root, dir, { recursive: true });
+      return dir;
+    };
+
+    test("slice review sequence: the writer restamps what S1 changed, an S2-scoped OKAY round passes, and the amend starts S2", () => {
+      const { root } = s1Build();
+      editT1(root);
+      expect(receipt(root, ...PASS_T1)).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible false; next T2; slice review S2" });
+
+      // Without the writer's refresh, an S2-scoped OKAY round still finds the citations T1 changed.
+      const stale = copyOf(root);
+      scopedRound(stale, "S2", covering(S2_TARGETS), { restamp: false });
+      const review = run(stale, ["--review"]);
+      expect([codes(review).includes("CITATION_DRIFT"), review.gateEligible]).toEqual([true, false]);
+
+      // With the S1 record still live, the writer restamps: the plan changed, the boundary stays, and only the plan directory drifted.
+      refresh(root, ["C1", "C6"]);
+      const refreshed = run(root, ["--review", "--resume"]);
+      expect(codes(refreshed)).toContain("SPEC_CHANGED");
+      expect(refreshed.sliceReview).toBe("S2");
+      expect(refreshed.drift.length).toBeGreaterThan(0);
+      expect(refreshed.drift.filter((d: string) => !d.startsWith(`${DIR}/`))).toEqual([]);
+
+      scopedRound(root, "S2", covering(S2_TARGETS), { restamp: false });
+      expect(run(root, ["--review"]).gateEligible).toBe(true);
+      git(root, "add", "--", DIR);
+      git(root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
+
+      // An untracked file outside the plan directory refuses the amend.
+      const dirty = copyOf(root);
+      write(dirty, "notes.txt", "unrecorded work\n");
+      const refused = receipt(dirty, ...AMEND_S2);
+      expect(refused.code).toBe(1);
+      expect(refused.out).toContain("a plan change may change only the plan directory and HEAD");
+
+      expect(receipt(root, ...AMEND_S2)).toEqual({ code: 0, out: "RECEIPT: plan amend seq 3; resumeEligible true; next T2" });
+      const after = run(root, ["--review", "--resume"]);
+      expect(after.errors).toEqual([]);
+      expect([after.nextTodo, after.nextSlice, after.resumeEligible, "sliceReview" in after]).toEqual(["T2", "S2", true, false]);
+    });
+
+    test("slice review after a rename: the writer points the citations at the new path, and the S2 round and the amend go through", () => {
+      const { root } = s1Build();
+      // T1 renames src/app.ts, the only file its References cite.
+      renameSync(join(root, "src/app.ts"), join(root, "src/greet.ts"));
+      expect(receipt(root, ...PASS_T1).out).toContain("; slice review S2");
+      expect(codes(run(root, ["--review"]))).toContain("CITATION");
+
+      // The writer names the new path in the plan and the evidence index, then stamps.
+      writePlan(root, read(root, PLAN).replaceAll("src/app.ts", "src/greet.ts"));
+      refresh(root, ["C1", "C6"], (index) => {
+        for (const c of index.citations) if (c.path === "src/app.ts") c.path = "src/greet.ts";
+        for (const v of index.coverage) v.paths = v.paths.map((p) => (p === "src/app.ts" ? "src/greet.ts" : p));
+      });
+      scopedRound(root, "S2", covering(S2_TARGETS), { restamp: false });
+      const review = run(root, ["--review"]);
+      expect([review.errors, review.gateEligible]).toEqual([[], true]);
+      git(root, "add", "--", DIR);
+      git(root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
+      expect(receipt(root, ...AMEND_S2)).toEqual({ code: 0, out: "RECEIPT: plan amend seq 3; resumeEligible true; next T2" });
+      const after = run(root, ["--review", "--resume"]);
+      expect([after.nextTodo, after.nextSlice, "sliceReview" in after]).toEqual(["T2", "S2", false]);
+    });
+
+    test("an unscoped approval covers every slice, so resume adds no sliceReview", () => {
+      const build = buildScenario({ mutatePlan: strategy(TWO), obligations: covering(BOTH), t1Checks: [...PASSING, check("slice:S1")] });
+      const result = run(build.root, ["--review", "--resume"]);
+      expect(result.errors).toEqual([]);
+      expect([result.nextTodo, result.resumeEligible, "sliceReview" in result]).toEqual(["T2", true, false]);
+      const json = JSON.parse(cli(build.root, "--review", "--resume", "--json").stdout);
+      expect("sliceReview" in json).toBe(false);
+    });
+
+    test("with S1 built and only the S1 approval, resume reports sliceReview S2 with no error, and keeps it beside SPEC_CHANGED", () => {
+      const { root } = s1Build({});
+      const result = run(root, ["--review", "--resume"]);
+      expect(result.errors).toEqual([]);
+      expect([result.nextTodo, result.activeTodo, result.sliceReview, result.resumeEligible]).toEqual(["T2", null, "S2", false]);
+      const p = cli(root, "--review", "--resume", "--json");
+      expect(p.status).toBe(0);
+      const json = JSON.parse(p.stdout);
+      const keys = Object.keys(json);
+      expect(keys.indexOf("sliceReview")).toBe(keys.indexOf("sliceStart") + 1);
+      expect([json.sliceReview, json.resumeEligible, json.errors]).toEqual(["S2", false, []]);
+
+      // The writer stamps the changed citation again before the S2 review: the spec changed, and the boundary stays.
+      write(root, EVIDENCE, evidenceText([evidenceIndex(root)]));
+      const restamped = run(root, ["--review", "--resume"]);
+      expect(codes(restamped)).toContain("SPEC_CHANGED");
+      expect([restamped.sliceReview, restamped.resumeEligible]).toEqual(["S2", false]);
+    });
+
+    test("T0 counts as the first slice and a final gate as the last", () => {
+      const fresh = s1Build();
+      fresh.record.receipts = [];
+      writeBuild(fresh.root, fresh.record);
+      writePlan(fresh.root, read(fresh.root, PLAN).replace("- [x] Done", "- [ ] Open"));
+      const t0 = run(fresh.root, ["--review", "--resume"]);
+      expect([t0.nextTodo, "sliceReview" in t0]).toEqual(["T0", false]);
+
+      const last = buildScenario({ mutatePlan: strategy(TWO), obligations: covering(BOTH), mutateGate: scoped("S2"), t1Checks: [...PASSING, check("slice:S1")] });
+      last.record.receipts = receipts(last.baseline, [...last.inputs, { todo: "T2", event: "pass", after: "same", checks: [...PASSING, check("slice:S2")] }]);
+      writeBuild(last.root, last.record);
+      setBoxes(last.root, ["T2"]);
+      const gate = run(last.root, ["--review", "--resume"]);
+      expect([gate.nextTodo, "sliceReview" in gate]).toEqual(["F1", false]);
+    });
+
+    test("a slice that holds more than 12 todos is SLICE_SIZE", () => {
+      expect(codes(run(bigSlice(11)))).toEqual([]);
+      const root = bigSlice(12);
+      expect(codes(run(root))).toEqual(["SLICE_SIZE"]);
+      const p = cli(root);
+      expect(p.status).toBe(1);
+      expect(p.stdout).toContain("Slice S2 holds 13 todos; a slice holds at most 12, so split it");
+    });
   });
 });
 
@@ -1809,6 +2109,62 @@ describe("review mode", () => {
     const root = makeProject();
     reviewedPlan(root, { status: "planned" });
     expect(codes(run(root, ["--review"]))).toContain("STATUS");
+  });
+
+  test("unlikely cases", () => {
+    // The three rows of evidence-gate.md's Blocker bar table. O2 holds T2.qa;
+    // P2 is the outlier's own evidence entry.
+    const evidence = [
+      { id: "P1", kind: "probe", command: "bun -e 'start(\"x\")'", inputs: "fixture", exit: 0, result: "registered:x", omissions: "none" },
+      { id: "P2", kind: "probe", command: "bun -e 'start(\"x\")' twice, the first killed", inputs: "fixture with a stale lock", exit: 0, result: "stops with 'remove the lock'; the rerun registers x", omissions: "none" },
+      { id: "Q1", kind: "planned-qa", command: "bun test" },
+    ];
+    const base: Obligation = { id: "O1", targets: ALL_TARGETS.filter((t) => t !== "T2.qa"), evidenceIds: ["C1", "P1"], observed: "traced", plannedQa: "Q1", status: "verified" };
+
+    // Safe outlier: the status stays verified, and the round lists one line.
+    const safe = makeProject();
+    reviewedPlan(safe, {
+      evidence,
+      obligations: [base, { id: "O2", targets: ["T2.qa"], evidenceIds: ["P1", "P2"], observed: "normal run traced; a stale lock stops safely", plannedQa: "Q1", status: "verified" }],
+    });
+    write(safe, REVIEWS, `${read(safe, REVIEWS)}#### Unlikely cases\n\n- O2 — a run killed halfway leaves a lock; the next run stops with a clear message and a rerun works (P2).\n`);
+    expect(read(safe, REVIEWS)).toContain("#### Unlikely cases");
+    const okay = run(safe, ["--review"]);
+    expect(okay.errors).toEqual([]);
+    expect(okay.expectedVerdict).toBe("OKAY");
+    expect(okay.gateEligible).toBe(true);
+
+    // Severe case: contradicted, with a labelled blocker that carries the exact text. P3 is the severe probe's own evidence.
+    const severeRoot = makeProject();
+    const P3 = { id: "P3", kind: "probe", command: "bun -e 'start(\"x\")' twice, the first killed after writing the config", inputs: "fixture with a config", exit: 0, result: "the rerun deletes the config", omissions: "none" };
+    reviewedPlan(severeRoot, {
+      verdict: "REJECT",
+      evidence: [...evidence, P3],
+      obligations: [base, { id: "O2", targets: ["T2.qa"], evidenceIds: ["P3"], observed: "the rerun deletes the config", plannedQa: "Q1", status: "contradicted" }],
+      blockers: [{ id: "B1", obligationIds: ["O2"], location: "T2 QA scenario", failure: "the rerun deletes the config, which cannot be undone", evidenceIds: ["P3"], fix: "add a failure part for the rerun" }],
+      blockerText: [
+        "**B1 — new — T2 — the rerun after a killed run deletes the config, which cannot be undone.** Fix: add a failure part for the rerun.\n   Exact text: `- QA scenario: happy — flag works; failure — unknown flag; rerun — the config survives a killed run.`",
+      ],
+    });
+    const reviews = read(severeRoot, REVIEWS);
+    expect(reviews).toContain("**B1 — new — T2");
+    expect(reviews).toContain("Exact text: `- QA scenario:");
+    const severe = run(severeRoot, ["--review"]);
+    expect(severe.errors).toEqual([]);
+    expect(severe.expectedVerdict).toBe("REJECT");
+    expect(severe.gateEligible).toBe(false);
+
+    // In-domain proof missing: unverified, never verified.
+    const missingRoot = makeProject();
+    reviewedPlan(missingRoot, {
+      verdict: "INCOMPLETE",
+      evidence,
+      obligations: [base, { id: "O2", targets: ["T2.qa"], evidenceIds: [], observed: "no trace or probe of a normal run", plannedQa: "Q1", status: "unverified" }],
+    });
+    const missing = run(missingRoot, ["--review"]);
+    expect(missing.errors).toEqual([]);
+    expect(missing.expectedVerdict).toBe("INCOMPLETE");
+    expect(missing.gateEligible).toBe(false);
   });
 });
 
@@ -2997,6 +3353,53 @@ describe("Design subsections", () => {
   });
 });
 
+describe("todo brief assumptions", () => {
+  const HEADING = "Assumptions (whole plan):";
+  const MUST = "Must have and must not have (whole plan):";
+  const brief = (root: string, id: string): string => {
+    const p = spawnSync("bun", [rootCli, PLAN, "--todo", id, "--root", root], { encoding: "utf8" });
+    expect(p.status).toBe(0);
+    return p.stdout;
+  };
+  /** The fixture plan with these lines as a Scope subsection before Must have. */
+  const assumptionPlan = (lines: string[]): string => {
+    const root = makeProject();
+    writePlan(root, planText(root).replace("### Must have\n", `### Assumptions\n\n${lines.join("\n")}\n\n### Must have\n`));
+    return root;
+  };
+
+  test("--todo prints the assumptions before the Must have lines", () => {
+    const root = assumptionPlan(["- A1: the disk does not fill"]);
+    expect(read(root, PLAN)).toContain("### Assumptions\n\n- A1: the disk does not fill\n");
+    const out = brief(root, "T1");
+    expect(out).toContain(["", HEADING, "", "- A1: the disk does not fill", "", MUST, ""].join("\n"));
+    expect(out.indexOf(HEADING)).toBeLessThan(out.indexOf(MUST));
+    for (const id of ["T0", "T2", "F3"]) expect(brief(root, id)).toContain(`${HEADING}\n\n- A1: the disk does not fill\n\n${MUST}`);
+  });
+
+  test("assumptions print only their bullets, and a fenced bullet is none", () => {
+    const root = assumptionPlan(["The owner holds these.", "", "- A1: the disk does not fill", "- A2: the clock is right", "", "```text", "- A3: fenced", "```"]);
+    const out = brief(root, "T1");
+    expect(out).toContain([HEADING, "", "- A1: the disk does not fill", "- A2: the clock is right", "", MUST].join("\n"));
+    expect(out).not.toContain("The owner holds these.");
+    expect(out).not.toContain("A3");
+  });
+
+  test("a plan without assumptions prints neither the heading nor the line", () => {
+    const withOne = assumptionPlan(["- A1: the disk does not fill"]);
+    const plain = makeProject();
+    writePlan(plain, planText(plain));
+    expect(read(plain, PLAN)).not.toContain("### Assumptions");
+    for (const id of ["T0", "T1", "T2", "F1", "F4"]) {
+      const out = brief(plain, id);
+      expect(out).not.toContain(HEADING);
+      expect(out).not.toContain("A1: the disk does not fill");
+      // The only difference the subsection makes is its own block.
+      expect(brief(withOne, id).replace(`\n${HEADING}\n\n- A1: the disk does not fill\n`, "")).toBe(out);
+    }
+  });
+});
+
 describe("record-receipt", () => {
   const RECORD = join(repo, "skills/planning/plan-builder/scripts/record-receipt.ts");
   const RUN = ".git/silly-skills/plan-builds/run";
@@ -3170,6 +3573,126 @@ describe("record-receipt", () => {
     const result = resume(root);
     expect(result.errors).toEqual([]);
     expect(result.unresolvedAction).toContain("needs a credential");
+  });
+
+  test("record-receipt records a broken assumption as a block, and resume stops at that todo", () => {
+    const receiptsDoc = readFileSync(join(repo, "skills/planning/plan-builder/references/receipts.md"), "utf8");
+    expect(receiptsDoc).toContain("note starts `assumption A<n> broken:`");
+    const assume = (t: string): string => t.replace("### Must have\n", "### Assumptions\n\n- A1: the disk does not fill\n\n### Must have\n");
+    const { root } = buildScenario({ stopAfter: "T0", mutatePlan: assume });
+    editT1(root);
+    expect(call(root, "T1", "block", ...NOTE("assumption A1 broken: disk full"))).toEqual({ code: 0, out: "RECEIPT: T1 block seq 2; resumeEligible false; next T1" });
+    expect(recorded(root)[1]).toMatchObject({ todo: "T1", event: "block", state: "blocked", note: "assumption A1 broken: disk full" });
+    expect(boxes(root, ["T1"])).toEqual(["Open"]);
+    const result = resume(root);
+    expect([result.resumeEligible, result.nextTodo]).toEqual([false, "T1"]);
+  });
+
+  test("record-receipt follows the owner check handoff in receipts.md", () => {
+    const doc = readFileSync(join(repo, "skills/planning/plan-builder/references/receipts.md"), "utf8");
+    const section = doc.slice(doc.indexOf("## Assumptions and owner checks"), doc.indexOf("\n## Commits"));
+    const handoff = /```text\n([\s\S]*?)\n```/.exec(section)?.[1] ?? "";
+    // The handoff's branches: the steps before `yes:`, then each answer's steps.
+    const [shared, rest] = handoff.split("\nyes:\n");
+    const [yes, rest2] = rest.split("\nno or unclear:\n");
+    const [no, silent] = rest2.split("\nno answer:\n");
+    const actor = (step: string): string => /^\d+\. ([a-z -]+):/.exec(step)?.[1] ?? "none";
+    const question = shared.split("\n").find((l) => l.includes("asks the owner")) ?? "";
+    expect(actor(question)).toBe("coordinator");
+    expect(shared).toContain("TODO-RESULT: OWNER T<n> (<what to look at>; yes when <threshold>)");
+    for (const branch of [yes, no, silent]) expect(branch).toMatch(/\n {3}F3: /);
+    // Every input is data: the owner's words and both check commands hold double quotes, an apostrophe, `$`, and backticks, and the words hold the lines that would end a here-document. Each must be recorded as given.
+    const WORDS = 'the greeting reads "hello", it\'s $HOME and `id`\nWORDS\n)"';
+    const ACCEPTANCE = 'bun test scripts/validate-plan.test.ts -t "prior copy"';
+    // The happy check is a negative check: it passes when grep finds nothing and exits 1.
+    const HAPPY = "grep -c 'it'\\''s \"$HOME\" `id`' src/app.ts";
+    const INPUTS: Record<string, string> = { "<their words>": WORDS, "<Acceptance command>": ACCEPTANCE, "<happy command>": HAPPY, "<happy exit>": "1" };
+    // The commands themselves hold no input: no placeholder for one appears on a command line.
+    for (const line of handoff.split("\n").filter((l) => l.trim().startsWith("bun "))) for (const input of Object.keys(INPUTS)) expect(line).not.toContain(input);
+    const runDirectory = (root: string): string => join(root, ".git/silly-skills/plan-builds/owner");
+    const fill = (root: string, text: string): string =>
+      (
+        [
+          ["<this-skill-base>/scripts/record-receipt.ts", RECORD],
+          ["<run directory>", runDirectory(root)],
+          ["<plan>", PLAN],
+          ["T<n>", "T1"],
+        ] as [string, string][]
+      ).reduce((w, [from, to]) => w.replaceAll(from, to), text);
+    /** Does a branch's file writes, as an agent's file tool does: each `<input> ... to <run directory>/...` names a value and its file. */
+    const writeInputs = (root: string, branch: string): string[] => {
+      const written: string[] = [];
+      for (const m of branch.matchAll(/(<their words>|<Acceptance command>|<happy command>|<happy exit>)(?: with its file tool)? to (<run directory>\/[\w/<>]+(?:\.\w+)*)/g)) {
+        const path = fill(root, m[2]);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, `${INPUTS[m[1]]}\n`);
+        written.push(m[2]);
+      }
+      return written;
+    };
+    /** Each command of a branch: each line that starts with `bun `. */
+    const commands = (root: string, branch: string): string[] =>
+      branch
+        .split("\n")
+        .filter((l) => l.trim().startsWith("bun "))
+        .map((l) => fill(root, l.trim()));
+    /** Runs a command through the shell, as an agent's shell tool does. */
+    const runCommand = (root: string, command: string) => {
+      const p = spawnSync("sh", ["-c", `${command} --root '${root}'`], { encoding: "utf8" });
+      return { code: p.status, out: `${p.stdout}${p.stderr}`.trim() };
+    };
+    const OWNER_QA = (t: string): string =>
+      T1_COMMIT(t).replace("- QA scenario: happy — greets; failure — empty name.", "- QA scenario: happy — greets; owner — the greeting on the start page, yes when it reads hello.");
+    const scenario = () => {
+      const s = buildScenario({ stopAfter: "T0", mutatePlan: OWNER_QA });
+      expect(read(s.root, PLAN)).toContain("owner — the greeting on the start page");
+      editT1(s.root);
+      return s;
+    };
+
+    // Yes: a pass without the owner's answer is refused; the handoff's writes and its one command record one pass holding every check as given.
+    const yesRoot = scenario().root;
+    git(yesRoot, "commit", "-q", "-am", "feat: greet");
+    expect(refused(yesRoot, "T1", "pass", ...arg("acceptance"), ...arg("qa:happy"), "--commit", "HEAD")).toContain('"qa:owner"');
+    expect(writeInputs(yesRoot, yes)).toEqual([
+      "<run directory>/owner/T<n>/words",
+      "<run directory>/owner/T<n>/checks/acceptance",
+      "<run directory>/owner/T<n>/checks/qa.happy",
+      "<run directory>/owner/T<n>/exits/qa.happy",
+    ]);
+    expect(yes.split("\n").find((l) => l.includes("/words"))).toMatch(/^\d+\. coordinator:/);
+    const yesCommands = commands(yesRoot, yes);
+    expect(yesCommands.length).toBe(1);
+    expect(runCommand(yesRoot, yesCommands[0])).toEqual({ code: 0, out: "RECEIPT: T1 pass seq 2; resumeEligible true; next T2" });
+    const passes = recorded(yesRoot).filter((r) => r.todo === "T1");
+    expect(passes.map((r) => r.event)).toEqual(["pass"]);
+    expect(
+      passes[0].checks.map((c: { id: string; command: string; exit: number; expectedExit?: number; observed?: string }) => [c.id, c.command, c.exit, c.expectedExit, c.observed]),
+    ).toEqual([
+      ["acceptance", ACCEPTANCE, 0, 0, undefined],
+      ["qa:happy", HAPPY, 1, 1, undefined],
+      ["qa:owner", "owner check", 0, 0, `owner: yes — ${WORDS}`],
+    ]);
+    expect(boxes(yesRoot, ["T1"])).toEqual(["Done"]);
+
+    // No: the coordinator writes the words, and its block command exits 0, records them as given, and leaves the box Open.
+    const noRoot = scenario().root;
+    expect(actor(no.trim().split("\n")[0])).toBe("coordinator");
+    expect(writeInputs(noRoot, no)).toEqual(["<run directory>/owner/T<n>/words"]);
+    const noCommands = commands(noRoot, no);
+    expect(noCommands.length).toBe(1);
+    expect(runCommand(noRoot, noCommands[0])).toEqual({ code: 0, out: "RECEIPT: T1 block seq 2; resumeEligible false; next T1" });
+    expect(recorded(noRoot)[1]).toMatchObject({ event: "block", note: `owner check failed: ${WORDS}` });
+    expect(boxes(noRoot, ["T1"])).toEqual(["Open"]);
+
+    // No answer: no command runs, and resume comes back to the todo.
+    const silentRoot = scenario().root;
+    expect(commands(silentRoot, silent)).toEqual([]);
+    expect(writeInputs(silentRoot, silent)).toEqual([]);
+    expect(silent).not.toContain("record-receipt");
+    expect(recorded(silentRoot).length).toBe(1);
+    expect(resume(silentRoot).nextTodo).toBe("T1");
+    expect(boxes(silentRoot, ["T1"])).toEqual(["Open"]);
   });
 
   test("record-receipt records a recovery after an unrecorded edit, and the todo is active", () => {
@@ -3471,5 +3994,205 @@ describe("record-receipt", () => {
     expect(refused(s.root, "plan", "amend", "--no-commit", "git ignores the plan directory")).toContain("an amend needs --note");
     expect(call(s.root, "plan", "amend", ...NOTE("T2 also prints its help text"), "--no-commit", "git ignores the plan directory")).toEqual({ code: 0, out: "RECEIPT: plan amend seq 3; resumeEligible true; next T2" });
     expect(recorded(s.root)[2]).toMatchObject({ todo: "plan", event: "amend", commit: { none: "git ignores the plan directory" } });
+  });
+});
+
+describe("prior copy", () => {
+  const PRIOR = `${DIR}/${STEM}.prior.md`;
+  const PRIOR_EVIDENCE = `${DIR}/${STEM}.prior.evidence-index.md`;
+  const DESIGN = "Diagram: omitted — a two-file change.\n";
+  const GREETING = "### Greeting format\n\nThe greeting is `hello <name>`.\n";
+  /** T1 names the Design subsection; T3 documents the flag and names nothing the fix touches. */
+  const shape = (t: string): string =>
+    t
+      .replace(DESIGN, `${DESIGN}\n${GREETING}`)
+      .replace("- Do: change start.", "- Do: change start to follow the Greeting format.")
+      .replace("- Wave 2: T2 — needs T1\n", "- Wave 2: T2 — needs T1\n- Wave 3: T3 — needs T2\n")
+      .replace(
+        "\n## Final verification wave",
+        [
+          "\n### T3 — Document the flag",
+          "",
+          "- [ ] Open",
+          "- Do: describe the flag in a comment.",
+          "- Must not: touch start.",
+          "- Closes gap: G2.",
+          "- Depends on: T2.",
+          "- References: `src/cli.ts:1-2`.",
+          "- Acceptance: `bun test` passes.",
+          "- QA scenario: happy — the comment reads well; failure — n/a.",
+          "- Strict: no.",
+          "- Commit: no.",
+          "",
+          "## Final verification wave",
+        ].join("\n"),
+      );
+  const TARGETS = [...ALL_TARGETS, "T3.start", "T3.acceptance", "T3.qa", "dep:T3:T2"];
+  const cli = (root: string, ...args: string[]) => spawnSync("bun", [rootCli, PLAN, ...args, "--root", root], { encoding: "utf8" });
+  /** A git-ignored plan directory holding a REJECT round 1 on the shaped plan. */
+  const rejected = (): string => {
+    const root = makeProject();
+    write(root, ".gitignore", "/docs/plans/\n");
+    git(root, "add", ".gitignore");
+    git(root, "commit", "-q", "-m", "ignore plans");
+    reviewedPlan(root, {
+      verdict: "REJECT",
+      mutatePlan: shape,
+      obligations: [
+        { id: "O1", targets: TARGETS.filter((t) => t !== "T2.start"), evidenceIds: ["C1", "P1"], observed: "traced", plannedQa: "Q1", status: "verified" },
+        { id: "O2", targets: ["T2.start"], evidenceIds: ["C2"], observed: "the flag has no help text", plannedQa: "Q1", status: "contradicted" },
+      ],
+      blockers: [{ id: "B1", obligationIds: ["O2"], location: "T2 Do", failure: "the flag has no help text", evidenceIds: ["C2"], fix: "add the help text to T2" }],
+    });
+    expect(planIgnored(root, PLAN)).toBe(true);
+    const review = run(root, ["--review"]);
+    expect(review.errors).toEqual([]);
+    expect(review.expectedVerdict).toBe("REJECT");
+    return root;
+  };
+  const briefs = (root: string): Record<string, string> =>
+    Object.fromEntries(
+      ["T1", "T2", "T3"].map((id) => {
+        const p = cli(root, "--todo", id);
+        expect(p.status).toBe(0);
+        return [id, p.stdout];
+      }),
+    );
+
+  test("prior copy: after a fix, --changes shows the deleted subsection and T2's edit, which lead back to T1 and T2, not T3", () => {
+    const root = rejected();
+    const captured = briefs(root);
+    expect(captured.T1).toContain("Design — Greeting format:");
+    const kept = cli(root, "--keep-prior");
+    expect({ code: kept.status, out: kept.stdout }).toEqual({ code: 0, out: "prior: kept round 1\n" });
+    expect(read(root, PRIOR)).toBe(read(root, PLAN));
+    expect(read(root, PRIOR_EVIDENCE)).toBe(read(root, EVIDENCE));
+    // The fix: delete the Design subsection and edit T2's Do.
+    writePlan(root, read(root, PLAN).replace(`\n${GREETING}`, "").replace("- Do: add the flag.", "- Do: add the flag and its help text."));
+    const changes = cli(root, "--changes");
+    expect(changes.status).toBe(0);
+    expect(changes.stderr).toBe("");
+    const out = changes.stdout.split("\n");
+    expect(out[0]).toBe("prior: matches round 1");
+    expect(out).toContain("-### Greeting format");
+    expect(out).toContain("-- Do: add the flag.");
+    expect(out).toContain("+- Do: add the flag and its help text.");
+    // The todos whose captured or current --todo output holds a removed or added line.
+    const changed = out.filter((l) => /^[-+]/.test(l) && !/^(---|\+\+\+) /.test(l)).map((l) => l.slice(1)).filter((l) => l.trim() !== "");
+    const current = briefs(root);
+    const touched = ["T1", "T2", "T3"].filter((id) => [captured[id], current[id]].some((b) => b.split("\n").some((l) => changed.includes(l))));
+    expect(touched).toEqual(["T1", "T2"]);
+  });
+
+  test("prior copy: --changes right after --keep-prior prints the match and no hunk", () => {
+    const root = rejected();
+    expect(cli(root, "--keep-prior").status).toBe(0);
+    const changes = cli(root, "--changes");
+    expect({ code: changes.status, out: changes.stdout, err: changes.stderr }).toEqual({ code: 0, out: "prior: matches round 1\n", err: "" });
+  });
+
+  test("prior copy: with a stale gate record, --keep-prior exits 1 and writes nothing, and --changes reports the copy missing", () => {
+    const root = rejected();
+    writePlan(root, read(root, PLAN).replace("- Do: add the flag.", "- Do: add two flags."));
+    const kept = cli(root, "--keep-prior");
+    expect({ code: kept.status, out: kept.stdout }).toEqual({ code: 1, out: "prior: not kept — the spec no longer matches round 1\n" });
+    expect(existsSync(join(root, PRIOR))).toBe(false);
+    expect(existsSync(join(root, PRIOR_EVIDENCE))).toBe(false);
+    const changes = cli(root, "--changes");
+    expect({ code: changes.status, out: changes.stdout }).toEqual({ code: 1, out: "prior: missing\n" });
+  });
+
+  test("prior copy: a copy that does not match the gate record is a mismatch, and a git failure exits 2", () => {
+    const root = rejected();
+    expect(cli(root, "--keep-prior").status).toBe(0);
+    write(root, PRIOR, read(root, PRIOR).replace("- Do: add the flag.", "- Do: add three flags."));
+    const mismatch = cli(root, "--changes");
+    expect({ code: mismatch.status, out: mismatch.stdout }).toEqual({ code: 1, out: "prior: mismatch — recheck the whole scope\n" });
+    // A prior copy that matches, with the current spec gone: git cannot read it.
+    expect(cli(root, "--keep-prior").status).toBe(0);
+    rmSync(join(root, PLAN));
+    const failed = cli(root, "--changes");
+    expect(failed.status).toBe(2);
+    expect(failed.stdout).toContain("Could not access");
+    // The two commands take no other mode.
+    for (const extra of [["--review"], ["--json"], ["--changes"], ["--todo", "T1"]]) expect(cli(root, "--keep-prior", ...extra).status).toBe(2);
+  });
+
+  test("prior copy: --keep-prior replaces a link at either copy and never writes through it", () => {
+    const root = rejected();
+    const outside = mkdtempSync(join(tmpdir(), "prior-target-"));
+    const targets = [join(outside, "owner.md"), join(outside, "owner-evidence.md")];
+    for (const t of targets) writeFileSync(t, "owner content\n");
+    symlinkSync(targets[0], join(root, PRIOR));
+    symlinkSync(targets[1], join(root, PRIOR_EVIDENCE));
+    const before = readdirSync(join(root, DIR)).sort();
+    const kept = cli(root, "--keep-prior");
+    expect({ code: kept.status, out: kept.stdout }).toEqual({ code: 0, out: "prior: kept round 1\n" });
+    for (const t of targets) expect(readFileSync(t, "utf8")).toBe("owner content\n");
+    for (const p of [PRIOR, PRIOR_EVIDENCE]) expect(lstatSync(join(root, p)).isFile()).toBe(true);
+    expect(read(root, PRIOR)).toBe(read(root, PLAN));
+    expect(read(root, PRIOR_EVIDENCE)).toBe(read(root, EVIDENCE));
+    // Only the two copies' entries changed; no staging file is left behind.
+    expect(readdirSync(join(root, DIR)).sort()).toEqual(before);
+    expect(cli(root, "--changes").stdout).toBe("prior: matches round 1\n");
+    // A directory in a copy's place exits 2, and the other copy stays as it was.
+    rmSync(join(root, PRIOR));
+    mkdirSync(join(root, PRIOR));
+    writeFileSync(join(root, PRIOR_EVIDENCE), "older\n");
+    const blocked = cli(root, "--keep-prior");
+    expect(blocked.status).toBe(2);
+    expect(blocked.stdout).toContain("is a directory");
+    expect(readFileSync(join(root, PRIOR_EVIDENCE), "utf8")).toBe("older\n");
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  /** Runs `--keep-prior` after a fixed shell limit, such as a umask or a file-size limit. */
+  const keepUnder = (root: string, limit: string) =>
+    spawnSync("sh", ["-c", `${limit} && exec "$0" "$@"`, "bun", rootCli, PLAN, "--keep-prior", "--root", root], { encoding: "utf8" });
+  const mode = (root: string, path: string): number => lstatSync(join(root, path)).mode & 0o777;
+
+  test("prior copy: --keep-prior replaces a hard link at a copy without writing the file it shares", () => {
+    const root = rejected();
+    write(root, "owner.md", "owner content\n");
+    linkSync(join(root, "owner.md"), join(root, PRIOR));
+    expect(keepUnder(root, "umask 002").status).toBe(0);
+    expect(read(root, "owner.md")).toBe("owner content\n");
+    expect(lstatSync(join(root, "owner.md")).nlink).toBe(1);
+    expect(read(root, PRIOR)).toBe(read(root, PLAN));
+  });
+
+  test("prior copy: the copies are private from the start, and replacing a private copy under a 002 umask keeps it 0600", () => {
+    const root = rejected();
+    expect(keepUnder(root, "umask 002").status).toBe(0);
+    for (const p of [PRIOR, PRIOR_EVIDENCE]) expect(mode(root, p)).toBe(0o600);
+    // A private older copy, replaced under the same umask, gains no reader or writer.
+    for (const p of [PRIOR, PRIOR_EVIDENCE]) writeFileSync(join(root, p), "older\n", { mode: 0o600 });
+    for (const p of [PRIOR, PRIOR_EVIDENCE]) expect(mode(root, p)).toBe(0o600);
+    const kept = keepUnder(root, "umask 002");
+    expect({ code: kept.status, out: kept.stdout }).toEqual({ code: 0, out: "prior: kept round 1\n" });
+    for (const p of [PRIOR, PRIOR_EVIDENCE]) expect(mode(root, p)).toBe(0o600);
+    expect(read(root, PRIOR)).toBe(read(root, PLAN));
+    expect(read(root, PRIOR_EVIDENCE)).toBe(read(root, EVIDENCE));
+  });
+
+  test("prior copy: a write that fails after a copy was created removes every copy it created and leaves no other name", () => {
+    const root = rejected();
+    const dir = join(root, DIR);
+    // The evidence index copy is written first; a limit between the two sizes lets it finish and fails the spec copy halfway.
+    const evidenceSize = lstatSync(join(root, EVIDENCE)).size;
+    const blocks = Math.ceil(evidenceSize / 512);
+    expect(blocks * 512).toBeLessThan(lstatSync(join(root, PLAN)).size);
+    for (const limit of ["ulimit -f 0", `ulimit -f ${blocks}`]) {
+      expect(cli(root, "--keep-prior").status).toBe(0);
+      const others = readdirSync(dir)
+        .filter((n) => !n.includes(".prior."))
+        .sort();
+      const failed = keepUnder(root, limit);
+      expect(failed.status).toBe(2);
+      expect(failed.stdout).toContain("cannot write the prior copy");
+      // Neither copy is left, half written or whole, and no other name appeared.
+      expect(readdirSync(dir).sort()).toEqual(others);
+      expect(cli(root, "--changes").stdout).toBe("prior: missing\n");
+    }
   });
 });

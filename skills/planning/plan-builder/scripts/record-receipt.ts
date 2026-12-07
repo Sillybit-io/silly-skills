@@ -71,7 +71,8 @@ and every Done final gate box is set back to Open.
 
 Prints one line: "RECEIPT: <todo> <event> seq <n>; resumeEligible <true|false>;
 next <id|none>", with "plan" as the todo of an amend, followed by
-"; errors: <CODE>, ..." when the resume check reports errors. A refused call
+"; slice review <S<n>>" when the next todo's slice waits for its own review,
+and "; errors: <CODE>, ..." when the resume check reports errors. A refused call
 prints "RECEIPT: REFUSED <todo> <event>; <reason>".
 
 Exit codes: 0 recorded, and the resume check reports no error; 1 refused, with
@@ -641,7 +642,9 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
     return 1;
   }
   const codes = [...new Set(result.errors.map((e) => e.code))];
-  write(`${head}; resumeEligible ${result.resumeEligible}; next ${result.nextTodo ?? "none"}${codes.length > 0 ? `; errors: ${codes.join(", ")}` : ""}`);
+  // A slice boundary is a state, not an error, so it leaves the exit code alone.
+  const sliceReview = result.sliceReview === undefined ? "" : `; slice review ${result.sliceReview}`;
+  write(`${head}; resumeEligible ${result.resumeEligible}; next ${result.nextTodo ?? "none"}${sliceReview}${codes.length > 0 ? `; errors: ${codes.join(", ")}` : ""}`);
   return codes.length > 0 ? 1 : 0;
 }
 

@@ -6,6 +6,7 @@ Read this file when you write or check the machine-readable parts of a plan: the
 bun <plan-review-base>/scripts/validate-plan.ts <plan> [--review [--resume]] [--root <project>] [--json]
 bun <plan-review-base>/scripts/validate-plan.ts <plan> --todo <T<n>|F<n>> [--root <project>]
 bun <plan-review-base>/scripts/validate-plan.ts <plan> --gate-skeleton [--root <project>]
+bun <plan-review-base>/scripts/validate-plan.ts <plan> (--keep-prior | --changes) [--root <project>]
 bun <plan-review-base>/scripts/validate-plan.ts --init --title <title> --slug <slug> --request <text> --intent <intent> --tier <tier> --branch <branch> [--source <chat|ticket:<id>>] [--date <YYYY-MM-DD>] [--ui <yes|no>] [--root <project>]
 bun <plan-review-base>/scripts/validate-plan.ts --grammar
 bun <plan-review-base>/scripts/stamp-evidence.ts <plan> [--root <project>]
@@ -13,8 +14,11 @@ bun <plan-review-base>/scripts/stamp-evidence.ts <plan> [--root <project>]
 
 In this repository, `bun run validate-plan <plan> ...` runs the same code.
 
-- `--todo` prints one todo or final gate, its slice, the gap rows it closes, the Behavior lines it serves, its dependencies' titles, its strict areas, the check ids its pass receipt must record, the Design subsections it names, and the Must Have and Must NOT Have lines. For a todo in a slice that names a branch, the branch it prints is the slice's, and the last todo of a slice also gets the slice's independent test. A todo or gate names a `###` subsection of `## Design` when the subsection's title appears in the text of its block. Both are compared in lower case, without backticks, and with runs of whitespace as one space, and the title must sit between characters that are not letters or digits. A todo child reads this instead of the whole spec. It does not validate.
-- `--gate-skeleton` prints a gate record for the next round: every required target already in an obligation (one per requirement, one for all Behavior lines, one per todo with its dependencies, one for all slices, one per final gate, flow, contract, and check), every status `unverified`, and `verdict: INCOMPLETE`. The reviewer fills in evidence and statuses, and splits an obligation when its targets' evidence or status differs. It does not validate.
+- `--todo` prints one todo or final gate, its slice, the gap rows it closes, the Behavior lines it serves, its dependencies' titles, its strict areas, the check ids its pass receipt must record, the Design subsections it names, the plan's assumptions, and the Must Have and Must NOT Have lines. The assumptions are the bullet lines of the Scope subsection `### Assumptions`, as written, under the heading `Assumptions (whole plan):`, before the Must Have lines; a plan without the subsection prints neither. For a todo in a slice that names a branch, the branch it prints is the slice's, and the last todo of a slice also gets the slice's independent test. A todo or gate names a `###` subsection of `## Design` when the subsection's title appears in the text of its block. Both are compared in lower case, without backticks, and with runs of whitespace as one space, and the title must sit between characters that are not letters or digits. A todo child reads this instead of the whole spec. It does not validate.
+- `--gate-skeleton` prints a gate record for the next round: every required target already in an obligation (one per requirement, one for all Behavior lines, one per todo with its dependencies, one for all slices, one per final gate, flow, contract, and check), every status `unverified`, and `verdict: INCOMPLETE`. On a plan with slices it adds `scope`, the plan's scope (see Gate record), and holds only that scope's required targets. The reviewer fills in evidence and statuses, and splits an obligation when its targets' evidence or status differs. It does not validate.
+- `--keep-prior` keeps a prior copy for the next re-review. When the gate record's `planDigest` equals the current spec digest, it copies the spec and the evidence index byte for byte to `<stem>.prior.md` and `<stem>.prior.evidence-index.md`, replacing older copies, prints `prior: kept round <n>`, and exits 0. It writes under those two names only. It removes each old entry without following it, then creates the copy under the same name as a new file with mode 0600, failing if anything took the name meanwhile: a link there is replaced and the file it points to is never written, and no umask makes a copy readable by others. A copy whose name is a directory exits 2 and writes nothing. A write that fails exits 2 and removes the copies it created, so `--changes` then prints `prior: missing`. Otherwise it prints `prior: not kept — the spec no longer matches round <n>`, writes nothing, and exits 1. An unreadable spec, evidence index, or gate record, or a gate record without `planDigest` and `round`, exits 2. It runs no git.
+- `--changes` shows what changed since the prior copy. When both prior files exist and their canonical spec digest equals the gate record's `planDigest`, it prints `prior: matches round <n>`, then the output of `git diff --no-index --no-color --no-ext-diff` from each prior file to its current file, and exits 0. A missing copy prints `prior: missing`, a copy that does not match prints `prior: mismatch — recheck the whole scope`; both run no git and exit 1. A git exit other than 0 or 1, or any git stderr, exits 2 with that stderr; so does an unreadable gate record. It classifies nothing.
+- `--keep-prior` and `--changes` combined with each other, `--review`, `--resume`, `--json`, `--todo`, or `--gate-skeleton` exit 2.
 - `--init` creates a new plan directory, `docs/plans/<stem>/` under the root with `<stem>` as `<date>-<slug>`, and prints the spec path. It writes two files. The spec is a draft with every section and Scope subsection in order, `## Behavior` after `## TL;DR`, T0, an empty todo template, the four final gates, and a placeholder line, `<!-- todo: <slot> -->`, in every empty slot. The evidence index's baseline holds the HEAD revision and the dirty paths, or `"nonGit": true` outside git. The slug is words of lower-case letters and digits joined by single hyphens, and the intent, tier, source, date, and ui values must pass the frontmatter rules; the defaults are `chat`, today's date, and `no`, and `review` is `required` for the `architecture` tier. It never overwrites a file or merges into a directory: when `docs/plans/<stem>` exists, it tries `-2`, `-3`, and so on. A bad argument, or a `docs/plans` that resolves outside the root, exits 2 with one `error:` line and writes nothing. A fresh skeleton reports two `QUESTIONS` errors and one `FLOW` error, and its todo template cannot reach `planned`.
 - `--grammar` prints the Plan grammar and Field caps sections of this file, as they stand. It takes no other argument. The validator reads this file only for `--grammar`.
 - `stamp-evidence.ts` fills the empty `sha256` of every source citation with the SHA-256 of the cited file as it is now. It never changes a filled hash or any other file. Exit 1 names a cited file it could not read.
@@ -25,7 +29,7 @@ This contract is format 2: the evidence index, the gate record, and the build re
 
 ## Plan files
 
-A plan is a directory, `docs/plans/<stem>/`, where `<stem>` is `<YYYY-MM-DD>-<slug>` (with `-2` appended to both directory and stem on a collision). `<plan>` names the spec, `<stem>.md`. Four siblings sit beside it:
+A plan is a directory, `docs/plans/<stem>/`, where `<stem>` is `<YYYY-MM-DD>-<slug>` (with `-2` appended to both directory and stem on a collision). `<plan>` names the spec, `<stem>.md`. Four siblings sit beside it, and a re-review adds the two files of the prior copy:
 
 | File | Holds | Written by |
 | --- | --- | --- |
@@ -34,6 +38,8 @@ A plan is a directory, `docs/plans/<stem>/`, where `<stem>` is `<YYYY-MM-DD>-<sl
 | `<stem>.reviews.md` | `## Review` and `## Result review`: each a history table, then every round, newest first. | plan-review, plan-result-review |
 | `<stem>.gate-record.json` | The latest review round's gate record, one JSON object. | plan-review |
 | `<stem>.build.md` | The build record and its receipts. | plan-builder |
+| `<stem>.prior.md` | The spec as the latest round reviewed it, byte for byte. | `--keep-prior`, which plan-writer runs before its first fix |
+| `<stem>.prior.evidence-index.md` | The evidence index as the latest round reviewed it, byte for byte. | `--keep-prior` |
 
 The line directly under the spec's H1 is exactly:
 
@@ -41,7 +47,7 @@ The line directly under the spec's H1 is exactly:
 Files: [Evidence index](<stem>.evidence-index.md) · [Reviews](<stem>.reviews.md) · [Gate record](<stem>.gate-record.json) · [Build](<stem>.build.md)
 ```
 
-A directory name that differs from the stem, a missing or different links line, or a missing evidence index file is `PLAN_FILES`. The reviews, gate record, and build files may be absent until their writer first runs. Each finding's `file` names the file it is about.
+A directory name that differs from the stem, a missing or different links line, or a missing evidence index file is `PLAN_FILES`. The reviews, gate record, and build files may be absent until their writer first runs, and the prior copy until `--keep-prior` first runs. Only `--changes` reads the prior copy. Each finding's `file` names the file it is about.
 
 ## What the result means
 
@@ -57,10 +63,11 @@ A directory name that differs from the stem, a missing or different links line, 
 - `resumeEligible` is true only in resume mode, after the baseline, the spec and the live review against the approval in force, the receipt chain, and the current state all check out. Resume mode always reports `gateEligible: false`.
 - A plan with slices adds `slices` in every mode: one `{id, name, branch, todos}` per slice, in order, with `branch` null when the slice names none. Resume mode then adds `nextSlice`, the slice of `nextTodo`, or null for T0 and a final gate, and `sliceStart`, true when no todo is active and `nextTodo` is the first todo of `nextSlice`. A plan without slices gets none of the three keys.
 - A plan whose spec git ignores adds `planIgnored: true` in every mode, before the slice keys. The spec is ignored when the project root is a git repository and `git check-ignore -q -- <spec>` exits 0 there. Git never reports a tracked file as ignored. Any other plan gets no such key. `--todo` then prints `Plan directory: ignored by git. Leave it out of every commit.` under the branch line.
+- Resume mode adds `sliceReview`, after `sliceStart`, when the plan has slices, no todo is active, and the slice of `nextTodo` is not the live gate record's `scope`. Its value is that slice's id, with T0 counted in the first slice and a final gate in the last, as for the plan's scope. `resumeEligible` is then false, with no error code of its own: the next slice waits for a review round of its own. A gate record without `scope` covers every slice and never adds the key. The key stays when other errors, such as `SPEC_CHANGED` or `APPROVAL_CHANGED`, are also reported. See Resume rules.
 - Resume mode adds `amendRefusal`, after the slice keys, when the receipt command would refuse to record a plan change now. Its value is the reason, as text; see Resume rules after a change. Any other build gets no such key.
 - A well-formed REJECT or INCOMPLETE round exits 0 and is not eligible. A blocked build receipt exits 0 and is not eligible.
 
-The validator never edits files, except that `--init` creates a new plan directory, and it never calls a model, fetches a URL, or runs a command from a plan. It checks shape, identity, arithmetic, and agreement. It cannot prove that a reviewer read the code or that a flow works.
+The validator never edits files, except that `--init` creates a new plan directory and `--keep-prior` writes the prior copy, and it never calls a model, fetches a URL, or runs a command from a plan. It checks shape, identity, arithmetic, and agreement. It cannot prove that a reviewer read the code or that a flow works.
 
 ## Canonical spec digest
 
@@ -80,7 +87,7 @@ Every digest of a JSON value hashes its canonical JSON. Object keys are sorted, 
 
 - **Frontmatter:** exactly `title`, `request`, `source`, `date`, `status`, `tier`, `intent`, `branch`, `ui`, `review`, `review_round`.
 - **Top-level sections, in order:** TL;DR, the optional Behavior, Scope, Research, Questions, Design, Execution strategy, Todos, Final verification wave, Success criteria. `## Review`, `## Result review`, and `## Build` in the spec are `SECTION` errors; they live in the sibling files.
-- **Scope subsections:** IS / GAP ledger, Risks, Must have, Must NOT have, Critical flows, Baseline. A `### Evidence index` in the spec is a `SECTION` error.
+- **Scope subsections:** IS / GAP ledger, Risks, Must have, Must NOT have, Critical flows, Baseline. A `### Evidence index` in the spec is a `SECTION` error. An optional `### Assumptions` holds owner premises as bullets, such as `- A1: <premise>`; the validator does not check them, and `--todo` prints them.
 - **Identifiers:** gap rows start with `G<n>`. Must have bullets start `- MH<n>:` and Must NOT have bullets start `- MN<n>:`.
 - **Questions:** `### Product` before `### Technical`, neither empty.
 - **Design:** a `mermaid` fence whose first line starts with `flowchart`, `sequenceDiagram`, or `stateDiagram`, or the line `Diagram: omitted — <reason>`.
@@ -97,6 +104,7 @@ Every digest of a JSON value hashes its canonical JSON. Object keys are sorted, 
   - A line that starts with the word `Slice`, `- Slice ...` but not `- Slices ...`, parses as a slice line, with a name and a test that are not empty.
   - The first slice line comes before `Wave 1`, so every wave is in a slice.
   - Ids count up from S1, and every slice has at least one wave.
+  - A slice holds at most 12 todos, so one review round can cover it. More is a `SLICE_SIZE` error.
   - Slices change neither the order of todos nor `nextTodo`. The last todo of a slice runs its independent test as the `slice:S<n>` check (see the `pass` event).
 - **Final wave:** `### F1 —` through `### F4 —` in order, each with a box. With `ui: yes`, `### Automated UI QA` is the last gate.
 - **Success criteria:** every gap has a row, and a named todo closes it.
@@ -187,7 +195,9 @@ The evidence index file holds one fenced `json` object, or several fenced `json`
 
 **Rounds.** The reviews file's `## Review` holds a history table (`| Round | Date | Verdict | Blockers | Summary |`, one row per round, a non-empty Summary), then every `### Round <n>`, newest first. The validator reads the round with the highest number, wherever it sits, and the gate record file, whose `round` must equal it. Older rounds stay as they were written; nobody rewrites them. The latest round must still carry every unresolved item, so a fix or a build never needs an older one.
 
-**Required targets.** Every one needs a required obligation (`required` omitted or `true`): each `MH<n>` and `MN<n>`; `behavior:B<n>` for every Behavior line; `T<n>.start`, `T<n>.acceptance`, and `T<n>.qa` for every todo; `dep:T<a>:T<b>` for every dependency; `slice:S<n>` for every slice; `F<n>.acceptance` for every final gate; `flow:<id>` for every Evidence index flow; `contract:<id>` for every external citation; and `check:A` through `check:J`. Setting `required: false` does not cover a target.
+**Scope.** A gate record may hold `scope`, after `planDigest`: the id of the one slice its round covers, such as `"S2"`. The plan's scope is the slice of the first todo without a Done box, walking T0 and then the waves in order, with T0 counted in the first slice; once every todo is Done, it is the last slice. A plan without slices has no scope, and `--gate-skeleton` writes `scope` only for a plan with slices. In review mode, a present `scope` that differs from the plan's scope is a `SCOPE` error; a `scope` that names no slice of the plan is also `SCOPE`, and its record must cover the whole plan. Resume mode skips `SCOPE`, since boxes move on after the approval; `sliceReview` reports that boundary instead. A record without `scope` covers the whole plan, and stays valid on a plan with slices.
+
+**Required targets.** Every one needs a required obligation (`required` omitted or `true`): each `MH<n>` and `MN<n>`; `behavior:B<n>` for every Behavior line; `T<n>.start`, `T<n>.acceptance`, and `T<n>.qa` for every todo; `dep:T<a>:T<b>` for every dependency; `slice:S<n>` for every slice; `F<n>.acceptance` for every final gate; `flow:<id>` for every Evidence index flow; `contract:<id>` for every external citation; and `check:A` through `check:J`. Setting `required: false` does not cover a target. A record with scope `S<k>` covers slice S<k> and the shared text: the todo and dependency targets of S<k>'s todos only, with T0's when S<k> is the first slice; `slice:S<k>` only; and `F<n>.acceptance` only when S<k> is the last slice. Every other target stays required.
 
 **Evidence rules.** A verified or contradicted obligation cites evidence. Evidence of kind `planned-qa`, or a `planned` citation, alone cannot support it: a future test is not evidence. Every contradicted obligation is named by a blocker with `location`, `failure`, `evidenceIds`, and `fix`.
 
@@ -273,6 +283,8 @@ One record per todo. `event` is one of:
 
 `nextTodo` is the active todo, or else the first todo without a passed receipt in T0-then-wave order, or else the first open final gate. Resume mode reports `nextTodo` even with an empty receipt chain, so a new build asks it for the first todo. A `recovery` receipt records observed effects after drift, such as a todo interrupted before its pass. It makes its todo active.
 
+On a plan with slices, a scoped approval covers one slice. When no todo is active and `nextTodo` lies in a slice the live gate record's `scope` does not cover, resume adds `sliceReview` with that slice's id and reports `resumeEligible: false`, with no error code; the next todo is not built until a review round of that slice passes and an `amend` receipt records it. The receipt command's printed line then adds `; slice review <S<n>>` before any errors, and its exit code still follows the error codes alone.
+
 ## Resume rules after a change
 
 A reviewed plan change during a build is one `amend` receipt in the same build file and receipt chain. A build record with no `amend` receipt is checked as before.
@@ -302,6 +314,8 @@ In plan and review modes, when the build file holds receipts, the validator also
 | REQUIREMENT_ID, GAP_MAP, SUCCESS_MAP | Identifiers and gap mapping |
 | TODO, DEPENDENCY, WAVE, FINAL_WAVE | Todos, dependency graph, waves, and gates |
 | SLICE | Slice lines in the execution strategy |
+| SLICE_SIZE | A slice that holds more than 12 todos |
+| SCOPE | A gate record `scope` that differs from the plan's scope, in review mode |
 | EVIDENCE_INDEX | Malformed evidence index |
 | CITATION, EXCERPT, CITATION_DRIFT, PATH, PLANNED_EXISTS, UNINDEXED_CITATION | Citations |
 | COVERAGE, FRONTIER, FLOW, BASELINE | Investigation record |

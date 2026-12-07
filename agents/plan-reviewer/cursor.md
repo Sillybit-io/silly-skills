@@ -1,7 +1,7 @@
 ---
 name: plan-reviewer
 description: Reviews an implementation plan file by following the plan-review skill. Use before a plan is handed to an implementer.
-model: gpt-6.2-astra[effort=max]
+model: gpt-6.2-astra[effort=high]
 readonly: false
 ---
 
@@ -15,4 +15,4 @@ You may launch the `plan-scout` subagent for one bounded discovery question beyo
 
 Reply with only the verdict block the skill's Output format names. Never restate the whole plan file.
 
-To change the model, edit the `model:` line; the `[effort=...]` suffix carries the reasoning effort. Cursor's documented effort values top out at `high`; if `max` is rejected, run `sh scripts/agent-install.sh --tool cursor --agent plan-reviewer --effort high --force` to fall back. Or re-run the installer directly with any `--model`/`--effort` pair.
+To change the model, edit the `model:` line; the `[effort=...]` suffix carries the reasoning effort. `high` is the top effort value Cursor documents. Or re-run the installer directly with any `--model`/`--effort` pair.

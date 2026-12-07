@@ -3,7 +3,7 @@ name: plan-builder
 description: Builds a reviewed plan from the main session, which coordinates while a fresh child session builds each todo, keeping a durable, resumable record of one receipt per todo. Captures a byte-exact baseline snapshot before touching anything, requires each todo's real Acceptance and QA, commits only that todo's owned paths, and never claims Done without a passed receipt. Resumes an interrupted build from its last record. Runs an independent result review with at most two rounds before reporting complete. Use when asked to build this plan, implement this reviewed plan, or resume this plan.
 license: CC-BY-ND-4.0
 metadata:
-  version: "2.4.0"
+  version: "3.0.0"
   category: planning
   suggested-model: anthropic/claude-opus-5-5
   suggested-effort: max
@@ -40,13 +40,14 @@ Do NOT use plan-builder when you:
 2. **New build** (no build file). Run `bun <plan-review-base>/scripts/validate-plan.ts <plan> --review --root <project> --json`, where `<plan-review-base>` is the plan-review skill directory installed beside this one. Require `gateEligible: true`; otherwise report the validator's errors and stop. A `FORMAT_1` error means the plan finishes on the old install: say so and stop. For every plan, run the same script with `--todo T0` in place of `--review` and `--json`, and check the branch by the reference's Branch section. A case there with a reply stops the build with that reply, as Output format shows it. Then capture the baseline with `capture-build-state.ts` to a fresh, durable run directory, write `<stem>.build.md` as the reference describes, and run T0 yourself: copy the plan directory into `docs/plans/` only when needed, commit it as `docs(plans): add <slug> plan` unless git ignores it, as the reference's Commits section says, and record its pass receipt with [scripts/record-receipt.ts](scripts/record-receipt.ts), as the reference's Recording a receipt section says. These are the only project writes you make yourself.
 3. **Each step.** Run the same command with `--resume` added and act on its JSON:
    - `reconcileBoxes` not empty: set those boxes to Done yourself, without repeating any work.
+   - `sliceReview` set: follow the reference's Slice review, ahead of the next line, so a resume after the writer's refresh runs it again.
    - `errors` holds `SPEC_CHANGED` or `APPROVAL_CHANGED`: the plan changed outside step 10. Go to its record part, ahead of `recoveryRequired`, which a changed plan can also set.
    - `sliceStart` true: follow the reference's Slices section before you launch a child.
    - `recoveryRequired`: launch a todo child for `nextTodo` in recovery mode, with the `drift` list.
    - `nextTodo` is a todo: launch a todo child with the plan path, the project root, the todo id, the run directory, and any `requiredRechecks` for it. Nothing else.
    - `nextTodo` is a final gate: go to step 5.
    - The last receipt is `blocked`: stop with a CHECKPOINT that names what the child said is missing.
-4. When a child replies, run the resume command again. An error on the new receipt, such as `MISSING_CHECK`, means the todo is not done: launch a fresh child for the same todo with the validator's error. After two such retries, stop with a CHECKPOINT. Otherwise return to step 3, without asking for a continue.
+4. When a child replies, run the resume command again. An error on the new receipt, such as `MISSING_CHECK`, means the todo is not done: launch a fresh child for the same todo with the validator's error. After two such retries, stop with a CHECKPOINT. A receipt line ending `; slice review S<m>` is a recorded pass, never a retry. An `OWNER` reply: ask the owner once and act on the answer, as the reference's Assumptions and owner checks section says. Otherwise return to step 3, without asking for a continue.
 5. **Final wave.** Launch one final-wave child for F1, F2, F3, every gate `F5` onward, and the automated UI QA todo when `ui: yes`. Then launch a fresh `plan-result-reviewer` child for F4 with the plan path and the project root only. Read the verdict line of the newest `### Result round` in `<stem>.reviews.md`.
 6. **After the result review.**
    - `MATCH` or `ACCEPTED`: set F4 Done, make the plan-only commit `docs(plans): complete <slug> build` unless git ignores the plan directory, as the reference's Commits section says, and reply DONE.
@@ -135,6 +136,7 @@ A child's reply is one line:
 ```text
 TODO-RESULT: PASS T<n> (<commit sha> | no commit)
 TODO-RESULT: BLOCKED T<n> (<what is missing>)
+TODO-RESULT: OWNER T<n> (<what to look at>; yes when <threshold>)
 FINAL-WAVE: PASS (<gates>)
 FINAL-WAVE: FAILED (<gate>; <what still fails>)
 FIX: PASS (round <n>; <difference ids>)
