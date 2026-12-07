@@ -1683,6 +1683,9 @@ function validateSlices(ctx: Context, plan: ParsedPlan): void {
 /** The most todos one slice may hold, so one review round can cover it. */
 const MAX_SLICE_TODOS = 12;
 
+/** The most bytes a spec and its evidence index may hold together, so every round can read them. */
+const MAX_PLAN_BYTES = 100 * 1024;
+
 /**
  * The slice a review round covers now: walking T0 and then the waves in
  * order, the slice of the first todo without a Done box, with T0 counting as
@@ -3362,6 +3365,13 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
   // Only a plan with slices gets the slice keys, so the output of any other plan stays as it was.
   if (plan.slices.length > 0) result.slices = plan.slices.map(({ id, name, branch, todos }) => ({ id, name, branch, todos }));
   validateStructure(ctx, plan);
+  // A running build keeps the plan it was approved with, so resume mode does not weigh it.
+  if (mode !== "resume") {
+    const size = bytes.length + (evidenceText === null ? 0 : Buffer.byteLength(evidenceText, "utf8"));
+    if (size > MAX_PLAN_BYTES) {
+      err(ctx, "PLAN_SIZE", 1, `the spec and the evidence index hold ${size} bytes together; a plan holds at most ${MAX_PLAN_BYTES}, so cut scope or split it into separate plans`);
+    }
+  }
 
   const currentReader: SourceReader = (path) => {
     const safe = safeResolve(root, path);

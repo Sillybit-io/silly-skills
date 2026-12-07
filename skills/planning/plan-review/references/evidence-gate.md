@@ -77,17 +77,21 @@ For stateful changes, trace failure before and after each distinct irreversible 
 
 ## Re-review without anchoring
 
-Round 1 of a scope covers all of it. A later round checks what the fix changed, in this order:
+Round 1 of a scope covers all of it. A later round checks what the fix changed, and nothing else, in this order:
 
 1. Run `bun <plan-review-base>/scripts/validate-plan.ts <plan> --changes --root <project>`. It compares the plan with the prior copy the writer kept with `--keep-prior` before its first edit. Exit 0 prints `prior: matches round <n>` and the diff of the spec and of the evidence index; read every hunk. Exit 1 prints `prior: missing` or `prior: mismatch`: check the whole scope again, as in round 1.
-2. Recheck each fixed blocker, every changed or deleted text, every todo whose `--todo` output includes that text, and every caller and test of it. For deleted text, the todos are the ones that named it in the prior copy, `<stem>.prior.md`.
-3. Unchanged text keeps its earlier result. Copy its evidence into the new gate record, as the reuse rule below says.
+2. Recheck each fixed blocker, every changed or deleted text, every todo whose `--todo` output includes that text, and every caller and test of it. For deleted text, the todos are the ones that named it in the prior copy, `<stem>.prior.md`. Read these from the hunks and from `--todo`, not from the whole spec.
+3. Unchanged text keeps its earlier result without being read again: do not reopen its citations, its external sources, or its flows. Copy its evidence into the new gate record, as the reuse rule below says; comparing digests is not a re-read.
 
 Fix verification and approval verification answer different questions. First establish that each fixed blocker is resolved. Then decide the verdict on the rechecked text and the results unchanged text keeps.
 
 Reuse an observation only if its source content and the supporting plan text, dependencies, and contracts still match. A repository revision plus the word `dirty` is insufficient: dirty file contents can change without either value changing. An unchanged spec digest proves plan-text equality; if it changed, compare against the prior copy `--changes` reads, or a Git version, whose digest matches the previous round. Without that comparison, recheck the obligation. Preserve the original evidence entries and source hashes in the new gate record; a reuse note supplements them, never replaces them. Re-read or probe when dependencies changed or the earlier review has no supporting evidence.
 
 A new finding in rechecked text follows the Blocker bar. A new finding in unchanged text blocks only when it is severe, as the Blocker bar defines it; otherwise record it as a Note. A newly demonstrated failure remains reportable even when an earlier round passed that area. Preserve the old verdict and explicitly state why the new one supersedes it. Do not invent findings to justify a confidence challenge, and do not treat a user's confidence as evidence.
+
+### Recurring parts
+
+A part is the todo, the Design subsection, or the external contract a blocker sits on. On a REJECT, compare each blocker's part with the blockers of the round directly below. A part with a blocker in both rounds is recurring: two fixes did not settle it, so a third is likely to find its next case. Under the verdict line, render one line per recurring part, `**Recurring:** <part> (B<a> in round <n-1>, B<b>)`, and put the same line in the reply. The reply offers first to cut that part from scope, as a later plan of its own, and only then another fix round. The cut is the owner's choice; the writer records their words in Questions, Product, and the next round reviews the smaller plan as a re-review.
 
 ### Blocker labels and exact text
 

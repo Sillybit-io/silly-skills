@@ -22,10 +22,11 @@ A handback is a structured refusal to fake progress. It has six fields:
   `new`, `fix-induced`, or `unlikely` label from the newest round at the
   consent boundary, or the repeated blocker.
 - `reason` — one sentence naming why this session cannot do it itself.
-- `nextAction` — the smallest concrete step that unblocks this: launch a
-  fresh writer with the fix-only step for round `<n>`, launch a fresh
-  reviewer for round `<n+1>`, ask the owner the named question, or renew
-  consent for up to two more rounds.
+- `nextAction` — the smallest concrete step that unblocks this: send the
+  fix-only step for round `<n>` to the loop's writer session (a fresh writer
+  only when there is none to continue), launch a fresh reviewer for round
+  `<n+1>`, ask the owner the named question, ask the owner whether to cut a
+  `Recurring:` part from scope, or renew consent for up to two more rounds.
 
 A handback is not a failure report about the plan; it is an honest statement
 that this session's own authority or reach ends here. Whatever invoked this
