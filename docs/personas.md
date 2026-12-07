@@ -30,7 +30,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | plan-review | `openai/gpt-6.2-astra` | high |
 | plan-scout | `anthropic/claude-sonnet-5-5` | none set |
 | plan-loop | `anthropic/claude-sonnet-5-5` | high |
-| plan-builder | `anthropic/claude-opus-5-5` | max |
+| plan-builder | `anthropic/claude-opus-5-5` | high |
 | plan-result-review | `openai/gpt-6.2-astra` | high |
 | fix-bug | `anthropic/claude-sonnet-5-5` | high |
 | bug-fix-review | `openai/gpt-6.2-astra` | max |

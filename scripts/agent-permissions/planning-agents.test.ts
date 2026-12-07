@@ -375,6 +375,53 @@ describe("planning agents: Cursor readonly and depth-limit fallback", () => {
   }
 });
 
+/** The `suggested-effort` in the metadata of a planning skill's SKILL.md. */
+function suggestedEffort(skill: string): string | undefined {
+  const lines = readFileSync(join(repo, "skills/planning", skill, "SKILL.md"), "utf8").split(/\r?\n/);
+  return parseFrontmatter(lines).nested.metadata?.["suggested-effort"];
+}
+
+/** Compares the `effort:` line of the Claude Code file and the `[effort=…]`
+ * suffix of the Cursor file of one agent directory under `agentsRoot` with
+ * `effort`. Returns one line per difference, naming the file; an empty list
+ * means both match. The OpenCode variant is held by the effort test in
+ * scripts/planning-contract.test.ts. */
+function wrapperEffortDifferences(agentsRoot: string, persona: string, effort: string): string[] {
+  const top = (file: string) =>
+    parseFrontmatter(readFileSync(join(agentsRoot, persona, file), "utf8").split(/\r?\n/)).top;
+  const claude = top("claude-code.md").effort;
+  const cursor = /\[effort=([a-z]+)\]$/.exec(top("cursor.md").model ?? "")?.[1];
+  const differences: string[] = [];
+  if (claude !== effort) differences.push(`${persona}/claude-code.md: effort is ${claude ?? "none"}, not ${effort}`);
+  if (cursor !== effort) differences.push(`${persona}/cursor.md: effort is ${cursor ?? "none"}, not ${effort}`);
+  return differences;
+}
+
+describe("plan-builder: the Claude Code and Cursor effort", () => {
+  const agentsRoot = join(repo, "agents");
+
+  test("plan-builder's Claude Code and Cursor files carry the skill's suggested effort", () => {
+    const effort = suggestedEffort("plan-builder");
+    expect(effort).toBe("high");
+    expect(wrapperEffortDifferences(agentsRoot, "plan-builder", effort ?? "")).toEqual([]);
+  });
+
+  test("a Cursor file that still says max is reported by name", () => {
+    const root = mkdtempSync(join(tmpdir(), "planning-agents-effort-"));
+    try {
+      cpSync(join(agentsRoot, "plan-builder"), join(root, "plan-builder"), { recursive: true });
+      const path = join(root, "plan-builder", "cursor.md");
+      const text = readFileSync(path, "utf8");
+      const changed = text.replace("[effort=high]", "[effort=max]");
+      expect(changed).not.toBe(text);
+      writeFileSync(path, changed);
+      expect(wrapperEffortDifferences(root, "plan-builder", "high")).toEqual(["plan-builder/cursor.md: effort is max, not high"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("planning agents: mutation detection", () => {
   function withMutated<T>(persona: string, file: string, mutate: (text: string) => string, run: (dir: string) => T): T {
     const dir = mkdtempSync(join(tmpdir(), "planning-agents-mut-"));

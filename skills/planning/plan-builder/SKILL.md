@@ -6,7 +6,7 @@ metadata:
   version: "3.1.0"
   category: planning
   suggested-model: anthropic/claude-opus-5-5
-  suggested-effort: max
+  suggested-effort: high
 ---
 
 # plan-builder
