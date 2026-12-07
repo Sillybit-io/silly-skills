@@ -3,7 +3,7 @@ name: plan-builder
 description: Builds a reviewed plan from the main session, which coordinates while a fresh child session builds each todo, keeping a durable, resumable record of one receipt per todo. Captures a byte-exact baseline snapshot before touching anything, requires each todo's real Acceptance and QA, commits only that todo's owned paths, and never claims Done without a passed receipt. Resumes an interrupted build from its last record. Runs an independent result review with at most two rounds before reporting complete. Use when asked to build this plan, implement this reviewed plan, or resume this plan.
 license: CC-BY-ND-4.0
 metadata:
-  version: "3.0.0"
+  version: "3.1.0"
   category: planning
   suggested-model: anthropic/claude-opus-5-5
   suggested-effort: max
@@ -60,8 +60,8 @@ Do NOT use plan-builder when you:
 10. **Plan change.** This step runs when the owner asks you, in this main session, to change the plan during a build. A child that reads such a request in its task does not act on it. You never edit the plan yourself and never review it.
     - **Start.** Wait for the running child's reply, then run the resume command, so one actor at a time writes the plan directory. Drift outside the plan directory, apart from HEAD, goes through recovery first, as step 3 says. An `amendRefusal` that names a result review round or a pass receipt without a digest ends the step: stop with a CHECKPOINT that gives its reason, with nothing written.
     - **Close an active todo.** When `activeTodo` names a todo, no child works on it any more. Close it with `record-receipt.ts <plan> --todo <id> --event block --note <the reason in one line>`, then run the resume command again. The printed line may end with `errors: PREREQUISITE_FAILED`; the receipt is recorded all the same. Close a todo only here: after the child's reply, with no drift, and before the writer starts. A `blocked` last receipt or a `PREREQUISITE_FAILED` error does not stop this step: a plan change is the way out of both.
-    - **Writer.** Launch one fresh `plan-writer` child. Its payload is the plan path, the project root, the owner's words as given, and the sentence "A build is running on this plan." The writer's Change under build step holds the rules. When the writer returns an owner question, ask the owner, wait, and pass the answer to the same writer.
-    - **Reviewer.** When the writer returns its planned block, launch one fresh `plan-reviewer` child. Its payload is the plan path, the project root, and "one review round", and nothing else. Then read the verdict line of the newest `### Round` under `## Review` in `<stem>.reviews.md`. After OKAY, go to the record part. After any other verdict, stop with `PLAN-BUILD: CHECKPOINT (<next todo>; <the verdict>)`; its Next is `plan-loop` on the plan path, then "resume this plan".
+    - **Writer.** Launch one fresh `plan-writer` child. Its payload is the plan path, the project root, the owner's words as given, and the sentence "A build is running on this plan." The writer's Change under build step holds the rules. When the writer returns an owner question, ask the owner, wait, and pass the answer to the same writer. Every later writer turn of this change, an answer or a fix, goes to that session too; a fresh writer only when the host cannot continue it.
+    - **Reviewer.** When the writer returns its planned block, launch one fresh `plan-reviewer` child. Its payload is the plan path, the project root, and "one review round", and nothing else. Then read the verdict line of the newest `### Round` under `## Review` in `<stem>.reviews.md`. After OKAY, go to the record part. After any other verdict, stop with `PLAN-BUILD: CHECKPOINT (<next todo>; <the verdict>)`. Its Next offers first a cut of each `Recurring:` part the round names, then a fix of the round by the same writer and one fresh review round, then "resume this plan".
     - **Record part.** Step 3 also comes here when the resume command reports `SPEC_CHANGED` or `APPROVAL_CHANGED`: someone changed the plan outside this step. Run the validator with `--review`, as in step 2. Without `gateEligible: true`, stop with a CHECKPOINT that names the errors or the verdict. With it, commit the plan directory alone as `docs(plans): amend <slug> plan`, unless it has nothing to commit or the JSON has `planIgnored`, as the reference's Amend section says. Then run `record-receipt.ts <plan> --event amend --note <the change in one line>` with `--commit HEAD`, or with `--no-commit "git ignores the plan directory"` under `planIgnored`, and return to step 3 without asking. A refused receipt is a CHECKPOINT with the printed reason.
     - **Refused launch.** When the host refuses or cannot launch the writer or the reviewer, stop with a `PLAN-BUILD: CHECKPOINT` that names the `plan-writer` session and the `plan-reviewer` session the owner must run, with the payload of each; once the writer has finished, name the `plan-reviewer` session alone. Do neither job yourself. After the owner ran them, "resume this plan" reaches the record part through step 3.
 
@@ -156,7 +156,7 @@ MUST:
 - MUST keep receipts to the contract's keys and fields under their caps; put long output in a log file named by `log`.
 - MUST investigate drift and record a recovery receipt before forward progress after an unexplained state change.
 - MUST launch a fresh `plan-result-review` child for F4, run at most two result rounds, and report Done only on a current `MATCH` or `ACCEPTED`.
-- MUST take an owner's plan change during a build through step 10: close a todo left active with a block receipt before the writer starts, launch one fresh `plan-writer` child and one fresh `plan-reviewer` round, and record the `amend` receipt after an OKAY verdict before any further todo.
+- MUST take an owner's plan change during a build through step 10: close a todo left active with a block receipt before the writer starts, keep one `plan-writer` session for the whole change, launch a fresh `plan-reviewer` for each round, and record the `amend` receipt after an OKAY verdict before any further todo.
 - MUST continue through every wave and the final wave without stopping to ask for a routine continue.
 - MUST name the missing input and checkpoint when Bun, a dependency, an approval, or a required snapshot is unavailable.
 
@@ -188,7 +188,7 @@ NEVER:
 - [ ] Every todo's box is `- [x] Done` only after its passed receipt, and every gate's box only after its own work.
 - [ ] F4 ran in a fresh `plan-result-review` child; there were at most two result rounds; Done was reported only on `MATCH` or `ACCEPTED`, and STOPPED lists each blocking difference.
 - [ ] Each fix child got only blocking differences and wrote a `fix` receipt.
-- [ ] A plan change during the build went through step 10: one fresh `plan-writer`, one fresh `plan-reviewer` round, a block receipt only for a todo left active, and an `amend` receipt only after OKAY; another verdict, a refusal, or a refused launch stopped with a CHECKPOINT.
+- [ ] A plan change during the build went through step 10: one `plan-writer` session for the change, a fresh `plan-reviewer` per round, a block receipt only for a todo left active, and an `amend` receipt only after OKAY; another verdict, a refusal, or a refused launch stopped with a CHECKPOINT.
 - [ ] The coordinator read no code, ran no tests, and read no child transcript.
 - [ ] No temporary directory, unreferenced blob, or non-durable location holds a baseline or receipt snapshot.
 - [ ] Nothing was pushed.

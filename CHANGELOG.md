@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `plan-review` 4.0.0: review rounds cost less. A later round reads only the `--changes` hunks and the `--todo` output of the todos they touch, not the whole spec, and does not reopen the citations, external sources, or flows of unchanged text. On a REJECT, a part (a todo, a Design subsection, or an external contract) with a blocker in this round and the one before is recurring: the round and the reply add a `Recurring:` line, and the reply offers to cut that part from scope, as a later plan of its own, before another fix round. The two-round consent question offers the same cut. Validator: a spec and evidence index over 100 KB together is a `PLAN_SIZE` error in plan and review modes; resume mode does not weigh it, so a running build keeps going.
+- `plan-writer` 3.1.0: above 80 KB the repetition search runs first, and a plan still over 100 KB asks the owner to cut scope or split it. A fix-only follow-up in the session that made the plan's last edit reads only the new round when the gate record's `planDigest` matches its last validator run.
+- `plan-loop` 2.0.0: the loop keeps one writer session and sends every fix to it; a writer is launched again only when none can continue. Each review round still gets a fresh reviewer, and no session takes two roles. A round that names a `Recurring:` part asks the owner about a scope cut first. The persona files follow.
+- `plan-builder` 3.1.0: a plan change keeps one writer session for every writer turn, owner answers and fixes alike, with a fresh reviewer for each round. A CHECKPOINT after a rejected change offers first a cut of each `Recurring:` part, then a fix by the same writer and one fresh review round. The persona files follow.
+
 ## [1.4.0] - 2026-11-30
 
 ### Added

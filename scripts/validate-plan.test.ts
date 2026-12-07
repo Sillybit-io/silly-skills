@@ -1133,6 +1133,32 @@ describe("field caps", () => {
     expect(result.errors).toEqual([]);
     expect(result.gaps).toEqual([]);
   });
+
+  test("a spec and evidence index over 100 KB together is PLAN_SIZE, outside resume mode", () => {
+    const cap = 100 * 1024;
+    const pad = (root: string, total: number): void => {
+      const used = Buffer.byteLength(read(root, PLAN)) + Buffer.byteLength(read(root, EVIDENCE));
+      write(root, EVIDENCE, `${read(root, EVIDENCE)}\n${"x".repeat(total - used - 1)}`);
+    };
+    const root = makeProject();
+    writePlan(root, planText(root));
+    pad(root, cap);
+    expect(codes(run(root))).toEqual([]);
+
+    pad(root, cap + 1);
+    expect(codes(run(root))).toEqual(["PLAN_SIZE"]);
+    const p = spawnSync("bun", [rootCli, PLAN, "--root", root], { encoding: "utf8" });
+    expect(p.status).toBe(1);
+    expect(p.stdout).toContain(`hold ${cap + 1} bytes together; a plan holds at most ${cap}, so cut scope or split it into separate plans`);
+
+    const reviewed = makeProject();
+    reviewedPlan(reviewed);
+    pad(reviewed, cap + 1);
+    const review = run(reviewed, ["--review"]);
+    expect(codes(review)).toContain("PLAN_SIZE");
+    expect(review.gateEligible).toBe(false);
+    expect(codes(run(reviewed, ["--review", "--resume"]))).not.toContain("PLAN_SIZE");
+  });
 });
 
 describe("Behavior lines", () => {

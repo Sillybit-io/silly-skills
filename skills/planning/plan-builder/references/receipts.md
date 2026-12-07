@@ -283,7 +283,7 @@ These rules apply only to a plan with slice lines; for any other plan the resume
 
 1. Launch one fresh `plan-writer` child. Its payload is the plan path, the project root, "A build is running on this plan.", and "Refresh the citations whose sources slice S<k> changed, moved, or removed."
 2. When the writer returns its planned block, launch one fresh `plan-reviewer` child with the plan path, the project root, and "one review round", and nothing else. The reviewer never edits the evidence index. Read the verdict line of the newest `### Round` under `## Review` in `<stem>.reviews.md`.
-3. After OKAY, go to the record part of SKILL.md step 10, which records the amend receipt, and return to step 3. After any other verdict, stop with `PLAN-BUILD: CHECKPOINT (<next todo>; <the verdict>)`; its Next is `plan-loop` on the plan path, then "resume this plan".
+3. After OKAY, go to the record part of SKILL.md step 10, which records the amend receipt, and return to step 3. After any other verdict, stop as SKILL.md step 10's Reviewer says: a later fix of the round goes to the same writer session, and each review round to a fresh reviewer.
 
 A resume after the writer's refresh reports `sliceReview` beside `SPEC_CHANGED`. SKILL.md step 3 sends it here first, so the slice review runs again. When the host refuses either launch, stop as step 10's Refused launch says.
 
