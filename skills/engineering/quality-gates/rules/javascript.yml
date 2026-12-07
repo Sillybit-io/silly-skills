@@ -1,5 +1,5 @@
 # quality-gates rule pack: JavaScript (.js, .cjs, .mjs, .jsx).
-# Each rule fails the scan. The skill adds old findings to a rule's `ignores`.
+# Each rule fails the scan. A file with problems from before the setup goes in a rule's `ignores`, with a reason.
 id: narrating-comment-javascript
 language: JavaScript
 severity: error

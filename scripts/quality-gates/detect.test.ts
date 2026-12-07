@@ -116,7 +116,6 @@ describe("detect report", () => {
     expect(result.ci).toEqual([{ provider: "github", paths: [".github/workflows/ci.yml"] }]);
     expect(result.crossCutting).toEqual(["markdown", "ci-files"]);
     expect(result.rulesFiles).toEqual(["AGENTS.md"]);
-    expect(result.agentTools).toEqual(["claude-code"]);
     expect(result.ignoreHidden).toEqual([]);
     expect(result.languages).toEqual([
       { name: "TypeScript", code: 120, files: 2 },
@@ -135,7 +134,6 @@ describe("detect report", () => {
       "hooks",
       "ci",
       "rulesFiles",
-      "agentTools",
       "ignoreHidden",
     ]);
   });

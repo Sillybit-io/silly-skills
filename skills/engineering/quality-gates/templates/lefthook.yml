@@ -1,5 +1,14 @@
+# Install the git hooks once per clone with `<lefthook> install`. An agent never
+# runs it. Read first what it changes: it writes pre-commit and commit-msg into
+# git's hooks directory, moves a hook file it did not write to <name>.old,
+# replaces one it wrote before, edits included, and deletes
+# .github/hooks/lefthook.json. Save what is yours first. When core.hooksPath is
+# set, it refuses: other repositories may share that directory, so check with
+# whoever set it before you add a flag that writes there or unsets it.
+
 # quality-gates hook frame. The skill copies this file to the project root as
-# lefthook.yml and replaces every <...> placeholder. Each job with a <job name>
+# lefthook.yml, keeps the install warning above, drops this block, and
+# replaces every <...> placeholder. Each job with a <job name>
 # is a slot: the tool references fill it, one job per tool, and the skill
 # removes a slot that no tool fills.
 #
@@ -16,9 +25,6 @@
 # not use the capture form. Each is one shell line: the folded >- block joins
 # its lines with spaces. Each prints one line per refusal, with what it
 # refuses and then Fix:, and changes no file.
-# The hooks-installed job checks the hook files of the git hooks this config
-# defines. Its `for hook in` list names exactly those hooks. <lefthook> stands
-# for the project's own way to call lefthook, in the install line it prints.
 
 glob_matcher: doublestar
 no_auto_install: true
@@ -84,36 +90,6 @@ check:
         for f in {all_files}; do size=$(git cat-file -s ":0:$f" 2>/dev/null) || continue;
         [ "$size" -le 2097152 ] || { printf '%s\n' "$f refused: its blob is $size bytes, over the 2097152-byte (2 MB) limit. Fix: keep it out of git with git rm --cached -- $f, and store it outside the repository"; fail=1; };
         done; exit $fail
-    - name: hooks-installed
-      run: |
-        [ -z "$CI" ] || exit 0
-        hooks="$(git rev-parse --git-path hooks)" || exit 1
-        elsewhere=0
-        if set_by="$(git config --show-scope --show-origin --get core.hooksPath 2>&1)" || [ "$?" -ne 1 ] || [ -L "$hooks" ]; then elsewhere=1; fi
-        missing=
-        inactive=
-        for hook in pre-commit commit-msg; do
-          if grep -q lefthook "$hooks/$hook" 2>/dev/null; then
-            [ -x "$hooks/$hook" ] || inactive="$inactive $hook"
-          else
-            missing="$missing $hook"
-          fi
-        done
-        if [ "$elsewhere" = 1 ]; then
-          for hook in $missing $inactive; do printf '%s\n' "$hook: no hook file in the git hooks directory below runs lefthook"; done
-          printf '%s\n' "git hooks directory: $hooks" "core.hooksPath: $set_by" 'Stop: other repositories may use that directory, because core.hooksPath sets it or it is a link. This check changed nothing, and asks for no change to the directory, to a hook in it, or to the setting: whoever owns them decides'
-          exit 1
-        fi
-        [ -n "$missing$inactive" ] || exit 0
-        for hook in $missing; do printf '%s\n' "$hook: no file in $hooks names lefthook, so git does not run this hook. Install the hook files with the line below, run in a shell from any directory of this repository"; done
-        if [ -n "$missing" ]; then
-        cat <<'LINE'
-        ( cd "$(git rev-parse --show-toplevel)" && hooks="$(git rev-parse --git-path hooks)" && if set_by="$(git config --show-scope --show-origin --get core.hooksPath 2>&1)" || [ "$?" -ne 1 ] || [ -L "$hooks" ]; then printf '%s\n' "git hooks directory: $hooks" "core.hooksPath: $set_by" 'Stop: other repositories may use that directory, because core.hooksPath sets it or it is a link. Nothing was installed or changed. This line asks for no change to the directory, to a hook in it, or to the setting: whoever owns them decides' >&2; exit 1; fi && if [ -e .github/hooks/lefthook.json ] || [ -L .github/hooks/lefthook.json ]; then echo '.github/hooks/lefthook.json exists, and lefthook install removes it. Fix: move it away, then run this line again' >&2; exit 1; fi && if found="$(find "$hooks" -type l -print -o -type f -exec grep -l LEFTHOOK {} \; 2>&1)" && [ -z "$found" ]; then <lefthook> install; else printf '%s\n' "$found" 'Each line above names a link in the git hooks directory, a file there that holds LEFTHOOK, or an error while reading it. lefthook install can remove such a hook with no copy. Fix: save what is yours and clear each one by hand, or create the directory when it is missing, then run this line again' >&2; exit 1; fi )
-        Condition: run the line above only while no other process writes the lefthook config files, .github/hooks/lefthook.json, the git hooks directory, or core.hooksPath in a git config, from its first look until lefthook install returns.
-        LINE
-        fi
-        for hook in $inactive; do printf '%s\n' "$hook: $hooks/$hook names lefthook but has no execute permission, so git ignores it. Fix: give it execute permission with chmod +x $hooks/$hook, or save what is yours in it and delete it, after which this check reports the hook as missing"; done
-        exit 1
     - name: <job name>
       glob: "**/*.<extension>"
       run: out=$(<tool command> {all_files} 2>&1); code=$?; [ -z "$out" ] || printf '%s\n' "$out" | head -n 20; exit $code

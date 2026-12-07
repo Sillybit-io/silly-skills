@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `quality-gates` 0.1.0: sets up deterministic checks in an existing project. It runs `scripts/detect.ts`, which needs tokei, and stops when tokei is missing or the project already has lefthook, husky, or pre-commit. It shows one table of gaps, with each new tool's source, licence, maintainer, and exact version, and writes files only after the owner's yes, row by row: `lefthook.yml` with check-only commit hooks, the branch, file, and commit message guards, one `check` and one `fix` command, `.github/workflows/quality.yml` with actions pinned to commits, an ast-grep rule pack against narrating comments, emoji, debug leftovers, and new suppressions, and a rules block of at most 1024 bytes. It keeps every tool the project already has. It installs nothing and runs no hook, check, or `lefthook install`: it ends with the owner's commands, in order. Six references cover the cross-cutting rows and TypeScript and JavaScript, Python, Swift, Go, and Rust, each with how to record problems that exist before the setup, so only new ones fail. New-project setup, a secret scan, and edit-time agent hooks are not part of it.
+- `quality-engineer` persona for `quality-gates`, OpenCode mode `all`, on `anthropic/claude-sonnet-5-5` at `high` effort. As a child it returns the table to its parent instead of asking. Install it with `sh scripts/agent-install.sh --tool <tool> --agent quality-engineer`.
+- README and `docs/personas.md`: 21 skills and 11 personas, a `quality-gates` row in the skill and suggested-model tables, a `quality-engineer` row in the Launch table, and a start row.
+
+### Changed
+
+- `quality-gates` templates, from the first build: `lefthook.yml` starts with a warning that says what `lefthook install` changes, and holds no job that installs or reads git hooks. The rules block's fifth line tells people to install the hooks after reading that warning, and that an agent never runs it. `detect.ts` no longer reports `agentTools`, and its tokei message leaves the install to the owner.
+
+### Fixed
+
+- `bun install` from the lockfile no longer runs `lefthook install` in this repository. Bun 1.4.3 ran `lefthook`'s install script there despite an empty `trustedDependencies`, so `bunfig.toml` now sets `install.ignoreScripts = true`. `SECURITY-REVIEW.md` records the correction.
+
 ## [1.4.0] - 2026-11-30
 
 ### Added
