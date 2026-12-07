@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `quality-gates` 0.2.0: two gaps found in its first run on this repository are closed. The Format and lint row writes `biome.jsonc` when the project has no Biome config, matching the project's indent, line width, quotes, and semicolons, so the first fix does not rewrite every file in Biome's default style. When the project already has markdownlint, a new row adds it to the hooks with `--no-globs`, keeping its config. The detect script is reformatted with Biome, with no behavior change.
+- This repository runs its own quality gates: check-only commit hooks with the branch, file, and commit message guards, the ast-grep rule pack, Biome, and markdownlint, plus `bun run check`, `bun run fix`, and a Quality workflow.
+- `plan-builder` 4.0.1: Reformatted the scripts with Biome and kept the intentional control-character match in the scan. No behavior changes.
+- `plan-result-review` 2.4.1: Reformatted the inventory script with Biome, typed the plan brief, removed an unused import, and simplified a guard. No behavior changes.
+- `plan-review` 4.0.1: Reformatted the validator with Biome, typed file stats, and simplified a guard. No behavior changes.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added

@@ -93,28 +93,16 @@
  *                       code block. Reported, never fatal.
  */
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-export const CATEGORIES = [
-  "review",
-  "ai-health",
-  "docs",
-  "engineering",
-  "planning",
-  "workflow",
-] as const;
+export const CATEGORIES = ["review", "ai-health", "docs", "engineering", "planning", "workflow"] as const;
 
-export const FOOTER =
-  "© Sillybit — https://github.com/Sillybit-io/silly-skills — CC BY-ND 4.0. Attribution required; do not republish modified versions without written approval.";
+export const FOOTER = "© Sillybit — https://github.com/Sillybit-io/silly-skills — CC BY-ND 4.0. Attribution required; do not republish modified versions without written approval.";
 
 export const LICENSE_ID = "CC-BY-ND-4.0";
 
-export const REQUIRED_EXAMPLE_SECTIONS_IN_ORDER = [
-  "Prompt",
-  "Without skill",
-  "With skill",
-] as const;
+export const REQUIRED_EXAMPLE_SECTIONS_IN_ORDER = ["Prompt", "Without skill", "With skill"] as const;
 
 const NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const RESERVED_NAME_WORDS = ["anthropic", "claude"] as const;
@@ -146,8 +134,7 @@ const WARN_PATTERNS: { label: string; source: string }[] = [
   { label: "localhost reference", source: "localhost[:]" },
 ];
 
-const EMAIL_SOURCE =
-  "[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\\.[A-Za-z]{2,}";
+const EMAIL_SOURCE = "[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\\.[A-Za-z]{2,}";
 
 const MAX_SCAN_BYTES = 1024 * 1024;
 
@@ -253,7 +240,7 @@ export function listFiles(root: string): string[] {
 
   const walkDir = (relDir: string, rules: IgnoreRule[]): void => {
     const abs = relDir === "" ? root : join(root, relDir);
-    let entries;
+    let entries: Dirent[];
     try {
       entries = readdirSync(abs, { withFileTypes: true });
     } catch {
@@ -334,8 +321,7 @@ const PERMISSION_EFFECTS = ["allow", "ask", "deny"] as const;
 /** A rule while it is parsed: its place in the list and which fields were quoted. */
 type RuleDraft = PermissionRule & { index: number; quoted: Set<string> };
 
-const WILDCARD_ACTION_RULE =
-  'permissions action "*" is allowed only in the first rule, as a deny on resource "*", with both values quoted';
+const WILDCARD_ACTION_RULE = 'permissions action "*" is allowed only in the first rule, as a deny on resource "*", with both values quoted';
 
 /**
  * Parses the fixed frontmatter shape used by this repository: `---`, a block of
@@ -353,10 +339,7 @@ const WILDCARD_ACTION_RULE =
  * after it are the only grants. Anywhere else, or with another resource or
  * effect, a wildcard action would grant or ask for every tool at once.
  */
-export function parseFrontmatter(
-  lines: string[],
-  options?: { permissionList?: boolean },
-): Frontmatter {
+export function parseFrontmatter(lines: string[], options?: { permissionList?: boolean }): Frontmatter {
   const top: Record<string, string> = {};
   const nested: Record<string, Record<string, string>> = {};
   const lineOf: Record<string, number> = {};
@@ -414,12 +397,7 @@ export function parseFrontmatter(
       return;
     }
     if (rule.action === "*") {
-      const initialDeny =
-        draft.index === 0 &&
-        draft.quoted.has("action") &&
-        rule.resource === "*" &&
-        draft.quoted.has("resource") &&
-        rule.effect === "deny";
+      const initialDeny = draft.index === 0 && draft.quoted.has("action") && rule.resource === "*" && draft.quoted.has("resource") && rule.effect === "deny";
       if (!initialDeny) {
         problems.push({ line: rule.line, message: WILDCARD_ACTION_RULE });
         return;
@@ -543,12 +521,7 @@ function emailIsAllowed(address: string): boolean {
   return false;
 }
 
-function scanForbiddenContent(
-  root: string,
-  files: string[],
-  errors: Finding[],
-  warnings: Finding[],
-): void {
+function scanForbiddenContent(root: string, files: string[], errors: Finding[], warnings: Finding[]): void {
   const emailRe = new RegExp(EMAIL_SOURCE, "g");
 
   for (const rel of files) {
@@ -607,12 +580,7 @@ function scanForbiddenContent(
   }
 }
 
-function checkBadgeCount(
-  root: string,
-  skillCount: number,
-  errors: Finding[],
-  warnings: Finding[],
-): void {
+function checkBadgeCount(root: string, skillCount: number, errors: Finding[], warnings: Finding[]): void {
   const readme = readTextFile(join(root, "README.md"));
 
   if (readme === null) {
@@ -630,8 +598,7 @@ function checkBadgeCount(
       code: "BADGE_COUNT",
       file: "README.md",
       line: 0,
-      message:
-        "skipped: 0 skills discovered, so the README skill-count badge is not asserted yet",
+      message: "skipped: 0 skills discovered, so the README skill-count badge is not asserted yet",
     });
     return;
   }
@@ -674,12 +641,7 @@ function checkBadgeCount(
   }
 }
 
-function checkAgentBadgeCount(
-  root: string,
-  agentCount: number,
-  errors: Finding[],
-  warnings: Finding[],
-): void {
+function checkAgentBadgeCount(root: string, agentCount: number, errors: Finding[], warnings: Finding[]): void {
   const readme = readTextFile(join(root, "README.md"));
 
   if (readme === null) {
@@ -697,8 +659,7 @@ function checkAgentBadgeCount(
       code: "AGENT_BADGE_COUNT",
       file: "README.md",
       line: 0,
-      message:
-        "skipped: 0 agent personas discovered, so the README agent-count badge is not asserted yet",
+      message: "skipped: 0 agent personas discovered, so the README agent-count badge is not asserted yet",
     });
     return;
   }
@@ -786,12 +747,7 @@ function hasRequiredExampleSections(text: string): boolean {
  * hint. Both keys are optional and advisory — no tool reads them — but when
  * present their shape is checked so a typo does not silently ship.
  */
-function checkModelHint(
-  rel: string,
-  metadata: Record<string, string>,
-  lineOf: Record<string, number>,
-  errors: Finding[],
-): void {
+function checkModelHint(rel: string, metadata: Record<string, string>, lineOf: Record<string, number>, errors: Finding[]): void {
   const model = metadata["suggested-model"];
   const effort = metadata["suggested-effort"];
 
@@ -846,12 +802,7 @@ function frontmatterBody(text: string): string {
  * declares metadata.suggested-model is named by exactly one sidecar. A leftover
  * skills/<category>/<skill>/agents/ directory is an error.
  */
-function validatePersonas(
-  root: string,
-  skillDirs: Set<string>,
-  modelSkills: { name: string; file: string }[],
-  errors: Finding[],
-): number {
+function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { name: string; file: string }[], errors: Finding[]): number {
   for (const rel of listFiles(root)) {
     const parts = rel.split("/");
     if (parts.length === 5 && parts[0] === "skills" && parts[3] === "agents") {
@@ -859,8 +810,7 @@ function validatePersonas(
         code: "AGENT_WRAPPERS",
         file: rel,
         line: 1,
-        message:
-          "agent wrappers live in agents/<persona>/ at the repository root, not under the skill directory",
+        message: "agent wrappers live in agents/<persona>/ at the repository root, not under the skill directory",
       });
     }
   }
@@ -1022,24 +972,14 @@ function validatePersonas(
       code: "AGENT_WRAPPERS",
       file: skill.file,
       line: 1,
-      message:
-        owners.length === 0
-          ? `metadata.suggested-model requires exactly one agents/<persona>/skill sidecar naming '${skill.name}'`
-          : `metadata.suggested-model on '${skill.name}' is named by ${owners.length} personas (${owners.join(", ")}); exactly one is required`,
+      message: owners.length === 0 ? `metadata.suggested-model requires exactly one agents/<persona>/skill sidecar naming '${skill.name}'` : `metadata.suggested-model on '${skill.name}' is named by ${owners.length} personas (${owners.join(", ")}); exactly one is required`,
     });
   }
 
   return personas.length;
 }
 
-function validateSkill(
-  root: string,
-  rel: string,
-  category: string,
-  dirName: string,
-  errors: Finding[],
-  modelSkills: { name: string; file: string }[],
-): string | null {
+function validateSkill(root: string, rel: string, category: string, dirName: string, errors: Finding[], modelSkills: { name: string; file: string }[]): string | null {
   // examples.md: checked before the SKILL.md body so that a skill whose
   // SKILL.md is unreadable still reports its missing companion file.
   const examplesRel = `skills/${category}/${dirName}/examples.md`;
@@ -1266,9 +1206,7 @@ export function validate(root: string): Result {
   const warnings: Finding[] = [];
   const files = listFiles(root);
 
-  const skillFiles = files.filter(
-    (file) => file.startsWith("skills/") && file.endsWith("/SKILL.md"),
-  );
+  const skillFiles = files.filter((file) => file.startsWith("skills/") && file.endsWith("/SKILL.md"));
 
   const byName = new Map<string, { file: string; line: number }[]>();
   const skillNames: string[] = [];
@@ -1294,8 +1232,7 @@ export function validate(root: string): Result {
     const name = validateSkill(root, rel, parts[1], parts[2], errors, modelSkills);
     if (name !== null) {
       skillNames.push(name);
-      const nameLine =
-        errors.slice(before).find((e) => e.code === "NAME_MISMATCH")?.line ?? 2;
+      const nameLine = errors.slice(before).find((e) => e.code === "NAME_MISMATCH")?.line ?? 2;
       const list = byName.get(name) ?? [];
       list.push({ file: rel, line: nameLine });
       byName.set(name, list);
@@ -1309,9 +1246,7 @@ export function validate(root: string): Result {
         code: "DUPLICATE_NAME",
         file: occurrence.file,
         line: occurrence.line,
-        message: `skill name '${name}' is declared ${occurrences.length} times: ${occurrences
-          .map((o) => o.file)
-          .join(", ")}`,
+        message: `skill name '${name}' is declared ${occurrences.length} times: ${occurrences.map((o) => o.file).join(", ")}`,
       });
     }
   }
@@ -1321,8 +1256,7 @@ export function validate(root: string): Result {
   checkBadgeCount(root, skillCount, errors, warnings);
   checkAgentBadgeCount(root, agentCount, errors, warnings);
 
-  const order = (a: Finding, b: Finding): number =>
-    a.file.localeCompare(b.file) || a.line - b.line || a.code.localeCompare(b.code);
+  const order = (a: Finding, b: Finding): number => a.file.localeCompare(b.file) || a.line - b.line || a.code.localeCompare(b.code);
   errors.sort(order);
   warnings.sort(order);
 
@@ -1345,9 +1279,7 @@ export function main(argv: string[]): number {
   for (const warning of result.warnings) console.log(format("WARNING", warning));
   for (const error of result.errors) console.log(format("ERROR", error));
 
-  console.log(
-    `${result.skillCount} skills validated, ${result.errors.length} errors, ${result.agentCount} agent personas`,
-  );
+  console.log(`${result.skillCount} skills validated, ${result.errors.length} errors, ${result.agentCount} agent personas`);
   if (result.warnings.length > 0) {
     console.log(`${result.warnings.length} warnings (warnings do not fail the run)`);
   }

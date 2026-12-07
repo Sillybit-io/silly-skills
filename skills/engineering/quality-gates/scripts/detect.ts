@@ -16,10 +16,7 @@ import { join } from "node:path";
 export const EXIT_BAD_ARGUMENT = 2;
 export const EXIT_NO_TOKEI = 3;
 
-export const TOKEI_MESSAGE =
-  "detect: tokei did not print its JSON report, and detection needs it. " +
-  "Source: crates.io `tokei` 15.0.0 (https://crates.io/crates/tokei), licence MIT OR Apache-2.0. " +
-  "The owner installs it, for example with `cargo install tokei`, then runs detect again.";
+export const TOKEI_MESSAGE = "detect: tokei did not print its JSON report, and detection needs it. " + "Source: crates.io `tokei` 15.0.0 (https://crates.io/crates/tokei), licence MIT OR Apache-2.0. " + "The owner installs it, for example with `cargo install tokei`, then runs detect again.";
 
 const USAGE = "usage: bun detect.ts <root> [--tokei-json <file>]";
 
@@ -80,32 +77,11 @@ const CHECK_CONFIG_FILES: { tool: string; paths: string[] }[] = [
   { tool: "biome", paths: ["biome.json", "biome.jsonc"] },
   {
     tool: "eslint",
-    paths: [
-      "eslint.config.js",
-      "eslint.config.mjs",
-      "eslint.config.cjs",
-      "eslint.config.ts",
-      "eslint.config.mts",
-      "eslint.config.cts",
-    ],
+    paths: ["eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts", "eslint.config.cts"],
   },
   {
     tool: "prettier",
-    paths: [
-      ".prettierrc",
-      ".prettierrc.json",
-      ".prettierrc.json5",
-      ".prettierrc.yaml",
-      ".prettierrc.yml",
-      ".prettierrc.toml",
-      ".prettierrc.js",
-      ".prettierrc.mjs",
-      ".prettierrc.cjs",
-      "prettier.config.js",
-      "prettier.config.mjs",
-      "prettier.config.cjs",
-      "prettier.config.ts",
-    ],
+    paths: [".prettierrc", ".prettierrc.json", ".prettierrc.json5", ".prettierrc.yaml", ".prettierrc.yml", ".prettierrc.toml", ".prettierrc.js", ".prettierrc.mjs", ".prettierrc.cjs", "prettier.config.js", "prettier.config.mjs", "prettier.config.cjs", "prettier.config.ts"],
   },
   { tool: "typescript", paths: ["tsconfig.json"] },
   {
@@ -123,16 +99,7 @@ const CHECK_CONFIG_FILES: { tool: string; paths: string[] }[] = [
   { tool: "clippy", paths: ["clippy.toml", ".clippy.toml"] },
   {
     tool: "markdownlint",
-    paths: [
-      ".markdownlint.json",
-      ".markdownlint.jsonc",
-      ".markdownlint.yaml",
-      ".markdownlint.yml",
-      ".markdownlint-cli2.jsonc",
-      ".markdownlint-cli2.yaml",
-      ".markdownlint-cli2.cjs",
-      ".markdownlint-cli2.mjs",
-    ],
+    paths: [".markdownlint.json", ".markdownlint.jsonc", ".markdownlint.yaml", ".markdownlint.yml", ".markdownlint-cli2.jsonc", ".markdownlint-cli2.yaml", ".markdownlint-cli2.cjs", ".markdownlint-cli2.mjs"],
   },
   { tool: "gitleaks", paths: [".gitleaks.toml", ".gitleaksignore"] },
   { tool: "shellcheck", paths: [".shellcheckrc"] },
@@ -142,16 +109,7 @@ const CHECK_CONFIG_FILES: { tool: string; paths: string[] }[] = [
   { tool: "ast-grep", paths: ["sgconfig.yml"] },
   {
     tool: "commitlint",
-    paths: [
-      "commitlint.config.js",
-      "commitlint.config.cjs",
-      "commitlint.config.mjs",
-      "commitlint.config.ts",
-      ".commitlintrc",
-      ".commitlintrc.json",
-      ".commitlintrc.yaml",
-      ".commitlintrc.yml",
-    ],
+    paths: ["commitlint.config.js", "commitlint.config.cjs", "commitlint.config.mjs", "commitlint.config.ts", ".commitlintrc", ".commitlintrc.json", ".commitlintrc.yaml", ".commitlintrc.yml"],
   },
 ];
 
@@ -186,25 +144,7 @@ const CI_WORKFLOW_DIRS: { provider: string; dir: string }[] = [
 const RULES_FILES = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md"];
 
 /** File extensions of the rule pack languages, as ast-grep maps them. */
-const RULE_PACK_EXTENSIONS = new Set([
-  "ts",
-  "cts",
-  "mts",
-  "tsx",
-  "js",
-  "cjs",
-  "mjs",
-  "jsx",
-  "py",
-  "py3",
-  "pyi",
-  "bzl",
-  "swift",
-  "go",
-  "rs",
-  "md",
-  "markdown",
-]);
+const RULE_PACK_EXTENSIONS = new Set(["ts", "cts", "mts", "tsx", "js", "cjs", "mjs", "jsx", "py", "py3", "pyi", "bzl", "swift", "go", "rs", "md", "markdown"]);
 
 export class DetectError extends Error {
   constructor(
@@ -333,11 +273,7 @@ function packageManagerField(packageJson: Record<string, unknown> | null): strin
  * The lockfile decides, in the order of LOCKFILES. With no lockfile, the
  * `packageManager` field of package.json, then the manifest's own tool.
  */
-function choosePackageManager(
-  lockfiles: string[],
-  manifests: string[],
-  packageJson: Record<string, unknown> | null,
-): string | null {
+function choosePackageManager(lockfiles: string[], manifests: string[], packageJson: Record<string, unknown> | null): string | null {
   const byLockfile = LOCKFILES.find((entry) => lockfiles.includes(entry.path));
   if (byLockfile) return byLockfile.manager;
   const fromField = packageManagerField(packageJson);
@@ -394,13 +330,9 @@ export function detect(root: string, tokeiText: string): DetectReport {
   const packageJson = readJson(join(root, "package.json"));
   const pyproject = readToml(join(root, "pyproject.toml"));
 
-  const ecosystems = ECOSYSTEMS.filter(
-    (ecosystem) => ecosystem.manifests.some((path) => manifests.includes(path)) || codeIn(ecosystem.languages),
-  ).map((ecosystem) => ecosystem.id);
+  const ecosystems = ECOSYSTEMS.filter((ecosystem) => ecosystem.manifests.some((path) => manifests.includes(path)) || codeIn(ecosystem.languages)).map((ecosystem) => ecosystem.id);
 
-  const checkConfigs: CheckConfig[] = CHECK_CONFIG_FILES.flatMap((entry) =>
-    entry.paths.filter((path) => isFile(join(root, path))).map((path) => ({ tool: entry.tool, path })),
-  );
+  const checkConfigs: CheckConfig[] = CHECK_CONFIG_FILES.flatMap((entry) => entry.paths.filter((path) => isFile(join(root, path))).map((path) => ({ tool: entry.tool, path })));
   const pyTools = isPlainObject(pyproject?.tool) ? (pyproject.tool as Record<string, unknown>) : {};
   for (const tool of PYPROJECT_TOOLS) {
     if (tool in pyTools) checkConfigs.push({ tool, path: "pyproject.toml" });

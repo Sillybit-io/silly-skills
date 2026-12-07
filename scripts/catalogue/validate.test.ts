@@ -36,14 +36,7 @@ afterEach(() => {
   }
 });
 
-type ExamplesMode =
-  | "valid"
-  | "missing"
-  | "empty"
-  | "whitespace"
-  | "missing-section"
-  | "out-of-order"
-  | "fenced-sections";
+type ExamplesMode = "valid" | "missing" | "empty" | "whitespace" | "missing-section" | "out-of-order" | "fenced-sections";
 
 type Overrides = {
   name?: string | null;
@@ -60,9 +53,7 @@ type Overrides = {
 type AgentWrapperMode = "all-valid" | "missing-all" | "missing-one" | "wrong-name" | "no-model";
 
 function sectionsBody(sections: string[]): string {
-  return sections
-    .flatMap((section) => [`## ${section}`, "", `Worked content for ${section}.`, ""])
-    .join("\n");
+  return sections.flatMap((section) => [`## ${section}`, "", `Worked content for ${section}.`, ""]).join("\n");
 }
 
 function examplesFileFor(mode: Exclude<ExamplesMode, "missing">): string {
@@ -78,18 +69,7 @@ function examplesFileFor(mode: Exclude<ExamplesMode, "missing">): string {
     case "out-of-order":
       return sectionsBody(["Prompt", "With skill", "Without skill"]);
     case "fenced-sections":
-      return [
-        "## Prompt",
-        "",
-        "The two headings below sit inside a fence, so they do not count.",
-        "",
-        "```markdown",
-        "## Without skill",
-        "",
-        "## With skill",
-        "```",
-        "",
-      ].join("\n");
+      return ["## Prompt", "", "The two headings below sit inside a fence, so they do not count.", "", "```markdown", "## Without skill", "", "## With skill", "```", ""].join("\n");
   }
 }
 
@@ -97,20 +77,12 @@ function examplesFileFor(mode: Exclude<ExamplesMode, "missing">): string {
  * Writes skills/<category>/<dirName>/SKILL.md plus its companion examples.md,
  * both valid unless overridden.
  */
-function writeSkill(
-  root: string,
-  category: string,
-  dirName: string,
-  overrides: Overrides = {},
-): string {
+function writeSkill(root: string, category: string, dirName: string, overrides: Overrides = {}): string {
   const rel = `skills/${category}/${dirName}/SKILL.md`;
   mkdirSync(join(root, "skills", category, dirName), { recursive: true });
 
   const name = overrides.name === undefined ? dirName : overrides.name;
-  const description =
-    overrides.description === undefined
-      ? "Explains something useful. Use when the user says 'run the example'."
-      : overrides.description;
+  const description = overrides.description === undefined ? "Explains something useful. Use when the user says 'run the example'." : overrides.description;
   const license = overrides.license === undefined ? "CC-BY-ND-4.0" : overrides.license;
   const version = overrides.version === undefined ? "0.1.0" : overrides.version;
   const categoryValue = overrides.category === undefined ? category : overrides.category;
@@ -143,11 +115,7 @@ function writeSkill(
 
   const examplesMode = overrides.examples ?? "valid";
   if (examplesMode !== "missing") {
-    writeFileSync(
-      join(root, "skills", category, dirName, "examples.md"),
-      examplesFileFor(examplesMode),
-      "utf8",
-    );
+    writeFileSync(join(root, "skills", category, dirName, "examples.md"), examplesFileFor(examplesMode), "utf8");
   }
 
   return rel;
@@ -158,12 +126,7 @@ function writeSkill(
  * "missing-all" writes none. "missing-one" omits cursor.md. "wrong-name" gives
  * claude-code.md's `name` a value other than the persona folder.
  */
-function writeAgentWrappers(
-  root: string,
-  _category: string,
-  dirName: string,
-  mode: AgentWrapperMode,
-): void {
+function writeAgentWrappers(root: string, _category: string, dirName: string, mode: AgentWrapperMode): void {
   if (mode === "missing-all") return;
 
   const agentsDir = join(root, "agents", dirName);
@@ -176,33 +139,10 @@ function writeAgentWrappers(
   const cursorModelLine = mode === "no-model" ? "" : "model: gpt-6-astra[effort=max]\n";
   const body = `\nLoad the ${dirName} skill.\n`;
 
-  writeFileSync(
-    join(agentsDir, "claude-code.md"),
-    `---\nname: ${claudeCodeName}\ndescription: Runs the ${dirName} skill.\n${modelLine}tools: Read, Skill\n---${body}`,
-    "utf8",
-  );
-  writeFileSync(
-    join(agentsDir, "opencode.md"),
-    [
-      "---",
-      `description: Runs the ${dirName} skill.`,
-      "mode: subagent",
-      openCodeModelLine.trimEnd(),
-      "permissions:",
-      "  - action: read",
-      '    resource: "*"',
-      "    effect: allow",
-      "---",
-      body,
-    ].join("\n"),
-    "utf8",
-  );
+  writeFileSync(join(agentsDir, "claude-code.md"), `---\nname: ${claudeCodeName}\ndescription: Runs the ${dirName} skill.\n${modelLine}tools: Read, Skill\n---${body}`, "utf8");
+  writeFileSync(join(agentsDir, "opencode.md"), ["---", `description: Runs the ${dirName} skill.`, "mode: subagent", openCodeModelLine.trimEnd(), "permissions:", "  - action: read", '    resource: "*"', "    effect: allow", "---", body].join("\n"), "utf8");
   if (mode !== "missing-one") {
-    writeFileSync(
-      join(agentsDir, "cursor.md"),
-      `---\nname: ${dirName}\ndescription: Runs the ${dirName} skill.\n${cursorModelLine}readonly: false\n---${body}`,
-      "utf8",
-    );
+    writeFileSync(join(agentsDir, "cursor.md"), `---\nname: ${dirName}\ndescription: Runs the ${dirName} skill.\n${cursorModelLine}readonly: false\n---${body}`, "utf8");
   }
 }
 
@@ -268,9 +208,7 @@ describe("validate", () => {
 
     const result = validate(root);
 
-    const finding = result.errors.find(
-      (error) => error.code === "FRONTMATTER" && error.message.includes("description"),
-    );
+    const finding = result.errors.find((error) => error.code === "FRONTMATTER" && error.message.includes("description"));
     expect(finding).toBeDefined();
     expect(finding?.file).toBe("skills/docs/doc-cleanup/SKILL.md");
   });
@@ -380,19 +318,7 @@ describe("validate", () => {
   test("other headings around and between the three required sections are allowed", () => {
     const root = newRoot();
     writeSkill(root, "ai-health", "ai-audit");
-    writeFileSync(
-      join(root, "skills", "ai-health", "ai-audit", "examples.md"),
-      sectionsBody([
-        "Scenario: a real diff",
-        "Prompt",
-        "Setup",
-        "Without skill",
-        "Notes",
-        "With skill",
-        "Credits",
-      ]),
-      "utf8",
-    );
+    writeFileSync(join(root, "skills", "ai-health", "ai-audit", "examples.md"), sectionsBody(["Scenario: a real diff", "Prompt", "Setup", "Without skill", "Notes", "With skill", "Credits"]), "utf8");
 
     const result = validate(root);
 
@@ -419,10 +345,7 @@ describe("validate", () => {
 
     const duplicates = result.errors.filter((error) => error.code === "DUPLICATE_NAME");
     expect(duplicates).toHaveLength(2);
-    expect(duplicates.map((finding) => finding.file).sort()).toEqual([
-      "skills/docs/shared-name/SKILL.md",
-      "skills/review/shared-name/SKILL.md",
-    ]);
+    expect(duplicates.map((finding) => finding.file).sort()).toEqual(["skills/docs/shared-name/SKILL.md", "skills/review/shared-name/SKILL.md"]);
   });
 
   test("a planted fake GitHub token anywhere in the tree fails with FORBIDDEN_CONTENT", () => {
@@ -443,11 +366,7 @@ describe("validate", () => {
   test("a SKILL.md at the wrong depth fails with LAYOUT and is not counted", () => {
     const root = newRoot();
     mkdirSync(join(root, "skills", "ai-health"), { recursive: true });
-    writeFileSync(
-      join(root, "skills", "ai-health", "SKILL.md"),
-      ["---", "name: ai-audit", "---", "", FOOTER, ""].join("\n"),
-      "utf8",
-    );
+    writeFileSync(join(root, "skills", "ai-health", "SKILL.md"), ["---", "name: ai-audit", "---", "", FOOTER, ""].join("\n"), "utf8");
 
     const result = validate(root);
 
@@ -457,11 +376,7 @@ describe("validate", () => {
 
   test("BADGE_COUNT is skipped as a warning while no skills exist", () => {
     const root = newRoot();
-    writeFileSync(
-      join(root, "README.md"),
-      "![skills](https://img.shields.io/badge/skills-0-blue)\n",
-      "utf8",
-    );
+    writeFileSync(join(root, "README.md"), "![skills](https://img.shields.io/badge/skills-0-blue)\n", "utf8");
 
     const result = validate(root);
 
@@ -472,11 +387,7 @@ describe("validate", () => {
   test("a badge whose count matches the discovered skills passes with 0 errors", () => {
     const root = newRoot();
     writeSkill(root, "review", "ai-review");
-    writeFileSync(
-      join(root, "README.md"),
-      "![skills](https://img.shields.io/badge/skills-1-blue)\n",
-      "utf8",
-    );
+    writeFileSync(join(root, "README.md"), "![skills](https://img.shields.io/badge/skills-1-blue)\n", "utf8");
 
     const result = validate(root);
 
@@ -489,20 +400,7 @@ describe("validate", () => {
     writeSkill(root, "review", "ai-review");
     // Both occurrences report the correct count, so only the exactly-once rule
     // can catch this.
-    writeFileSync(
-      join(root, "README.md"),
-      [
-        "# silly-skills",
-        "",
-        "![skills](https://img.shields.io/badge/skills-1-blue)",
-        "",
-        "Some prose.",
-        "",
-        "![skills](https://img.shields.io/badge/skills-1-blue)",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
+    writeFileSync(join(root, "README.md"), ["# silly-skills", "", "![skills](https://img.shields.io/badge/skills-1-blue)", "", "Some prose.", "", "![skills](https://img.shields.io/badge/skills-1-blue)", ""].join("\n"), "utf8");
 
     const result = validate(root);
 
@@ -518,11 +416,7 @@ describe("validate", () => {
   test("a badge count that disagrees with the discovered skills fails with BADGE_COUNT", () => {
     const root = newRoot();
     writeSkill(root, "review", "ai-review");
-    writeFileSync(
-      join(root, "README.md"),
-      "![skills](https://img.shields.io/badge/skills-9-blue)\n",
-      "utf8",
-    );
+    writeFileSync(join(root, "README.md"), "![skills](https://img.shields.io/badge/skills-9-blue)\n", "utf8");
 
     const result = validate(root);
 
@@ -546,11 +440,7 @@ describe("validate", () => {
   test("AGENT_BADGE_COUNT is skipped as a warning while no agent personas exist", () => {
     const root = newRoot();
     writeSkill(root, "review", "ai-review");
-    writeFileSync(
-      join(root, "README.md"),
-      "![skills](https://img.shields.io/badge/skills-1-blue)\n",
-      "utf8",
-    );
+    writeFileSync(join(root, "README.md"), "![skills](https://img.shields.io/badge/skills-1-blue)\n", "utf8");
 
     const result = validate(root);
 
@@ -565,14 +455,7 @@ describe("validate", () => {
       suggestedEffort: "max",
     });
     writeAgentWrappers(root, "planning", "plan-review", "all-valid");
-    writeFileSync(
-      join(root, "README.md"),
-      [
-        "![skills](https://img.shields.io/badge/skills-1-blue)",
-        "![agents](https://img.shields.io/badge/agents-1-blue)",
-      ].join("\n"),
-      "utf8",
-    );
+    writeFileSync(join(root, "README.md"), ["![skills](https://img.shields.io/badge/skills-1-blue)", "![agents](https://img.shields.io/badge/agents-1-blue)"].join("\n"), "utf8");
 
     const result = validate(root);
 
@@ -587,21 +470,7 @@ describe("validate", () => {
       suggestedEffort: "max",
     });
     writeAgentWrappers(root, "planning", "plan-review", "all-valid");
-    writeFileSync(
-      join(root, "README.md"),
-      [
-        "# silly-skills",
-        "",
-        "![skills](https://img.shields.io/badge/skills-1-blue)",
-        "![agents](https://img.shields.io/badge/agents-1-blue)",
-        "",
-        "Some prose.",
-        "",
-        "![agents](https://img.shields.io/badge/agents-1-blue)",
-        "",
-      ].join("\n"),
-      "utf8",
-    );
+    writeFileSync(join(root, "README.md"), ["# silly-skills", "", "![skills](https://img.shields.io/badge/skills-1-blue)", "![agents](https://img.shields.io/badge/agents-1-blue)", "", "Some prose.", "", "![agents](https://img.shields.io/badge/agents-1-blue)", ""].join("\n"), "utf8");
 
     const result = validate(root);
 
@@ -621,22 +490,13 @@ describe("validate", () => {
       suggestedEffort: "max",
     });
     writeAgentWrappers(root, "planning", "plan-review", "all-valid");
-    writeFileSync(
-      join(root, "README.md"),
-      [
-        "![skills](https://img.shields.io/badge/skills-1-blue)",
-        "![agents](https://img.shields.io/badge/agents-9-blue)",
-      ].join("\n"),
-      "utf8",
-    );
+    writeFileSync(join(root, "README.md"), ["![skills](https://img.shields.io/badge/skills-1-blue)", "![agents](https://img.shields.io/badge/agents-9-blue)"].join("\n"), "utf8");
 
     const result = validate(root);
 
     const finding = result.errors.find((error) => error.code === "AGENT_BADGE_COUNT");
     expect(finding).toBeDefined();
-    expect(finding?.message).toContain(
-      "badge reports 9 agent personas but 1 were discovered",
-    );
+    expect(finding?.message).toContain("badge reports 9 agent personas but 1 were discovered");
   });
 
   test("a missing agent-count badge fails with AGENT_BADGE_COUNT once agent personas exist", () => {
@@ -646,11 +506,7 @@ describe("validate", () => {
       suggestedEffort: "max",
     });
     writeAgentWrappers(root, "planning", "plan-review", "all-valid");
-    writeFileSync(
-      join(root, "README.md"),
-      "# silly-skills\n\n![skills](https://img.shields.io/badge/skills-1-blue)\n",
-      "utf8",
-    );
+    writeFileSync(join(root, "README.md"), "# silly-skills\n\n![skills](https://img.shields.io/badge/skills-1-blue)\n", "utf8");
 
     const result = validate(root);
 
@@ -663,11 +519,7 @@ describe("validate", () => {
     const root = newRoot();
     writeFileSync(join(root, ".gitignore"), "ignored/\n", "utf8");
     mkdirSync(join(root, "ignored"), { recursive: true });
-    writeFileSync(
-      join(root, "ignored", "secret.md"),
-      `token: ghp_${"x".repeat(36)}\n`,
-      "utf8",
-    );
+    writeFileSync(join(root, "ignored", "secret.md"), `token: ghp_${"x".repeat(36)}\n`, "utf8");
 
     const result = validate(root);
 
@@ -776,10 +628,7 @@ describe("validate", () => {
 
     const result = validate(root);
 
-    const finding = result.errors.find(
-      (error) =>
-        error.code === "AGENT_WRAPPERS" && error.file === "agents/plan-writer/claude-code.md",
-    );
+    const finding = result.errors.find((error) => error.code === "AGENT_WRAPPERS" && error.file === "agents/plan-writer/claude-code.md");
     expect(finding).toBeDefined();
     expect(finding?.message).toContain("must equal the persona folder");
   });
@@ -825,19 +674,11 @@ describe("OpenCode permissions: the wildcard action", () => {
     const root = newRoot();
     writeSkill(root, "review", "ai-review");
     writeAgentWrappers(root, "review", "ai-review", "no-model");
-    writeFileSync(
-      join(root, "agents", "ai-review", "opencode.md"),
-      ["---", "description: Runs the ai-review skill.", "mode: subagent", "permissions:", ...rules, "---", "", "Load the ai-review skill.", ""].join("\n"),
-      "utf8",
-    );
+    writeFileSync(join(root, "agents", "ai-review", "opencode.md"), ["---", "description: Runs the ai-review skill.", "mode: subagent", "permissions:", ...rules, "---", "", "Load the ai-review skill.", ""].join("\n"), "utf8");
     return root;
   }
 
-  const rule = (action: string, resource: string, effect: string): string[] => [
-    `  - action: ${action}`,
-    `    resource: ${resource}`,
-    `    effect: ${effect}`,
-  ];
+  const rule = (action: string, resource: string, effect: string): string[] => [`  - action: ${action}`, `    resource: ${resource}`, `    effect: ${effect}`];
 
   function wrapperErrors(root: string): string[] {
     return validate(root)
@@ -893,11 +734,7 @@ describe("the real repository", () => {
 
     expect(result.skillCount).toBe(21);
     expect(result.agentCount).toBe(11);
-    expect(
-      result.errors.filter(
-        (error) => error.code === "AGENT_WRAPPERS" || error.code === "SUGGESTED_MODEL",
-      ),
-    ).toEqual([]);
+    expect(result.errors.filter((error) => error.code === "AGENT_WRAPPERS" || error.code === "SUGGESTED_MODEL")).toEqual([]);
   });
 });
 
@@ -915,13 +752,7 @@ describe("validate CLI", () => {
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line !== "" && !line.startsWith("#!"));
-    expect(code).toEqual([
-      'export * from "./catalogue/validate.ts";',
-      'import { main } from "./catalogue/validate.ts";',
-      "if (import.meta.main) {",
-      "process.exit(main(process.argv.slice(2)));",
-      "}",
-    ]);
+    expect(code).toEqual(['export * from "./catalogue/validate.ts";', 'import { main } from "./catalogue/validate.ts";', "if (import.meta.main) {", "process.exit(main(process.argv.slice(2)));", "}"]);
   });
 
   test("exits 0 and prints the skill count on a clean tree", () => {

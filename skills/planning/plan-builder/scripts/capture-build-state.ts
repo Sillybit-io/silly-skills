@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+
 /**
  * capture-build-state — the durable snapshot writer for plan-builder's D4
  * contract. It only reads the project and writes its own snapshot output: it
@@ -34,8 +35,8 @@
  * plan, a missing plan-review dependency, or an existing destination.
  */
 
-import { existsSync, mkdirSync, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 const VALIDATOR = resolve(dirname(import.meta.path), "../../plan-review/scripts/validate-plan.ts");
@@ -110,7 +111,6 @@ export function run(argv: string[], write: (text: string) => void = (t) => conso
     return 2;
   }
   const planRel = planAbs.slice(root.length + 1);
-  // biome-ignore lint: dynamic require resolves the bundled validator at its installed path
   const v = require(VALIDATOR);
   const inGit: boolean = v.isGitRoot(root);
   const outputArg = String(args.output);
@@ -174,9 +174,7 @@ export function run(argv: string[], write: (text: string) => void = (t) => conso
   const planBytes = readFileSync(planAbs);
   const evidenceAbs = resolve(root, files.evidenceIndex);
   const evidenceText = existsSync(evidenceAbs) ? readFileSync(evidenceAbs, "utf8") : "";
-  const repository: Manifest["repository"] = inGit
-    ? { kind: "git", rootCommits: v.gitRepositoryIdentity(root).rootCommits, branch: gitOut(root, ["symbolic-ref", "-q", "--short", "HEAD"]) }
-    : { kind: "none" };
+  const repository: Manifest["repository"] = inGit ? { kind: "git", rootCommits: v.gitRepositoryIdentity(root).rootCommits, branch: gitOut(root, ["symbolic-ref", "-q", "--short", "HEAD"]) } : { kind: "none" };
   const manifest: Manifest = {
     schemaVersion: 1,
     kind: "silly-skills.build-state",
@@ -246,13 +244,7 @@ export function run(argv: string[], write: (text: string) => void = (t) => conso
     return 1;
   }
 
-  write(
-    JSON.stringify(
-      { snapshot: outputArg, manifestSha256: v.sha256(readFileSync(join(destAbs, "manifest.json"))), stateDigest: manifest.stateDigest, paths: manifest.paths.length, objects: inv.blobs.size },
-      null,
-      2,
-    ),
-  );
+  write(JSON.stringify({ snapshot: outputArg, manifestSha256: v.sha256(readFileSync(join(destAbs, "manifest.json"))), stateDigest: manifest.stateDigest, paths: manifest.paths.length, objects: inv.blobs.size }, null, 2));
   return 0;
 }
 

@@ -15,7 +15,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, type Dirent, existsSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
+import { closeSync, constants, type Dirent, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import type * as Validator from "../../plan-review/scripts/validate-plan.ts";
 
@@ -116,8 +116,7 @@ const AST_GREP = /(?<![\w-])ast-grep-ignore(?![\w-])/;
 const C_BLOCK: [string, string] = ["/*", "*/"];
 
 /** A comment reads as code when it has the given shape, or opens with one of the language's keywords, spelled as the language spells it. */
-const keywords = (shape: RegExp | null, words: string): RegExp =>
-  new RegExp(`${shape === null ? "" : `${shape.source}|`}^(?:${words.trim().split(/\s+/).join("|")})(?![\\w$-])`);
+const keywords = (shape: RegExp | null, words: string): RegExp => new RegExp(`${shape === null ? "" : `${shape.source}|`}^(?:${words.trim().split(/\s+/).join("|")})(?![\\w$-])`);
 
 const q = (open: string, more: Partial<Quote> = {}): Quote => ({ open, close: open, escape: true, multiline: false, ...more });
 /** The first listed quote that opens at an index; longer marks come first. */
@@ -179,10 +178,7 @@ const PYTHON: Lang = {
   hashAfter: /[\s\S]/,
   shebang: true,
   quote: pythonQuote,
-  keyword: keywords(
-    /^from\s+\S+\s+import\b/,
-    "False None True and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return try type while with yield",
-  ),
+  keyword: keywords(/^from\s+\S+\s+import\b/, "False None True and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return try type while with yield"),
   suppress: /(?<![\w-])(noqa|type:\s*ignore|ast-grep-ignore)(?![\w-])/,
   declares: /\bdef\s+$/,
   stop: /(?<![\w.])(?<at>breakpoint\s*\(|i?pdb\s*\.\s*set_trace\s*\()/,
@@ -207,10 +203,7 @@ const GO: Lang = {
   line: ["//"],
   block: C_BLOCK,
   quote: quotes(q("`", { escape: false, multiline: true }), q('"'), q("'")),
-  keyword: keywords(
-    /^\w+(,\s*\w+)*\s*:=/,
-    "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var",
-  ),
+  keyword: keywords(/^\w+(,\s*\w+)*\s*:=/, "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var"),
   suppress: /(?<![\w-])(nolint|ast-grep-ignore)(?![\w-])/,
   declares: /\bfunc\s*(?:\([^()]*\)\s*)?$/,
   stop: /\b(?<at>runtime)\s*\.\s*Breakpoint\s*\(/,
@@ -222,10 +215,7 @@ const RUST: Lang = {
   nests: true,
   shebang: true,
   quote: rustQuote,
-  keyword: keywords(
-    null,
-    "Self as async await break const continue crate dyn else enum extern false fn for if impl in let loop macro_rules match mod move mut pub ref return self static struct super trait true type union unsafe use where while",
-  ),
+  keyword: keywords(null, "Self as async await break const continue crate dyn else enum extern false fn for if impl in let loop macro_rules match mod move mut pub ref return self static struct super trait true type union unsafe use where while"),
   suppress: AST_GREP,
   attribute: /#!?\[\s*allow\s*\((?<body>[^)]*)\)\s*\]/,
   stop: /\b(?<at>dbg)!\s*[([{]/,
@@ -244,10 +234,7 @@ const SHELL: Lang = {
   shebang: true,
   quote: quotes(q("$'", { multiline: true }), q('"', { multiline: true }), q("'", { escape: false, multiline: true })),
   heredoc: true,
-  keyword: keywords(
-    /^(local|export)\s+\w+=|^set\s+-/,
-    "case coproc declare do done elif else esac exit export fi for function if in local readonly return select shift then time typeset unset until while",
-  ),
+  keyword: keywords(/^(local|export)\s+\w+=|^set\s+-/, "case coproc declare do done elif else esac exit export fi for function if in local readonly return select shift then time typeset unset until while"),
   suppress: AST_GREP,
   declares: /\bfunction\s+$/,
   stop: null,
@@ -275,10 +262,27 @@ const CSS: Lang = {
 const HTML: Lang = { line: [], block: ["<!--", "-->"], quote: quotes(q('"', { escape: false })), keyword: /^<\/?[a-zA-Z][\w-]*(\s|>|\/>|$)/, suppress: AST_GREP, stop: null, print: null };
 
 const LANGS: Record<string, Lang> = {
-  ".ts": TS, ".tsx": TSX, ".mts": TS, ".cts": TS, ".js": JS, ".jsx": JSX, ".mjs": JS, ".cjs": JS,
-  ".py": PYTHON, ".swift": SWIFT, ".go": GO, ".rs": RUST,
-  ".sh": SHELL, ".bash": SHELL, ".zsh": SHELL,
-  ".yml": YAML, ".yaml": YAML, ".toml": TOML, ".css": CSS, ".html": HTML, ".htm": HTML,
+  ".ts": TS,
+  ".tsx": TSX,
+  ".mts": TS,
+  ".cts": TS,
+  ".js": JS,
+  ".jsx": JSX,
+  ".mjs": JS,
+  ".cjs": JS,
+  ".py": PYTHON,
+  ".swift": SWIFT,
+  ".go": GO,
+  ".rs": RUST,
+  ".sh": SHELL,
+  ".bash": SHELL,
+  ".zsh": SHELL,
+  ".yml": YAML,
+  ".yaml": YAML,
+  ".toml": TOML,
+  ".css": CSS,
+  ".html": HTML,
+  ".htm": HTML,
 };
 const MARKDOWN = new Set([".md", ".markdown"]);
 
@@ -330,12 +334,14 @@ function langOf(path: string, text: string | null): { lang: Lang | null; markdow
 
 function open(plan: string, rootArg: string): Context {
   if (!existsSync(VALIDATOR)) throw new ScanError(`the plan-review skill is not installed beside this skill (expected ${VALIDATOR})`);
-  // biome-ignore lint: dynamic require resolves the bundled validator at its installed path
   const v: V = require(VALIDATOR);
   const root = resolve(rootArg);
   const planAbs = resolve(root, plan);
   if (!planAbs.startsWith(root + sep)) throw new ScanError(`the plan ${JSON.stringify(plan)} is outside the root`);
-  const planRel = planAbs.slice(root.length + 1).split(sep).join("/");
+  const planRel = planAbs
+    .slice(root.length + 1)
+    .split(sep)
+    .join("/");
   const files = v.planFiles(planRel);
   let text: string;
   try {
@@ -413,8 +419,7 @@ const inside = (path: string): boolean => path !== "" && normal(path) === path;
 const ABSENT = new Set(["ENOENT", "ENOTDIR"]);
 const codeOf = (error: unknown): string => (isObject(error) && typeof error.code === "string" ? error.code : "");
 /** The error for a path the scan finds but cannot read: never a clean result. */
-const unreadable = (path: string, error: unknown): ScanError =>
-  new ScanError(`cannot read ${printable(path)}: ${codeOf(error) || oneLine(error instanceof Error ? error.message : String(error))}`);
+const unreadable = (path: string, error: unknown): ScanError => new ScanError(`cannot read ${printable(path)}: ${codeOf(error) || oneLine(error instanceof Error ? error.message : String(error))}`);
 
 /** The kind of the entry at a path, or null when it is absent or a parent is not a real directory. Throws when an entry cannot be read. */
 function entryKind(root: string, path: string): "file" | "dir" | "other" | null {
@@ -1329,7 +1334,10 @@ export function messageHits(message: string): Hit[] {
   if (!/^[a-z]+\([^()\s][^()]*\)!?: \S/.test(subject) || [...subject].length > 72) {
     hits.push({ path: MESSAGE, line: 1, signal: "commit-message", fix: "write the subject as type(scope): summary, at most 72 characters" });
   }
-  const body = lines.map((text, i) => ({ text, n: i + 1 })).slice(1).filter((l) => l.text.trim() !== "");
+  const body = lines
+    .map((text, i) => ({ text, n: i + 1 }))
+    .slice(1)
+    .filter((l) => l.text.trim() !== "");
   if (body.length > 3) hits.push({ path: MESSAGE, line: body[3].n, signal: "commit-message", fix: "keep the body to at most 3 lines" });
   for (const l of body) if ([...l.text].length > 100) hits.push({ path: MESSAGE, line: l.n, signal: "commit-message", fix: "keep each body line to at most 100 characters" });
   for (const [i, text] of lines.entries()) if (EMOJI.test(text)) hits.push({ path: MESSAGE, line: i + 1, signal: "emoji", fix: "remove the emoji" });

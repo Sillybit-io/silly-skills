@@ -13,6 +13,25 @@ its config; the defaults below fill only what is missing.
 
 Glob for Biome: `**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,json,jsonc}`.
 
+## Biome config
+
+Without a config, Biome formats with tabs and an 80-character line, and its
+first fix rewrites every file of a project that uses another style. So the
+Format and lint row also writes `biome.jsonc` when the project has no Biome
+config, with a `formatter` that matches the project as it is:
+
+- `indentStyle` and `indentWidth`: what most tracked source files use, such as
+  `"space"` and `2`.
+- `lineWidth`: `80` when almost no line is longer, else `320`, Biome's
+  maximum, so the first fix does not rewrap long lines.
+- `javascript.formatter.quoteStyle`: `"single"` when most strings use single
+  quotes; leave it out for double. `javascript.formatter.semicolons`:
+  `"asNeeded"` when most statements end without one; leave it out otherwise.
+
+Write the style the files show, not a style you prefer. A rule the owner
+turns off for files whose code is right on purpose goes under `overrides`,
+with `includes` naming those files and a `//` comment that says why.
+
 ## Tools the project already has
 
 | Tool | `pre-commit` and `check` job | `fix` job |

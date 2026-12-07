@@ -83,7 +83,7 @@ describe("capture-build-state", () => {
     expect(v.verifySnapshot(baseline).manifest.administrative.reports).toEqual([reviews, build]);
 
     writeFileSync(join(dir, reviews), "# Reviews: x\n\n## Result review\n\n### Result round 1\n\nMATCH\n");
-    writeFileSync(join(dir, build), "# Build: x\n\n```json\n{\"receipts\": []}\n```\n");
+    writeFileSync(join(dir, build), '# Build: x\n\n```json\n{"receipts": []}\n```\n');
     const after = join(tempDir(), "after");
     const second = run([plan, "--root", dir, "--output", after, "--carry", baseline], dir);
     expect(second.code).toBe(0);
@@ -107,10 +107,7 @@ describe("capture-build-state", () => {
     const planDir = `docs/plans/${stem}`;
     const plan = `${planDir}/${stem}.md`;
     mkdirSync(join(dir, planDir), { recursive: true });
-    writeFileSync(
-      join(dir, plan),
-      "---\ntitle: Brief fixture\n---\n\n# Brief fixture\n\n## Scope\n\n### Must have\n\n- MH1: A greeting.\n\n## Todos\n\n### T1 — Add the greeting\n\n- [x] Done\n- Do: greet.\n- Strict: security\n- Commit: no\n",
-    );
+    writeFileSync(join(dir, plan), "---\ntitle: Brief fixture\n---\n\n# Brief fixture\n\n## Scope\n\n### Must have\n\n- MH1: A greeting.\n\n## Todos\n\n### T1 — Add the greeting\n\n- [x] Done\n- Do: greet.\n- Strict: security\n- Commit: no\n");
     writeFileSync(join(dir, `${planDir}/${stem}.evidence-index.md`), "```json\n{}\n```\n");
     writeFileSync(join(dir, "app.py"), "print('hi')\n");
     const baseline = join(tempDir(), "baseline");
@@ -120,10 +117,17 @@ describe("capture-build-state", () => {
     const second = JSON.parse(run([plan, "--root", dir, "--output", after, "--carry", baseline], dir).out);
     const ref = (snapshot: string, s: { manifestSha256: string; stateDigest: string }) => ({ snapshot, manifestSha256: s.manifestSha256, stateDigest: s.stateDigest });
     const receipt = {
-      seq: 1, todo: "T1", event: "pass", state: "passed", prev: null,
-      before: ref(baseline, first), after: ref(after, second),
+      seq: 1,
+      todo: "T1",
+      event: "pass",
+      state: "passed",
+      prev: null,
+      before: ref(baseline, first),
+      after: ref(after, second),
       checks: [{ id: "acceptance", command: "python app.py", exit: 0, expectedExit: 0, passed: true, observed: "hello" }],
-      prerequisites: [], commit: { none: "Commit: no" }, note: "",
+      prerequisites: [],
+      commit: { none: "Commit: no" },
+      note: "",
     };
     writeFileSync(join(dir, `${planDir}/${stem}.build.md`), `# Build: x\n\n\`\`\`json\n${JSON.stringify({ schemaVersion: 2, baseline: ref(baseline, first), receipts: [receipt] })}\n\`\`\`\n`);
     writeFileSync(join(dir, "stray.py"), "print('stray')\n");
@@ -131,9 +135,7 @@ describe("capture-build-state", () => {
     expect(p.exitCode).toBe(0);
     const brief = JSON.parse(p.stdout.toString());
     expect(brief.requirements).toEqual(["- MH1: A greeting."]);
-    expect(brief.todos).toEqual([
-      { id: "T1", title: "Add the greeting", box: "Done", strict: ["security"], events: ["pass"], checks: [{ id: "acceptance", exit: 0, passed: true }], commit: null },
-    ]);
+    expect(brief.todos).toEqual([{ id: "T1", title: "Add the greeting", box: "Done", strict: ["security"], events: ["pass"], checks: [{ id: "acceptance", exit: 0, passed: true }], commit: null }]);
     const byPath = Object.fromEntries(brief.changes.map((c: { path: string; todos: string[] }) => [c.path, c.todos]));
     expect(byPath).toEqual({ "app.py": ["T1"], "stray.py": [] });
     // A plan with no Behavior section and no slices gets neither part, and a plan directory git does not ignore gets no plan-directory key or line.
@@ -191,9 +193,7 @@ describe("capture-build-state", () => {
     ]);
     expect(Object.keys(brief)).toEqual(["plan", "baseline", "headRevision", "ownerWorkCertifiable", "requirements", "behavior", "todos", "slices", "fixes", "changes", "unnamedCommits"]);
     const text = Bun.spawnSync(["bun", INVENTORY, plan, "--root", dir, "--baseline", baseline, "--brief"], { stdout: "pipe" }).stdout.toString();
-    expect(text).toContain(
-      "## Behavior\n\n- B1 served by T2, T3: Given an open shop, when a visitor opens the page, then it greets them.\n- B2 served by T3: Given a closed shop, when a visitor opens the page, then it says the shop is closed.\n\n## Todos\n",
-    );
+    expect(text).toContain("## Behavior\n\n- B1 served by T2, T3: Given an open shop, when a visitor opens the page, then it greets them.\n- B2 served by T3: Given a closed shop, when a visitor opens the page, then it says the shop is closed.\n\n## Todos\n");
     expect(text).toContain("## Slices\n\n- S1 — foundation; branch: feat/shop-foundation; todos: T1\n- S2 — greeting; todos: T2, T3\n");
   });
 
@@ -240,10 +240,7 @@ describe("ignored plan directory", () => {
     git("add", ".gitignore", "app.py");
     git("commit", "-q", "-m", "init");
     mkdirSync(join(dir, planDir), { recursive: true });
-    writeFileSync(
-      join(dir, plan),
-      "---\ntitle: Ignored fixture\n---\n\n# Ignored fixture\n\n## Scope\n\n### Must have\n\n- MH1: A greeting.\n\n## Todos\n\n### T1 — Add the greeting\n\n- [ ] Open\n- Do: greet.\n- Strict: no\n- Commit: yes — `feat(app): greet`\n",
-    );
+    writeFileSync(join(dir, plan), "---\ntitle: Ignored fixture\n---\n\n# Ignored fixture\n\n## Scope\n\n### Must have\n\n- MH1: A greeting.\n\n## Todos\n\n### T1 — Add the greeting\n\n- [ ] Open\n- Do: greet.\n- Strict: no\n- Commit: yes — `feat(app): greet`\n");
     writeFileSync(join(dir, `${planDir}/${stem}.evidence-index.md`), "```json\n{}\n```\n");
     const baseline = join(tempDir(), "baseline");
     expect(run([plan, "--root", dir, "--output", baseline], dir).code).toBe(0);
@@ -302,10 +299,7 @@ describe("commits no receipt names", () => {
     };
     git("init", "-q");
     mkdirSync(join(dir, planDir), { recursive: true });
-    writeFileSync(
-      join(dir, plan),
-      "---\ntitle: Commit fixture\n---\n\n# Commit fixture\n\n## Scope\n\n### Must have\n\n- MH1: A greeting.\n\n## Todos\n\n### T1 — Add the greeting\n\n- [ ] Open\n- Do: greet.\n- Strict: no\n- Commit: yes — `feat(app): greet`\n",
-    );
+    writeFileSync(join(dir, plan), "---\ntitle: Commit fixture\n---\n\n# Commit fixture\n\n## Scope\n\n### Must have\n\n- MH1: A greeting.\n\n## Todos\n\n### T1 — Add the greeting\n\n- [ ] Open\n- Do: greet.\n- Strict: no\n- Commit: yes — `feat(app): greet`\n");
     writeFileSync(join(dir, `${planDir}/${stem}.evidence-index.md`), EVIDENCE);
     writeFileSync(join(dir, "app.py"), "print('hi')\n");
     const base = commit("init", "app.py", planDir);
@@ -416,7 +410,12 @@ describe("branch at a new build", () => {
     const blocks = [...section.matchAll(/^```text\n([\s\S]*?)^```$/gm)];
     if (blocks.length !== 1) throw new Error(`the Branch section has ${blocks.length} text blocks, not one`);
     const commands = blocks[0][1].trimEnd().split("\n").map(fill);
-    const cells = (line: string) => line.trim().slice(1, -1).split("|").map((c) => c.trim().replace(/^`([^`]*)`$/, "$1"));
+    const cells = (line: string) =>
+      line
+        .trim()
+        .slice(1, -1)
+        .split("|")
+        .map((c) => c.trim().replace(/^`([^`]*)`$/, "$1"));
     const table = section.split("\n").filter((l) => l.startsWith("|"));
     if (table.length < 2) throw new Error("the Branch section has no Cases table");
     const header = cells(table[0]);
@@ -614,7 +613,10 @@ describe("branch at a new build", () => {
     expect(w.reply).toBe("BLOCKED");
     expect(commandsRan(w)).toEqual(commands.slice(0, 3));
     expect(w.write).toBeUndefined();
-    const paths = w.reads[2].stdout.trimEnd().split("\n").map((line) => line.slice(3));
+    const paths = w.reads[2].stdout
+      .trimEnd()
+      .split("\n")
+      .map((line) => line.slice(3));
     // Each untracked file has its own line, not only its new directory.
     expect(paths).toEqual(["app.py", "lib.py", "notes/todo.txt"]);
     expect(paths.filter((p) => p.startsWith("docs/") || p.endsWith(".log"))).toEqual([]);

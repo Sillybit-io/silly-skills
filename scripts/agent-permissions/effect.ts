@@ -28,9 +28,7 @@ export const OPENCODE_BASE_POLICY: readonly Rule[] = [
 
 /** True when the pattern matches the whole value. */
 export function patternMatches(pattern: string, value: string): boolean {
-  const source = [...pattern]
-    .map((ch) => (ch === "*" ? ".*" : ch === "?" ? "." : ch.replace(/[.+^${}()|[\]\\]/g, "\\$&")))
-    .join("");
+  const source = [...pattern].map((ch) => (ch === "*" ? ".*" : ch === "?" ? "." : ch.replace(/[.+^${}()|[\]\\]/g, "\\$&"))).join("");
   return new RegExp(`^${source}$`, "s").test(value);
 }
 

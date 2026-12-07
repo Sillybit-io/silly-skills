@@ -79,18 +79,13 @@ export type ReleaseResult = {
 export function parseVersion(value: string): [number, number, number] {
   const parts = PLAIN_SEMVER_RE.exec(value);
   if (parts === null) {
-    throw new ReleaseError(
-      `invalid version '${value}'; expected a plain x.y.z version such as 0.2.0`,
-    );
+    throw new ReleaseError(`invalid version '${value}'; expected a plain x.y.z version such as 0.2.0`);
   }
   return [Number(parts[1]), Number(parts[2]), Number(parts[3])];
 }
 
 /** Negative if a < b, zero if equal, positive if a > b. Compares number by number. */
-export function compareVersions(
-  a: [number, number, number],
-  b: [number, number, number],
-): number {
+export function compareVersions(a: [number, number, number], b: [number, number, number]): number {
   for (let i = 0; i < 3; i++) {
     if (a[i] !== b[i]) return a[i] - b[i];
   }
@@ -111,11 +106,7 @@ export function latestReleasedVersion(lines: string[]): string | null {
     const parts = DATED_HEADING_RE.exec(line);
     if (parts === null) continue;
 
-    const tuple: [number, number, number] = [
-      Number(parts[1]),
-      Number(parts[2]),
-      Number(parts[3]),
-    ];
+    const tuple: [number, number, number] = [Number(parts[1]), Number(parts[2]), Number(parts[3])];
     if (best === null || compareVersions(tuple, best) > 0) {
       best = tuple;
       bestText = `${tuple[0]}.${tuple[1]}.${tuple[2]}`;
@@ -150,11 +141,7 @@ function stripCr(line: string): string {
  * as-is and never re-serialised, so already-released entries survive byte for
  * byte.
  */
-export function prepareRelease(
-  root: string,
-  version: string,
-  now: Date = new Date(),
-): ReleaseResult {
+export function prepareRelease(root: string, version: string, now: Date = new Date()): ReleaseResult {
   const tuple = parseVersion(version);
   const abs = join(root, CHANGELOG_FILE);
 
@@ -168,21 +155,13 @@ export function prepareRelease(
   const lines = text.split("\n");
   const eol = lines.some((line) => line.endsWith("\r")) ? "\r" : "";
 
-  const headingIndexes = lines
-    .map((line, index) => (UNRELEASED_HEADING_RE.test(line) ? index : -1))
-    .filter((index) => index !== -1);
+  const headingIndexes = lines.map((line, index) => (UNRELEASED_HEADING_RE.test(line) ? index : -1)).filter((index) => index !== -1);
 
   if (headingIndexes.length === 0) {
-    throw new ReleaseError(
-      `${CHANGELOG_FILE} has no '## [Unreleased]' heading, so there is nothing to move`,
-    );
+    throw new ReleaseError(`${CHANGELOG_FILE} has no '## [Unreleased]' heading, so there is nothing to move`);
   }
   if (headingIndexes.length > 1) {
-    throw new ReleaseError(
-      `${CHANGELOG_FILE} has ${headingIndexes.length} '## [Unreleased]' headings (lines ${headingIndexes
-        .map((index) => index + 1)
-        .join(", ")}); resolve the duplicate before releasing`,
-    );
+    throw new ReleaseError(`${CHANGELOG_FILE} has ${headingIndexes.length} '## [Unreleased]' headings (lines ${headingIndexes.map((index) => index + 1).join(", ")}); resolve the duplicate before releasing`);
   }
 
   const headingIndex = headingIndexes[0];
@@ -199,33 +178,18 @@ export function prepareRelease(
   const content = captured.slice(first, last);
 
   if (content.length === 0) {
-    throw new ReleaseError(
-      `nothing to release: the [Unreleased] section of ${CHANGELOG_FILE} is empty; add your changes under it first`,
-    );
+    throw new ReleaseError(`nothing to release: the [Unreleased] section of ${CHANGELOG_FILE} is empty; add your changes under it first`);
   }
 
   const previousVersion = latestReleasedVersion(lines);
-  if (
-    previousVersion !== null &&
-    compareVersions(tuple, parseVersion(previousVersion)) <= 0
-  ) {
-    throw new ReleaseError(
-      `version ${version} is not greater than ${previousVersion}, which ${CHANGELOG_FILE} already records; pick a higher version`,
-    );
+  if (previousVersion !== null && compareVersions(tuple, parseVersion(previousVersion)) <= 0) {
+    throw new ReleaseError(`version ${version} is not greater than ${previousVersion}, which ${CHANGELOG_FILE} already records; pick a higher version`);
   }
 
   const date = formatDate(now);
   const heading = `## [${version}] - ${date}`;
 
-  const rewritten = [
-    ...lines.slice(0, headingIndex + 1),
-    eol,
-    heading + eol,
-    eol,
-    ...content,
-    eol,
-    ...lines.slice(end),
-  ];
+  const rewritten = [...lines.slice(0, headingIndex + 1), eol, heading + eol, eol, ...content, eol, ...lines.slice(end)];
 
   writeFileSync(abs, rewritten.join("\n"), "utf8");
 
@@ -258,9 +222,7 @@ if (import.meta.main) {
     console.log(result.notes);
 
     const moved = result.previousVersion === null ? "first release" : `was ${result.previousVersion}`;
-    console.error(
-      `${result.file}: moved [Unreleased] into '${result.heading}' (${moved})`,
-    );
+    console.error(`${result.file}: moved [Unreleased] into '${result.heading}' (${moved})`);
 
     process.exit(0);
   } catch (error) {

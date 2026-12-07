@@ -52,7 +52,7 @@ npm registry, and showed the table:
 | R3 | File guards | lefthook jobs | — | pre-commit, check, CI | R1 | `guard-paths` and `guard-size` jobs |
 | R4 | Commit message | lefthook job | — | commit-msg | R1 | `commit-msg` hook |
 | R5 | Comments, emoji, debug leftovers, suppressions | ast-grep 0.51.3 | npm `@ast-grep/cli`, MIT, herringtondarkholme | pre-commit, check, CI | R1 | `sgconfig.yml`, `rules/quality-gates/typescript.yml`, `rules/quality-gates/markdown.yml`, `ast-grep` jobs |
-| R6 | Format and lint | Biome 2.6.10 | npm `@biomejs/biome`, MIT OR Apache-2.0, dyc3, nhedger, dominionl | pre-commit, check, CI | R1 | `biome` jobs in `pre-commit`, `check`, and `fix` |
+| R6 | Format and lint | Biome 2.6.10 | npm `@biomejs/biome`, MIT OR Apache-2.0, dyc3, nhedger, dominionl | pre-commit, check, CI | R1 | `biome` jobs in `pre-commit`, `check`, and `fix`; `biome.jsonc` with 2 spaces and an 80-character line, as the project's files use |
 | R7 | Types | TypeScript, kept | already a dev dependency | check, CI | R1 | `typescript` job |
 | R8 | Check and fix commands | lefthook | — | — | R1 | `check` and `fix` scripts in `package.json` |
 | R9 | CI | GitHub Actions | `actions/checkout` v7.0.1, `oven-sh/setup-bun` v2.2.0, pinned to commits | CI | R8 | `.github/workflows/quality.yml` |
@@ -82,11 +82,11 @@ added to the frame's guards:
 It checked its work by reading only: all four YAML files parsed, the filled
 rules block was 678 bytes with no table, and `git status` listed exactly
 `AGENTS.md`, `package.json`, `.github/workflows/quality.yml`, `bunfig.toml`,
-`lefthook.yml`, `sgconfig.yml`, and the two rule files. Its reply:
+`biome.jsonc`, `lefthook.yml`, `sgconfig.yml`, and the two rule files. Its reply:
 
 ```markdown
 QUALITY-GATES: WRITTEN (10 rows)
-Files: lefthook.yml, bunfig.toml, sgconfig.yml, rules/quality-gates/typescript.yml, rules/quality-gates/markdown.yml, .github/workflows/quality.yml, package.json (check and fix scripts), AGENTS.md (quality-gates block).
+Files: lefthook.yml, bunfig.toml, biome.jsonc, sgconfig.yml, rules/quality-gates/typescript.yml, rules/quality-gates/markdown.yml, .github/workflows/quality.yml, package.json (check and fix scripts), AGENTS.md (quality-gates block).
 Not applied: none.
 
 Run these yourself, in order:

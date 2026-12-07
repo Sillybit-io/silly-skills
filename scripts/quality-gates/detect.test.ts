@@ -122,20 +122,7 @@ describe("detect report", () => {
       { name: "JSON", code: 15, files: 1 },
       { name: "Markdown", code: 0, files: 1 },
     ]);
-    expect(Object.keys(result)).toEqual([
-      "languages",
-      "ecosystems",
-      "crossCutting",
-      "manifests",
-      "lockfiles",
-      "packageManager",
-      "checkConfigs",
-      "scripts",
-      "hooks",
-      "ci",
-      "rulesFiles",
-      "ignoreHidden",
-    ]);
+    expect(Object.keys(result)).toEqual(["languages", "ecosystems", "crossCutting", "manifests", "lockfiles", "packageManager", "checkConfigs", "scripts", "hooks", "ci", "rulesFiles", "ignoreHidden"]);
   });
 
   test("happy: a tracked TypeScript file that .ignore lists is under ignoreHidden", () => {

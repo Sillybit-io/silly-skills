@@ -13,6 +13,7 @@ references fill the tool slots of the same config.
 | Branch guard | the `branch` job of `pre-commit` | Hook config |
 | File guards | the `guard-paths` and `guard-size` jobs of `pre-commit` and `check` | Hook config |
 | Commit message | the `commit-msg` hook | Hook config |
+| Markdown lint, when the project has markdownlint | markdownlint jobs in `pre-commit`, `check`, and `fix` | Hook config |
 | Rule pack | `sgconfig.yml`, `rules/quality-gates/<language>.yml`, one `ast-grep` job per hook | Hook config |
 | Check and fix commands | `check` and `fix` entries in the manifest's scripts, when the manifest has scripts | Hook config |
 | CI | `.github/workflows/quality.yml` from `templates/quality.yml` | Check and fix commands |
@@ -59,6 +60,23 @@ hand, and say why in the table.
   matches, so say this in the table.
 - Install: npm `@ast-grep/cli`, PyPI `ast-grep-cli`, crates.io `ast-grep`, or
   Homebrew `ast-grep`. Guide: <https://ast-grep.github.io/guide/quick-start.html>.
+
+## Markdown linter the project already has
+
+When `checkConfigs` lists `markdownlint`, offer a row that adds it to the
+hooks, keeping its config as it is. With `--no-globs`, it lints only the files
+the job passes, not the globs in its config.
+
+| Job | Command |
+| --- | --- |
+| `pre-commit` and `check` | `markdownlint-cli2 --no-globs <files>`, in the capture form |
+| `fix` | `markdownlint-cli2 --no-globs --fix <files>` |
+
+Glob: `**/*.{md,markdown}`. Call it the way the project already does, such as
+`bun --bun markdownlint-cli2`. The project's own lint script stays as it is.
+markdownlint has no way to record existing problems: when the first check
+fails, the owner runs the fix command and fixes the rest, or turns the row
+off.
 
 ## Check and fix commands
 

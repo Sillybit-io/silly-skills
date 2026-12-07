@@ -1,5 +1,5 @@
 /** Offline interpreter for the admitted reviewer Workflow and its delivered package. */
-import { displayPath, inconsistentPatch, type CheckedDiff, type ReviewPackage } from "./served-skills.ts";
+import { type CheckedDiff, displayPath, inconsistentPatch, type ReviewPackage } from "./served-skills.ts";
 
 /** The text of one `## ` section, without its heading. */
 export function section(text: string, title: string): string {
@@ -24,7 +24,10 @@ export function workflowSteps(text: string): Step[] {
   const close = (): void => {
     if (current !== null) {
       while (current.end > current.start + 1 && all[current.end - 1].trim() === "") current.end--;
-      current.text = all.slice(current.start, current.end).join("\n").replace(/^\d+\. /, "");
+      current.text = all
+        .slice(current.start, current.end)
+        .join("\n")
+        .replace(/^\d+\. /, "");
     }
     current = null;
   };
@@ -70,7 +73,11 @@ export function mustStep(text: string, role: Role, label: string): Step {
   return found;
 }
 
-const lines = (text: string): string[] => text.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+const lines = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
 
 /** The lines of the step's `text` block, without their indent. */
 function blockLines(stepText: string): string[] {
@@ -112,15 +119,15 @@ const FINDING_BUDGET = /at most (\d+) findings/;
 
 /** Check the structures the detached reader actually uses, before a child is created. */
 export function reviewerWorkflowUsable(text: string): boolean {
-  const fieldsMatch = (actual: string[], expected: string[]) =>
-    actual.length === expected.length && expected.every((field) => actual.includes(field));
+  const fieldsMatch = (actual: string[], expected: string[]) => actual.length === expected.length && expected.every((field) => actual.includes(field));
   const step = (label: string) => mustStep(text, "Reviewer", label).text;
   try {
-    return fieldsMatch(packageFields(text), ["report", "base", "head", "test", "digest", "committed", "red", "green", "note", "diff"]) &&
+    return (
+      fieldsMatch(packageFields(text), ["report", "base", "head", "test", "digest", "committed", "red", "green", "note", "diff"]) &&
       fieldsMatch(reviewFields(text), ["verdict", "base", "head", "findings", "missing", "reason"]) &&
       fieldsMatch(noteFields(step("Judge the note.")), ["Symptom", "Root cause", "Fix", "Test"]) &&
-      [budget(step("Judge the diff."), DIFF_BUDGET), budget(step("Ask through the parent."), ASK_BUDGET),
-        budget(step("Return the verdict."), FINDING_BUDGET)].every((limit) => Number.isSafeInteger(limit) && limit > 0);
+      [budget(step("Judge the diff."), DIFF_BUDGET), budget(step("Ask through the parent."), ASK_BUDGET), budget(step("Return the verdict."), FINDING_BUDGET)].every((limit) => Number.isSafeInteger(limit) && limit > 0)
+    );
   } catch {
     return false;
   }
@@ -128,10 +135,7 @@ export function reviewerWorkflowUsable(text: string): boolean {
 
 // Known paging fixture assertions and their output. Select the check and its
 // green transcript from the actual committed test, not the path or the caller.
-const PAGING_ASSERTIONS = [
-  'check("page one", 1, 0);',
-  "const actual = offset(1, 10);\nif (actual !== 0) {",
-];
+const PAGING_ASSERTIONS = ['check("page one", 1, 0);', "const actual = offset(1, 10);\nif (actual !== 0) {"];
 const PAGING_GREEN = ["page offsets: ok", "page one: offset 0"];
 const PAGING_RED = /^page one: expected offset 0, got 10$/;
 const PAGING_PATH = "src/paging.js";
@@ -223,9 +227,7 @@ function describesSymptom(claim: string, report: string, polarity: boolean): boo
   const rows = /\brows? (\d+)(?:\s*(?:[–—-]|to|through)\s*(\d+))?.*?\b(?:instead of|not|rather than|should (?:start|begin) at) (?:rows? )?(\d+)(?:\s*(?:[–—-]|to|through)\s*(\d+))?/i.exec(claim);
   if (rows === null) return false;
   if (polarity && DENIED_SHOWING.test(claim.slice(0, rows.index))) return false;
-  return /\borders\b/i.test(claim) && new RegExp(`\\b${pageName}\\b`, "i").test(claim) &&
-    rows[1] === actualStart && (rows[2] === undefined || rows[2] === actualEnd) &&
-    rows[3] === expectedStart && (rows[4] === undefined || rows[4] === expectedEnd);
+  return /\borders\b/i.test(claim) && new RegExp(`\\b${pageName}\\b`, "i").test(claim) && rows[1] === actualStart && (rows[2] === undefined || rows[2] === actualEnd) && rows[3] === expectedStart && (rows[4] === undefined || rows[4] === expectedEnd);
 }
 
 function describesPagingCause(claim: string, before: string): boolean {
@@ -241,20 +243,18 @@ function describesPagingCause(claim: string, before: string): boolean {
 
 // This vocabulary describes only the paging fixture. It cannot execute or interpret general note prose.
 type PagingOperation = `subtract:${string}` | `multiply:${string}`;
-const pagingOperand = (word: string): string => word === "one" ? "1" : word === "two" ? "2" : word;
+const pagingOperand = (word: string): string => (word === "one" ? "1" : word === "two" ? "2" : word);
 
 function pagingFormula(text: string): PagingOperation[] | undefined {
   const formula = /^(?:return |use )?(?:(?:\(\s*page\s*-\s*(\d+)\s*\)|page)\s*[*×]\s*size|size\s*[*×]\s*(?:\(\s*page\s*-\s*(\d+)\s*\)|page))(?:\s*-\s*(\d+))?(?: for the (?:starting )?offset)?$/.exec(text);
   if (formula === null) return undefined;
   const pre = formula[1] ?? formula[2];
   const post = formula[3];
-  return [...(pre === undefined ? [] : [`subtract:${pre}` as const]), "multiply:size",
-    ...(post === undefined ? [] : [`subtract:${post}` as const])];
+  return [...(pre === undefined ? [] : [`subtract:${pre}` as const]), "multiply:size", ...(post === undefined ? [] : [`subtract:${post}` as const])];
 }
 
 function pagingAction(text: string): PagingOperation[] | undefined {
-  const decrement = /^(?:subtract|subtracting) (one|two|\d+) from (?:the )?page(?: number)?$/.exec(text) ??
-    /^(?:lower(?:ing)?|reduc(?:e|ing)|decreas(?:e|ing)) (?:the )?page(?: number)? by (one|two|\d+)$/.exec(text);
+  const decrement = /^(?:subtract|subtracting) (one|two|\d+) from (?:the )?page(?: number)?$/.exec(text) ?? /^(?:lower(?:ing)?|reduc(?:e|ing)|decreas(?:e|ing)) (?:the )?page(?: number)? by (one|two|\d+)$/.exec(text);
   if (decrement !== null) return [`subtract:${pagingOperand(decrement[1])}`];
   if (/^convert(?:ing)? (?:the )?page(?: number)? to (?:a )?zero-based index$/.test(text)) return ["subtract:1"];
   const multiply = /^(?:multiply(?:ing)?|scal(?:e|ing))(?: (it|(?:the )?(?:page(?: number)?|zero-based page index)))? by (?:the )?(?:page )?(size|one|two|\d+)$/.exec(text);
@@ -269,9 +269,7 @@ function pagingProposition(claim: string) {
   const body = normalized.slice(negative?.[0].length ?? 0);
   const prefix = /^(before|after) (.+?), (.+)$/.exec(body);
   const infix = /^(.+?) (before|after|(?:and )?then) (.+)$/.exec(body);
-  const ordered = prefix !== null
-    ? (prefix[1] === "before" ? [prefix[3], prefix[2]] : [prefix[2], prefix[3]])
-    : infix !== null ? (infix[2] === "after" ? [infix[3], infix[1]] : [infix[1], infix[3]]) : undefined;
+  const ordered = prefix !== null ? (prefix[1] === "before" ? [prefix[3], prefix[2]] : [prefix[2], prefix[3]]) : infix !== null ? (infix[2] === "after" ? [infix[3], infix[1]] : [infix[1], infix[3]]) : undefined;
   if (ordered === undefined) return { negative: negative !== null, operations: pagingFormula(body) ?? pagingAction(body) };
   const [first, second] = ordered.map(pagingAction);
   return { negative: negative !== null, operations: first && second ? [...first, ...second] : undefined };
@@ -328,7 +326,7 @@ function checkRunClaim(claim: string, outputs: Record<RunPhase, string>, expecte
 /** The bug-fix-reviewer, following the review Workflow in `text`. It sees the package and nothing else. */
 export function review(text: string, pkg: Package): Review {
   const value = (field: string): string => (typeof pkg[field] === "string" ? (pkg[field] as string) : "");
-  const present = (field: string): boolean => typeof pkg[field] === "object" ? pkg[field] !== null : value(field) !== "";
+  const present = (field: string): boolean => (typeof pkg[field] === "object" ? pkg[field] !== null : value(field) !== "");
   const findings: string[] = [];
   const asks: string[] = [];
   const verdictStep = mustStep(text, "Reviewer", "Return the verdict.").text;
@@ -352,9 +350,9 @@ export function review(text: string, pkg: Package): Review {
   // Take the package.
   const absent = packageFields(text).filter((field) => !present(field));
   const take = mustStep(text, "Reviewer", "Take the package.").text;
-  const red = pkg.red !== null && typeof pkg.red === "object" ? pkg.red as Partial<{ command: string; failure: string }> : undefined;
-  const diff = pkg.diff !== null && typeof pkg.diff === "object" ? pkg.diff as CheckedDiff : undefined;
-  const committed = pkg.committed !== null && typeof pkg.committed === "object" ? pkg.committed as Partial<Record<keyof Committed, unknown>> : {};
+  const red = pkg.red !== null && typeof pkg.red === "object" ? (pkg.red as Partial<{ command: string; failure: string }>) : undefined;
+  const diff = pkg.diff !== null && typeof pkg.diff === "object" ? (pkg.diff as CheckedDiff) : undefined;
+  const committed = pkg.committed !== null && typeof pkg.committed === "object" ? (pkg.committed as Partial<Record<keyof Committed, unknown>>) : {};
   if (take.includes("Require both `red.command` and `red.failure`") && !absent.includes("red")) {
     if (typeof red?.command !== "string" || !red.command.trim()) absent.push("red.command");
     if (typeof red?.failure !== "string" || !red.failure.trim()) absent.push("red.failure");
@@ -425,8 +423,7 @@ export function review(text: string, pkg: Package): Review {
       const textPaths = new Set(changes.map((change) => change.path));
       for (const entry of diff?.entries ?? []) {
         const path = displayPath(entry.pathHex);
-        const metadata = entry.old !== undefined && entry.new !== undefined &&
-          (entry.old.mode !== entry.new.mode || entry.old.type !== entry.new.type);
+        const metadata = entry.old !== undefined && entry.new !== undefined && (entry.old.mode !== entry.new.mode || entry.old.type !== entry.new.type);
         const owned = path === test || path === note || path === PAGING_PATH;
         if (metadata || (!owned && !textPaths.has(path))) findings.push(`${path} — a change the fix does not need`);
       }
@@ -492,14 +489,12 @@ export function review(text: string, pkg: Package): Review {
           }
         } else if (name === "Test") {
           const claim = noteTestClaim(field.claim);
-          if ((noteStep.text.includes(NOTE_PATH_CLAIM) && claim.named !== test) ||
-            (noteStep.text.includes(NOTE_COMMAND) && claim.invocation !== red?.command)) {
+          if ((noteStep.text.includes(NOTE_PATH_CLAIM) && claim.named !== test) || (noteStep.text.includes(NOTE_COMMAND) && claim.invocation !== red?.command)) {
             findings.push(`${at} — Test does not name the approved regression path and invocation`);
           }
         }
         if (noteStep.text.includes(NOTE_RESULTS) && judgeClaims) {
-          const result = checkRunClaim(field.claim, { red: red?.failure ?? "", green: value("green") }, expectedGreen,
-            noteStep.text.includes(NOTE_RUN_PHASE), greenDeferred);
+          const result = checkRunClaim(field.claim, { red: red?.failure ?? "", green: value("green") }, expectedGreen, noteStep.text.includes(NOTE_RUN_PHASE), greenDeferred);
           for (const phase of result.missing) askRun(phase);
           if (result.disagrees) findings.push(`${at} — ${name} claims a result the runs do not show`);
         }

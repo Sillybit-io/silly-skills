@@ -189,7 +189,11 @@ function parseArgs(argv: string[]): Args | "help" | string {
     if (checks.length > 0 || rechecks.length > 0) return "--event amend takes no --check or --recheck; an amend receipt records none";
   } else if (given.todo === undefined || !/^[TF]\d+$/.test(given.todo)) return "--todo needs a todo or final gate id such as T3 or F4";
   if (given.commit !== undefined && given.noCommit !== undefined) return "--commit and --no-commit cannot be combined";
-  for (const [flag, value] of [["--no-commit", given.noCommit], ["--log", given.log], ["--root", given.root]] as const) {
+  for (const [flag, value] of [
+    ["--no-commit", given.noCommit],
+    ["--log", given.log],
+    ["--root", given.root],
+  ] as const) {
     if (value !== undefined && !isText(value)) return `${flag} needs a value`;
   }
   return { ...given, plan, root: given.root ?? ".", todo: given.event === "amend" ? "plan" : (given.todo as string), event: given.event, checks, rechecks };
@@ -200,7 +204,10 @@ function load(v: V, args: Args): Loaded | { error: string } {
   const root = resolve(args.root);
   const planAbs = resolve(root, args.plan);
   if (!planAbs.startsWith(root + sep)) return { error: `the plan ${quote(args.plan)} is outside the root` };
-  const planRel = planAbs.slice(root.length + 1).split(sep).join("/");
+  const planRel = planAbs
+    .slice(root.length + 1)
+    .split(sep)
+    .join("/");
   const safe = v.safeResolve(root, planRel);
   if ("error" in safe) return { error: safe.error };
   let planText: string;
@@ -611,7 +618,6 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
     write(`error: the plan-review skill is not installed beside this skill (expected ${VALIDATOR})`);
     return 2;
   }
-  // biome-ignore lint: dynamic require resolves the bundled validator at its installed path
   const v: V = require(VALIDATOR);
   if (typeof v.todoDigest !== "function" || typeof v.amendRefusal !== "function") {
     write(`error: the plan-review skill beside this skill is older than 2.3.0 (${VALIDATOR}); update the planning skills together`);

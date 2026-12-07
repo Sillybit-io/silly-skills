@@ -16,13 +16,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  BumpError,
-  bumpSkillVersion,
-  changelogStub,
-  findSkillFile,
-  nextVersion,
-} from "./bump-skill-version.ts";
+import { BumpError, bumpSkillVersion, changelogStub, findSkillFile, nextVersion } from "./bump-skill-version.ts";
 import { FOOTER } from "./validate.ts";
 
 const roots: string[] = [];
@@ -55,12 +49,7 @@ type Overrides = {
 };
 
 /** Writes skills/<category>/<dirName>/SKILL.md, valid unless overridden. */
-function writeSkill(
-  root: string,
-  category: string,
-  dirName: string,
-  overrides: Overrides = {},
-): string {
+function writeSkill(root: string, category: string, dirName: string, overrides: Overrides = {}): string {
   const rel = `skills/${category}/${dirName}/SKILL.md`;
   mkdirSync(join(root, "skills", category, dirName), { recursive: true });
 
@@ -71,9 +60,7 @@ function writeSkill(
   const lines: string[] = [];
   if (overrides.openingFence !== false) lines.push("---");
   lines.push(`name: ${dirName}`);
-  lines.push(
-    "description: Explains something useful. Use when the user says 'run the example'.",
-  );
+  lines.push("description: Explains something useful. Use when the user says 'run the example'.");
   if (overrides.duplicateKey === true) lines.push(`name: ${dirName}`);
   lines.push("license: CC-BY-ND-4.0");
   if (overrides.metadata !== false) {
@@ -84,22 +71,7 @@ function writeSkill(
   lines.push("---", "", "## Purpose", "", "Do one thing well.", "");
 
   if (decoy) {
-    lines.push(
-      "## Output format",
-      "",
-      "Every skill opens with this frontmatter:",
-      "",
-      "```yaml",
-      "---",
-      "name: your-skill",
-      "license: CC-BY-ND-4.0",
-      "metadata:",
-      '  version: "9.9.9"',
-      "  category: workflow",
-      "---",
-      "```",
-      "",
-    );
+    lines.push("## Output format", "", "Every skill opens with this frontmatter:", "", "```yaml", "---", "name: your-skill", "license: CC-BY-ND-4.0", "metadata:", '  version: "9.9.9"', "  category: workflow", "---", "```", "");
   }
 
   lines.push(FOOTER, "");
@@ -161,9 +133,7 @@ describe("findSkillFile", () => {
     writeSkill(root, "review", "ai-review");
 
     expect(() => findSkillFile(root, "does-not-exist")).toThrow(BumpError);
-    expect(() => findSkillFile(root, "does-not-exist")).toThrow(
-      /no skill named 'does-not-exist' found/,
-    );
+    expect(() => findSkillFile(root, "does-not-exist")).toThrow(/no skill named 'does-not-exist' found/);
   });
 
   test("the same skill name in two categories throws instead of picking one", () => {
@@ -229,12 +199,7 @@ describe("bumpSkillVersion", () => {
 
     // Byte-level proof: putting the one changed line back reproduces the
     // original file exactly, line endings and trailing newline included.
-    const restored = Buffer.from(
-      afterLines
-        .map((line, i) => (i === result.line - 1 ? beforeLines[i] : line))
-        .join("\n"),
-      "utf8",
-    );
+    const restored = Buffer.from(afterLines.map((line, i) => (i === result.line - 1 ? beforeLines[i] : line)).join("\n"), "utf8");
     expect(restored.equals(before)).toBe(true);
   });
 
@@ -278,27 +243,21 @@ describe("bumpSkillVersion", () => {
     writeSkill(root, "review", "ai-review", { duplicateKey: true });
 
     expect(() => bumpSkillVersion(root, "ai-review", "patch")).toThrow(BumpError);
-    expect(() => bumpSkillVersion(root, "ai-review", "patch")).toThrow(
-      /cannot parse the frontmatter/,
-    );
+    expect(() => bumpSkillVersion(root, "ai-review", "patch")).toThrow(/cannot parse the frontmatter/);
   });
 
   test("a file with no frontmatter at all throws a BumpError", () => {
     const root = newRoot();
     writeSkill(root, "docs", "doc-cleanup", { openingFence: false });
 
-    expect(() => bumpSkillVersion(root, "doc-cleanup", "patch")).toThrow(
-      /cannot parse the frontmatter/,
-    );
+    expect(() => bumpSkillVersion(root, "doc-cleanup", "patch")).toThrow(/cannot parse the frontmatter/);
   });
 
   test("frontmatter without a metadata mapping throws a BumpError", () => {
     const root = newRoot();
     writeSkill(root, "docs", "doc-cleanup", { metadata: false });
 
-    expect(() => bumpSkillVersion(root, "doc-cleanup", "patch")).toThrow(
-      /no 'metadata\.version' key/,
-    );
+    expect(() => bumpSkillVersion(root, "doc-cleanup", "patch")).toThrow(/no 'metadata\.version' key/);
   });
 
   test("the file is not modified when the bump fails", () => {
@@ -357,9 +316,7 @@ describe("bump-skill-version CLI", () => {
     const run = runCli(root, ["ai-review", "sideways"]);
 
     expect(run.exitCode).toBe(1);
-    expect(run.stderr).toContain(
-      "error: invalid bump type 'sideways'; expected one of patch, minor, major",
-    );
+    expect(run.stderr).toContain("error: invalid bump type 'sideways'; expected one of patch, minor, major");
     expect(run.stderr).not.toMatch(/^\s+at /m);
   });
 

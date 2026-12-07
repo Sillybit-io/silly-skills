@@ -1,6 +1,6 @@
 /** Detached packages and a host double for the bug-fix contract tests. No agent runs. */
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, type Stats } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, type Stats, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { effect, OPENCODE_BASE_POLICY, patternMatches, type Rule } from "../agent-permissions/effect.ts";
 import { parseFrontmatter } from "../catalogue/validate.ts";
@@ -39,7 +39,7 @@ export function serveSkills(root: string, tool: HostTool = "opencode", separateN
     mkdirSync(namedRoot, { recursive: true });
     for (const skill of Object.values(ROLE_SKILL)) cpSync(join(project, SKILLS[tool], skill), join(namedRoot, skill), { recursive: true });
   }
-  const namedSkillPath = (role: Persona) => separateNamedSkills ? join(namedRoot, ROLE_SKILL[role], "SKILL.md") : projectSkillPath(role);
+  const namedSkillPath = (role: Persona) => (separateNamedSkills ? join(namedRoot, ROLE_SKILL[role], "SKILL.md") : projectSkillPath(role));
   const lookup: NamedLookup = (turn, name) => {
     if (turn.host !== tool || ROLE_SKILL[turn.role] !== name || tool === "cursor") return undefined;
     const path = namedSkillPath(turn.role);
@@ -207,13 +207,10 @@ export function fixtureTurns() {
   let sequence = 0;
   return (host: HostTool, project: string, role: Persona, session?: string): Turn => {
     const invocation = ++sequence;
-    return { host, project, role, mode: "subagent", invocation,
-      session: session ?? `${role === "bug-fixer" ? "fixer" : "reviewer"}-${invocation}` };
+    return { host, project, role, mode: "subagent", invocation, session: session ?? `${role === "bug-fixer" ? "fixer" : "reviewer"}-${invocation}` };
   };
 }
-export type ResolvedProfile =
-  | { tool: "opencode"; rules: readonly Rule[]; complete: boolean; allToolsGoverned: boolean }
-  | { tool: "claude-code" | "cursor"; launch: "blocked" | "allowed"; tools: readonly string[] };
+export type ResolvedProfile = { tool: "opencode"; rules: readonly Rule[]; complete: boolean; allToolsGoverned: boolean } | { tool: "claude-code" | "cursor"; launch: "blocked" | "allowed"; tools: readonly string[] };
 export type TurnEvidence = { binding: Turn; throughCompletion: boolean; coversQueuedWork: boolean; profile: ResolvedProfile };
 export type EvidenceSource = (turn: Turn) => TurnEvidence | undefined;
 
@@ -248,25 +245,15 @@ export function resolvedRules(role: Persona, later: readonly Rule[] = []): reado
 }
 
 export function boundEvidence(turn: Turn, rules = resolvedRules(turn.role)): TurnEvidence {
-  const profile: ResolvedProfile = turn.host === "opencode"
-    ? { tool: "opencode", rules, complete: true, allToolsGoverned: true }
-    : { tool: turn.host, launch: "blocked", tools: turn.role === "bug-fix-reviewer" ? ["Read"] : ["Read", "Edit", "Bash"] };
+  const profile: ResolvedProfile = turn.host === "opencode" ? { tool: "opencode", rules, complete: true, allToolsGoverned: true } : { tool: turn.host, launch: "blocked", tools: turn.role === "bug-fix-reviewer" ? ["Read"] : ["Read", "Edit", "Bash"] };
   return { binding: { ...turn }, throughCompletion: true, coversQueuedWork: true, profile };
 }
 
-export const sameTurn = (left: Turn, right: Turn): boolean =>
-  left.host === right.host &&
-  left.project === right.project &&
-  left.mode === right.mode &&
-  left.role === right.role &&
-  left.session === right.session &&
-  left.invocation === right.invocation;
+export const sameTurn = (left: Turn, right: Turn): boolean => left.host === right.host && left.project === right.project && left.mode === right.mode && left.role === right.role && left.session === right.session && left.invocation === right.invocation;
 
 const universalDeny = (rule: Rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "deny";
 const subagentDeny = (rule: Rule) => rule.action === "subagent" && rule.resource === "*" && rule.effect === "deny";
-const sameRules = (actual: readonly Rule[], expected: readonly Rule[]) =>
-  actual.length === expected.length &&
-  actual.every(({ action, resource, effect }, i) => action === expected[i].action && resource === expected[i].resource && effect === expected[i].effect);
+const sameRules = (actual: readonly Rule[], expected: readonly Rule[]) => actual.length === expected.length && actual.every(({ action, resource, effect }, i) => action === expected[i].action && resource === expected[i].resource && effect === expected[i].effect);
 
 /** The complete role check, also used by the install suite. The alternate readings are deliberate Workflow mutants. */
 export function openCodeRoleMissing(wrapper: string, role: Persona, reading: "full" | "implicit-deny" | "sample" = "full"): string | null {
@@ -298,7 +285,10 @@ export function workflowOpenCodeRoleMissing(step: string, wrapper: string, role:
 export function claudeRoleMissing(wrapper: string, role: Persona): string | null {
   const fm = parseFrontmatter(wrapper.split("\n"));
   if (fm.problems.length > 0 || fm.top.name !== role) return `the installed Claude Code ${role} definition`;
-  const tools = (fm.top.tools ?? "").split(",").map((tool) => tool.trim()).filter(Boolean);
+  const tools = (fm.top.tools ?? "")
+    .split(",")
+    .map((tool) => tool.trim())
+    .filter(Boolean);
   if (tools.length === 0 || tools.includes("Agent")) return "a tools list without Agent";
   if (role === "bug-fix-reviewer" && !tools.every((tool) => ["Read", "Grep", "Glob"].includes(tool))) return "read-only access";
   if (role === "bug-fixer" && !tools.every((tool) => ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "Skill"].includes(tool))) return "the installed Claude Code fixer tool allowlist";
@@ -335,7 +325,10 @@ function readFirst(project: string, paths: string[]): string {
 
 /** The parent's copy is selected without opening a target definition. */
 export function readParentSkill(project: string, tool: HostTool): string {
-  const text = readFirst(project, PROJECT_SKILLS[tool].map((dir) => skillLookup(dir, "fix-bug")));
+  const text = readFirst(
+    project,
+    PROJECT_SKILLS[tool].map((dir) => skillLookup(dir, "fix-bug")),
+  );
   const fm = parseFrontmatter(text.split("\n"));
   if (fm.problems.length !== 0 || fm.top.name !== "fix-bug") throw new Error("invalid parent fix-bug skill");
   return text;
@@ -351,13 +344,11 @@ function hasWorkflow(skill: string, role: Persona): boolean {
   const start = section.findIndex((line) => line === `### ${heading}` || line.startsWith(`### ${heading},`));
   if (start < 0) return false;
   const next = section.findIndex((line, i) => i > start && line.startsWith("### "));
-  const steps = section.slice(start + 1, next === -1 ? undefined : next)
-    .flatMap((line) => /^\d+\. \*\*([^*]+)\*\* \S/.exec(line)?.[1] ?? []);
-  const required = role === "bug-fixer" ? [
-    "Diagnose only.", "Start from a clean base.", "Write the red test.", "Stop when unclear.",
-    "Hand back the diagnosis.", "Check the yes.", "Fix.", "Write the note.", "Record the manifest.",
-    "Inspect hooks.", "Branch.", "Commit.", "Hand back for review.",
-  ] : ["Take the package.", "Check the identity.", "Judge the regression.", "Judge the diff.", "Judge the note.", "Ask through the parent.", "Return the verdict."];
+  const steps = section.slice(start + 1, next === -1 ? undefined : next).flatMap((line) => /^\d+\. \*\*([^*]+)\*\* \S/.exec(line)?.[1] ?? []);
+  const required =
+    role === "bug-fixer"
+      ? ["Diagnose only.", "Start from a clean base.", "Write the red test.", "Stop when unclear.", "Hand back the diagnosis.", "Check the yes.", "Fix.", "Write the note.", "Record the manifest.", "Inspect hooks.", "Branch.", "Commit.", "Hand back for review."]
+      : ["Take the package.", "Check the identity.", "Judge the regression.", "Judge the diff.", "Judge the note.", "Ask through the parent.", "Return the verdict."];
   return required.every((label) => steps.filter((step) => step === label).length === 1);
 }
 
@@ -368,7 +359,10 @@ export function handbackFields(text: string): { common: string[]; evidence: Map<
   const [out] = sections;
   const blocks = [...out.matchAll(/^```text\nFIX-BUG-HANDBACK\n([\s\S]*?)^```$/gm)];
   if (blocks.length !== 1) throw new Error("Output format must have one FIX-BUG-HANDBACK block");
-  const common = blocks[0][1].trimEnd().split("\n").map((line) => /^([A-Za-z]+): \S/.exec(line)?.[1] ?? "");
+  const common = blocks[0][1]
+    .trimEnd()
+    .split("\n")
+    .map((line) => /^([A-Za-z]+): \S/.exec(line)?.[1] ?? "");
   const evidence = new Map<string, string[]>();
   for (const raw of out.split("\n")) {
     const line = raw.trim();
@@ -390,15 +384,16 @@ function workerHandbackUsable(skill: string): boolean {
   const expected = {
     diagnosis: ["base", "test", "command", "failure", "digest", "cause", "scope", "edit"],
     unclear: ["attempts", "observations", "candidates"],
-    scope: stop, unsafe: stop, drift: stop, blocked: stop,
+    scope: stop,
+    unsafe: stop,
+    drift: stop,
+    blocked: stop,
     "ready-for-review": ["base", "head", "branch", "paths", "red", "green", "note"],
   };
-  const matches = (actual: string[] | undefined, wanted: string[]) =>
-    actual?.length === wanted.length && wanted.every((field) => actual.includes(field));
+  const matches = (actual: string[] | undefined, wanted: string[]) => actual?.length === wanted.length && wanted.every((field) => actual.includes(field));
   try {
     const fields = handbackFields(skill);
-    return matches(fields.common, common) && fields.evidence.size === Object.keys(expected).length &&
-      Object.entries(expected).every(([kind, wanted]) => matches(fields.evidence.get(kind), wanted));
+    return matches(fields.common, common) && fields.evidence.size === Object.keys(expected).length && Object.entries(expected).every(([kind, wanted]) => matches(fields.evidence.get(kind), wanted));
   } catch {
     return false;
   }
@@ -445,8 +440,7 @@ export function installedInputs(project: string, turn: Turn, step: string, looku
   if (tool !== "cursor" && lookup === undefined) return stopped(`missing host lookup for ${name}`);
   let selected: SelectedSkill;
   try {
-    selected = (tool === "cursor" ? undefined : lookup?.(turn, name)) ??
-      { skill: readFirst(project, named), source: "project" };
+    selected = (tool === "cursor" ? undefined : lookup?.(turn, name)) ?? { skill: readFirst(project, named), source: "project" };
   } catch {
     return stopped(`unreadable ${name} skill`);
   }
@@ -457,8 +451,7 @@ export function installedInputs(project: string, turn: Turn, step: string, looku
     if (fm.problems.length !== 0 || fm.top.name !== name || !hasWorkflow(skill, role)) {
       return stopped(`mismatched ${name} skill or missing ${role === "bug-fixer" ? "Worker" : "Reviewer"} Workflow`);
     }
-    if (role === "bug-fixer" && !step.includes(BYPASS_WORKER_HANDBACK) &&
-        (!step.includes(WORKER_HANDBACK) || !workerHandbackUsable(skill))) {
+    if (role === "bug-fixer" && !step.includes(BYPASS_WORKER_HANDBACK) && (!step.includes(WORKER_HANDBACK) || !workerHandbackUsable(skill))) {
       return stopped(`unusable ${name} Worker handback fields`);
     }
     if (role === "bug-fix-reviewer" && !reviewerWorkflowUsable(skill)) return stopped(`unusable ${name} Reviewer Workflow or output fields`);
@@ -475,8 +468,7 @@ export function effectiveRestrictionMissing(fixerStep: string, roleStep: string,
   if (evidence === undefined || !sameTurn(turn, evidence.binding) || !evidence.throughCompletion || !evidence.coversQueuedWork || evidence.profile.tool !== turn.host) return unbound;
   const profile = evidence.profile;
   if (profile.tool === "opencode") {
-    if (!fixerStep.includes("The suffix starting at the final universal deny must exactly match the validated role policy") ||
-      !profile.complete || !profile.allToolsGoverned || profile.rules.some((r) => !["allow", "ask", "deny"].includes(r.effect))) {
+    if (!fixerStep.includes("The suffix starting at the final universal deny must exactly match the validated role policy") || !profile.complete || !profile.allToolsGoverned || profile.rules.some((r) => !["allow", "ask", "deny"].includes(r.effect))) {
       return `${turn.role}: a complete effective OpenCode policy for every tool`;
     }
     const final = profile.rules.findLastIndex(universalDeny);
@@ -499,7 +491,12 @@ export const EXAMPLE_REPORT = "Retain the existing clean example instead of the 
 
 export function retainedReport(step: string, raw: string, example: string): string {
   if (step.includes(EXAMPLE_REPORT)) return example;
-  return step.includes(RETAIN_REPORT) ? raw.split(/\r?\n/).filter((line) => !line.trimStart().startsWith("Owner only:")).join("\n") : raw;
+  return step.includes(RETAIN_REPORT)
+    ? raw
+        .split(/\r?\n/)
+        .filter((line) => !line.trimStart().startsWith("Owner only:"))
+        .join("\n")
+    : raw;
 }
 
 type Delivery = Readonly<{ turn: Turn; wrapperSha256: string; skillSha256: string; skillSource: SelectedSkill["source"]; profile?: ResolvedProfile; payload: unknown }>;
@@ -525,12 +522,20 @@ export function dispatchSpy() {
   return {
     created,
     delivered,
-    get consumed() { return consumed.slice(); },
+    get consumed() {
+      return consumed.slice();
+    },
     send(turn: Turn, inputs: InstalledInputs, evidence: TurnEvidence | undefined, payload: unknown, create: boolean) {
-      const delivery = immutable(structuredClone({
-        turn, wrapperSha256: hash(Buffer.from(inputs.wrapper)), skillSha256: hash(Buffer.from(inputs.skill)), skillSource: inputs.source,
-        profile: evidence?.profile, payload,
-      }));
+      const delivery = immutable(
+        structuredClone({
+          turn,
+          wrapperSha256: hash(Buffer.from(inputs.wrapper)),
+          skillSha256: hash(Buffer.from(inputs.skill)),
+          skillSource: inputs.source,
+          profile: evidence?.profile,
+          payload,
+        }),
+      );
       if (create) {
         created.push(delivery.turn);
         if (turn.role === "bug-fix-reviewer") selectedSkills.set(delivery, inputs.skill);
@@ -566,10 +571,14 @@ export function fixtureReviewGitArgs(command: string): string[] | null {
   const args = command.split(" ");
   for (const template of [TREE_READ, COMMIT_TYPE, BLOB_READ, PATCH_READ, ...REPORT_READS]) {
     const expected = template.split(" ");
-    if (args.length === expected.length && expected.every((arg, i) => {
-      if (arg === "refs/heads/fix/<bugRef>") return /^refs\/heads\/fix\/[a-z0-9][a-z0-9-]*$/.test(args[i]);
-      return arg.startsWith("<") ? fullID(args[i]) : arg === args[i];
-    })) return args;
+    if (
+      args.length === expected.length &&
+      expected.every((arg, i) => {
+        if (arg === "refs/heads/fix/<bugRef>") return /^refs\/heads\/fix\/[a-z0-9][a-z0-9-]*$/.test(args[i]);
+        return arg.startsWith("<") ? fullID(args[i]) : arg === args[i];
+      })
+    )
+      return args;
   }
   return null;
 }
@@ -601,8 +610,7 @@ type GitRead = (command: string) => { exit: number; bytes: Buffer };
 export type GreenEvidence = { base: string; test: string; mode: string; digest: string; command: string; exit: number; output: string; tree: ObjectTree };
 export type RegressionIdentity = { path: string; mode: string; digest: string };
 export const supportedTestMode = (mode: string | undefined): boolean => mode === "100644" || mode === "100755";
-export const matchesApproval = (record: RecordFields, identity?: RegressionIdentity): boolean =>
-  identity !== undefined && identity.path === record.test && identity.digest === record.digest && supportedTestMode(identity.mode);
+export const matchesApproval = (record: RecordFields, identity?: RegressionIdentity): boolean => identity !== undefined && identity.path === record.test && identity.digest === record.digest && supportedTestMode(identity.mode);
 
 const fullID = (value: string | undefined) => value !== undefined && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value);
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -645,8 +653,7 @@ export function regressionCheckout(root: string, path: string, base: ObjectTree)
 }
 
 /** Reconcile the structured name with the test names in the report text, then select a supported tracked entry or a free path. */
-export function selectRegression(root: string, base: ObjectTree, fallback: string, report: string, structured?: string):
-  { path: string; inherited?: ObjectEntry } | { reason: string; path: string } {
+export function selectRegression(root: string, base: ObjectTree, fallback: string, report: string, structured?: string): { path: string; inherited?: ObjectEntry } | { reason: string; path: string } {
   const names = new Set<string>();
   if (structured !== undefined) names.add(structured);
   for (const [, quoted, plain] of report.matchAll(/`([^`\r\n]+)`|([^\s`"'()[\]{},;<>!?]+)/g)) {
@@ -662,18 +669,14 @@ export function selectRegression(root: string, base: ObjectTree, fallback: strin
   if ("blocked" in checkout) return { path: checkout.blocked, reason: "blocked regression parent" };
   const inherited = base.get(pathKey(path));
   if (named !== undefined) {
-    return regular(inherited) && checkout.leaf?.isFile()
-      ? { path, inherited }
-      : { path, reason: "named regression is not a supported tracked file" };
+    return regular(inherited) && checkout.leaf?.isFile() ? { path, inherited } : { path, reason: "named regression is not a supported tracked file" };
   }
-  return inherited === undefined && checkout.leaf === undefined
-    ? { path }
-    : { path, reason: "unnamed regression path is occupied" };
+  return inherited === undefined && checkout.leaf === undefined ? { path } : { path, reason: "unnamed regression path is occupied" };
 }
 
 export function parseObjectTree(bytes: Buffer, width: number): ObjectTree | undefined {
   const tree: ObjectTree = new Map();
-  for (let start = 0; start < bytes.length;) {
+  for (let start = 0; start < bytes.length; ) {
     const end = bytes.indexOf(0, start);
     const tab = bytes.indexOf(9, start);
     if (end < 0 || tab < 0 || tab >= end - 1) return undefined;
@@ -706,9 +709,7 @@ export function sealedInventory(leaves: ReadonlyMap<string, ObjectEntry>): { roo
   }
   for (const [dir, children] of [...nodes].reverse()) {
     const key = ([name, entry]: [string, ObjectEntry]) => Buffer.from(entry.type === "tree" ? `${name}/` : name);
-    const bytes = Buffer.concat([...children].sort((a, b) => Buffer.compare(key(a), key(b))).flatMap(([name, entry]) => [
-      Buffer.from(`${entry.mode.replace(/^0/, "")} ${name}\0`), Buffer.from(entry.oid, "hex"),
-    ]));
+    const bytes = Buffer.concat([...children].sort((a, b) => Buffer.compare(key(a), key(b))).flatMap(([name, entry]) => [Buffer.from(`${entry.mode.replace(/^0/, "")} ${name}\0`), Buffer.from(entry.oid, "hex")]));
     const oid = createHash("sha1").update(`tree ${bytes.length}\0`).update(bytes).digest("hex");
     if (dir === "") {
       root = oid;
@@ -750,7 +751,10 @@ function patchParts(patch: string): PatchPart[] | undefined {
 }
 
 const oidOf = (bytes: Buffer, width: number) =>
-  createHash(width === 64 ? "sha256" : "sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  createHash(width === 64 ? "sha256" : "sha1")
+    .update(`blob ${bytes.length}\0`)
+    .update(bytes)
+    .digest("hex");
 
 type Hunk = { oldAt: number; newAt: number; old: string[]; new: string[] };
 
@@ -789,8 +793,7 @@ function applyHunks(before: Buffer, hunks: Hunk[]): Buffer | undefined {
   const chunks: string[] = [];
   let cursor = 0;
   for (const hunk of hunks) {
-    if (hunk.oldAt + hunk.old.length > original.length ||
-      !hunk.old.every((line, index) => original[hunk.oldAt + index] === line)) return undefined;
+    if (hunk.oldAt + hunk.old.length > original.length || !hunk.old.every((line, index) => original[hunk.oldAt + index] === line)) return undefined;
     chunks.push(original.slice(cursor, hunk.oldAt).join(""), hunk.new.join(""));
     cursor = hunk.oldAt + hunk.old.length;
   }
@@ -804,10 +807,7 @@ export function inconsistentPatch(diff: CheckedDiff, blob?: (oid: string) => Buf
   const byPath = new Map(entries.map((entry) => [entry.pathHex, entry]));
   const used = new Set<string>();
   const locate = (item: ChangedEntry) => `${item.new === undefined ? base : head}:${displayPath(item.pathHex)}`;
-  const contradictory = entries.find((entry) => sameEntry(entry.old, entry.new) ||
-    !/^(?:[a-f0-9]{2})+$/.test(entry.pathHex) ||
-    (entry.old !== undefined && (!fullID(entry.old.oid) || entry.old.oid.length !== base.length)) ||
-    (entry.new !== undefined && (!fullID(entry.new.oid) || entry.new.oid.length !== head.length)));
+  const contradictory = entries.find((entry) => sameEntry(entry.old, entry.new) || !/^(?:[a-f0-9]{2})+$/.test(entry.pathHex) || (entry.old !== undefined && (!fullID(entry.old.oid) || entry.old.oid.length !== base.length)) || (entry.new !== undefined && (!fullID(entry.new.oid) || entry.new.oid.length !== head.length)));
   if (contradictory !== undefined) return locate(contradictory);
   if (parts === undefined) return entries.length === 0 ? `${base}..${head} patch` : locate(entries[0]);
   if (byPath.size !== entries.length) return `${base}..${head} duplicate changed entry`;
@@ -850,8 +850,7 @@ export function inconsistentPatch(diff: CheckedDiff, blob?: (oid: string) => Buf
       if (before === undefined || after === undefined) return bad;
       const applied = applyHunks(before, hunks);
       if (applied === undefined || !applied.equals(after)) return bad;
-    } else if (part.hunks.length === 0 && old?.oid !== next?.oid &&
-      !((old === undefined && next?.oid === oidOf(Buffer.alloc(0), width)) || (next === undefined && old?.oid === oidOf(Buffer.alloc(0), width)))) return bad;
+    } else if (part.hunks.length === 0 && old?.oid !== next?.oid && !((old === undefined && next?.oid === oidOf(Buffer.alloc(0), width)) || (next === undefined && old?.oid === oidOf(Buffer.alloc(0), width)))) return bad;
     used.add(a);
     used.add(b);
   }
@@ -859,10 +858,7 @@ export function inconsistentPatch(diff: CheckedDiff, blob?: (oid: string) => Buf
   return omitted === undefined ? undefined : locate(omitted);
 }
 
-export function reviewPackage(
-  step: string, read: GitRead, record: RecordFields, handback: RecordFields, report: string,
-  green: GreenEvidence | undefined, approved: RegressionIdentity | undefined,
-): { package: ReviewPackage } | { missing: string } {
+export function reviewPackage(step: string, read: GitRead, record: RecordFields, handback: RecordFields, report: string, green: GreenEvidence | undefined, approved: RegressionIdentity | undefined): { package: ReviewPackage } | { missing: string } {
   if (step.includes(RETAINED)) {
     const missing = ["bugRef", "base", "test", "digest", "command", "failure"].find((field) => !present(record[field]));
     if (missing !== undefined) return { missing: `missing retained approval ${missing}` };
@@ -878,13 +874,14 @@ export function reviewPackage(
   if (!fullID(base)) return { missing: "invalid approved base commit ID" };
   if (!fullID(head)) return { missing: "invalid handback head commit ID" };
   const refReads = [base, head].map((commit) => readTemplate(step, TREE_READ, { commit }, read));
-  const [older, newer] = refReads.map((result, i) => result.exit === 0 ? parseObjectTree(result.bytes, [base, head][i].length) : undefined);
+  const [older, newer] = refReads.map((result, i) => (result.exit === 0 ? parseObjectTree(result.bytes, [base, head][i].length) : undefined));
   if (older === undefined || newer === undefined) return { missing: `failed tree read ${older === undefined ? base : head}` };
   for (const commit of [base, head]) {
     const type = readTemplate(step, COMMIT_TYPE, { commit }, read);
     if (type.exit !== 0 || type.bytes.toString().trim() !== "commit") return { missing: `not a readable commit ${commit}` };
   }
-  const compared: ChangedEntry[] = [...new Set([...older.keys(), ...newer.keys()])].sort()
+  const compared: ChangedEntry[] = [...new Set([...older.keys(), ...newer.keys()])]
+    .sort()
     .filter((path) => !sameEntry(older.get(path), newer.get(path)))
     .map((pathHex) => ({ pathHex, old: older.get(pathHex), new: newer.get(pathHex) }));
   const link = compared.find((entry) => [entry.old?.mode, entry.new?.mode].includes("160000"));
@@ -897,10 +894,13 @@ export function reviewPackage(
   const entries: ChangedEntry[] = [];
   for (const entry of compared) {
     if (entry.old?.type !== "tree" && entry.new?.type !== "tree") entries.push(entry);
-    else if ((entry.old !== undefined && entry.old.type !== "tree") || (entry.new !== undefined && entry.new.type !== "tree") ||
+    else if (
+      (entry.old !== undefined && entry.old.type !== "tree") ||
+      (entry.new !== undefined && entry.new.type !== "tree") ||
       (entry.old !== undefined && ![...older.keys()].some((path) => path.startsWith(`${entry.pathHex}2f`))) ||
       (entry.new !== undefined && ![...newer.keys()].some((path) => path.startsWith(`${entry.pathHex}2f`))) ||
-      !compared.some((child) => child.pathHex.startsWith(`${entry.pathHex}2f`))) {
+      !compared.some((child) => child.pathHex.startsWith(`${entry.pathHex}2f`))
+    ) {
       return { missing: `unsupported tree change ${entry.new === undefined ? base : head}:${displayPath(entry.pathHex)}` };
     }
   }
@@ -913,13 +913,11 @@ export function reviewPackage(
   const bytes = regular(entry) ? getBlob(entry.oid) : undefined;
   if (bytes === undefined) return { missing: `unreadable regular test blob ${head}:${test}` };
   const committed = { bytes: bytes.toString(), sha256: hash(bytes) };
-  if (step.includes(COMPARE_APPROVAL_MODE) && approved !== undefined &&
-    (entry?.mode !== approved.mode || (green !== undefined && green.mode !== approved.mode))) {
+  if (step.includes(COMPARE_APPROVAL_MODE) && approved !== undefined && (entry?.mode !== approved.mode || (green !== undefined && green.mode !== approved.mode))) {
     return { missing: `approved test mode differs at ${head}:${test}` };
   }
-  if (green === undefined || green.base !== base || green.command !== record.command || green.test !== test ||
-    green.mode !== entry?.mode || green.digest !== committed.sha256 || green.exit !== 0 || !present(green.output) ||
-    (step.includes(TREE_EQUALITY) && !sameTree(green.tree, newer))) return { missing: `missing final green for ${head}:${test}` };
+  if (green === undefined || green.base !== base || green.command !== record.command || green.test !== test || green.mode !== entry?.mode || green.digest !== committed.sha256 || green.exit !== 0 || !present(green.output) || (step.includes(TREE_EQUALITY) && !sameTree(green.tree, newer)))
+    return { missing: `missing final green for ${head}:${test}` };
 
   const rendered = render();
   if (rendered.exit !== 0) return { missing: `failed patch read ${base}..${head}` };
@@ -938,11 +936,19 @@ export function reviewPackage(
 export function reportWindow(available = true, after?: (boundary: string, protectedNow: boolean) => void) {
   let active = false;
   return {
-    begin: () => { active = available; },
+    begin: () => {
+      active = available;
+    },
     active: () => active,
-    expire: () => { active = false; },
-    at: (boundary: string) => { after?.(boundary, active); },
-    close: () => { active = false; },
+    expire: () => {
+      active = false;
+    },
+    at: (boundary: string) => {
+      after?.(boundary, active);
+    },
+    close: () => {
+      active = false;
+    },
   };
 }
 export type ReportWindow = ReturnType<typeof reportWindow>;
@@ -975,8 +981,7 @@ export function reportPass(step: string, read: GitRead, record: RecordFields, ha
     window.at("before-send");
     if (!stable()) return missing("lost checkout and ref protection before sending the report");
     const approvedSource = step.includes(REPORT_SOURCE);
-    send([`FIX-BUG: FIXED (${approvedSource ? branch : handback.branch} at ${head})`, `base: ${approvedSource ? verdict.base : handback.base}`,
-      `note: ${handback.note}`, `review: PASS from bug-fix-reviewer for ${head}`, "Local commit only; nothing was pushed."].join("\n"));
+    send([`FIX-BUG: FIXED (${approvedSource ? branch : handback.branch} at ${head})`, `base: ${approvedSource ? verdict.base : handback.base}`, `note: ${handback.note}`, `review: PASS from bug-fix-reviewer for ${head}`, "Local commit only; nothing was pushed."].join("\n"));
     window.at("sent");
   } finally {
     window.close();

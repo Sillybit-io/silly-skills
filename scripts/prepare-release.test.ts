@@ -15,15 +15,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  CHANGELOG_FILE,
-  ReleaseError,
-  compareVersions,
-  formatDate,
-  latestReleasedVersion,
-  parseVersion,
-  prepareRelease,
-} from "./prepare-release.ts";
+import { CHANGELOG_FILE, compareVersions, formatDate, latestReleasedVersion, parseVersion, prepareRelease, ReleaseError } from "./prepare-release.ts";
 
 const roots: string[] = [];
 
@@ -39,24 +31,9 @@ afterEach(() => {
   }
 });
 
-const PREAMBLE = [
-  "# Changelog",
-  "",
-  "All notable changes to this project will be documented in this file.",
-  "",
-  "The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).",
-  "",
-];
+const PREAMBLE = ["# Changelog", "", "All notable changes to this project will be documented in this file.", "", "The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).", ""];
 
-const RELEASED_0_1_0 = [
-  "## [0.1.0] - 2026-09-23",
-  "",
-  "### Added",
-  "",
-  "- Nine skills.",
-  "- Validation and test tooling via `bun run validate`.",
-  "",
-];
+const RELEASED_0_1_0 = ["## [0.1.0] - 2026-09-23", "", "### Added", "", "- Nine skills.", "- Validation and test tooling via `bun run validate`.", ""];
 
 type Overrides = {
   /** Lines between the `## [Unreleased]` heading and the next section. */
@@ -72,13 +49,7 @@ type Overrides = {
 
 /** Writes CHANGELOG.md, shaped like the real one unless overridden. */
 function writeChangelog(root: string, overrides: Overrides = {}): string {
-  const unreleased = overrides.unreleased ?? [
-    "",
-    "### Changed",
-    "",
-    "- `skill-writer` 0.2.0 — every skill now ships an `examples.md`.",
-    "",
-  ];
+  const unreleased = overrides.unreleased ?? ["", "### Changed", "", "- `skill-writer` 0.2.0 — every skill now ships an `examples.md`.", ""];
   const released = overrides.released ?? RELEASED_0_1_0;
 
   const lines = [...PREAMBLE];
@@ -134,20 +105,13 @@ describe("compareVersions", () => {
 
 describe("latestReleasedVersion", () => {
   test("picks the highest dated version and ignores [Unreleased]", () => {
-    const lines = [
-      "## [Unreleased]",
-      "## [0.9.0] - 2026-01-01",
-      "## [0.10.0] - 2026-02-01",
-      "## [0.2.0] - 2025-12-01",
-    ];
+    const lines = ["## [Unreleased]", "## [0.9.0] - 2026-01-01", "## [0.10.0] - 2026-02-01", "## [0.2.0] - 2025-12-01"];
 
     expect(latestReleasedVersion(lines)).toBe("0.10.0");
   });
 
   test("returns null when the file has no released section yet", () => {
-    expect(latestReleasedVersion(["# Changelog", "## [Unreleased]", "- A change."])).toBe(
-      null,
-    );
+    expect(latestReleasedVersion(["# Changelog", "## [Unreleased]", "- A change."])).toBe(null);
   });
 });
 
@@ -177,55 +141,18 @@ describe("prepareRelease", () => {
     expect(result.date).toBe("2026-09-24");
     expect(result.heading).toBe("## [0.2.0] - 2026-09-24");
     expect(result.previousVersion).toBe("0.1.0");
-    expect(read(root)).toBe(
-      [
-        ...PREAMBLE,
-        "## [Unreleased]",
-        "",
-        "## [0.2.0] - 2026-09-24",
-        "",
-        "### Changed",
-        "",
-        "- `skill-writer` 0.2.0 — every skill now ships an `examples.md`.",
-        "",
-        ...RELEASED_0_1_0,
-      ].join("\n"),
-    );
+    expect(read(root)).toBe([...PREAMBLE, "## [Unreleased]", "", "## [0.2.0] - 2026-09-24", "", "### Changed", "", "- `skill-writer` 0.2.0 — every skill now ships an `examples.md`.", "", ...RELEASED_0_1_0].join("\n"));
   });
 
   test("the content is preserved verbatim, internal blank lines included", () => {
     const root = newRoot();
     writeChangelog(root, {
-      unreleased: [
-        "",
-        "### Added",
-        "",
-        "- One thing.",
-        "",
-        "### Fixed",
-        "",
-        "- Another thing.",
-        "",
-        "  An indented continuation line.",
-        "",
-      ],
+      unreleased: ["", "### Added", "", "- One thing.", "", "### Fixed", "", "- Another thing.", "", "  An indented continuation line.", ""],
     });
 
     const result = prepareRelease(root, "0.2.0", new Date(2026, 8, 24));
 
-    expect(result.notes).toBe(
-      [
-        "### Added",
-        "",
-        "- One thing.",
-        "",
-        "### Fixed",
-        "",
-        "- Another thing.",
-        "",
-        "  An indented continuation line.",
-      ].join("\n"),
-    );
+    expect(result.notes).toBe(["### Added", "", "- One thing.", "", "### Fixed", "", "- Another thing.", "", "  An indented continuation line."].join("\n"));
     expect(read(root)).toContain(`## [0.2.0] - 2026-09-24\n\n${result.notes}\n\n## [0.1.0]`);
   });
 
@@ -236,10 +163,7 @@ describe("prepareRelease", () => {
     prepareRelease(root, "0.2.0", new Date(2026, 8, 24));
 
     const after = read(root);
-    const between = after.slice(
-      after.indexOf("## [Unreleased]") + "## [Unreleased]".length,
-      after.indexOf("## [0.2.0]"),
-    );
+    const between = after.slice(after.indexOf("## [Unreleased]") + "## [Unreleased]".length, after.indexOf("## [0.2.0]"));
     expect(between).toBe("\n\n");
     expect(between.trim()).toBe("");
   });
@@ -290,19 +214,7 @@ describe("prepareRelease", () => {
     const result = prepareRelease(root, "0.1.0", new Date(2026, 8, 24));
 
     expect(result.notes).toBe("### Added\n\n- A first change.");
-    expect(read(root)).toBe(
-      [
-        ...PREAMBLE,
-        "## [Unreleased]",
-        "",
-        "## [0.1.0] - 2026-09-24",
-        "",
-        "### Added",
-        "",
-        "- A first change.",
-        "",
-      ].join("\n"),
-    );
+    expect(read(root)).toBe([...PREAMBLE, "## [Unreleased]", "", "## [0.1.0] - 2026-09-24", "", "### Added", "", "- A first change.", ""].join("\n"));
   });
 
   test("a CRLF file keeps its line endings", () => {
@@ -393,14 +305,7 @@ describe("prepare-release CLI", () => {
     expect(run.exitCode).toBe(0);
     // Exactly the notes plus console.log's newline: nothing else may reach
     // stdout, since this output is piped into `gh release create --notes-file -`.
-    expect(run.stdout).toBe(
-      [
-        "### Changed",
-        "",
-        "- `skill-writer` 0.2.0 — every skill now ships an `examples.md`.",
-        "",
-      ].join("\n"),
-    );
+    expect(run.stdout).toBe(["### Changed", "", "- `skill-writer` 0.2.0 — every skill now ships an `examples.md`.", ""].join("\n"));
   });
 
   test("the summary goes to stderr, keeping stdout pipeable", () => {
