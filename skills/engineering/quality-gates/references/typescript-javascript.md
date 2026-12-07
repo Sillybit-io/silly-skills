@@ -1,0 +1,53 @@
+# TypeScript and JavaScript
+
+Read this file when the detect report lists `typescript-javascript`. A tool
+the project already configures, as `checkConfigs` shows, keeps its place and
+its config; the defaults below fill only what is missing.
+
+## Defaults
+
+| Gap | Tool | `pre-commit` and `check` job | `fix` job |
+| --- | --- | --- | --- |
+| Format and lint | Biome (npm `@biomejs/biome`) | `biome check --no-errors-on-unmatched --error-on-warnings <files>` | `biome check --write --no-errors-on-unmatched <files>` |
+| Types | TypeScript (npm `typescript`), when `tsconfig.json` exists | `check` only: `tsc --noEmit` | — |
+
+Glob for Biome: `**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,json,jsonc}`.
+
+## Tools the project already has
+
+| Tool | `pre-commit` and `check` job | `fix` job |
+| --- | --- | --- |
+| ESLint | `eslint <files>` | `eslint --fix <files>` |
+| Prettier | `prettier --check <files>` | `prettier --write <files>` |
+| knip, jscpd | `check` only: the project's own script for it | — |
+
+Never add Biome beside ESLint and Prettier: it would replace them. Offer it
+only when the owner asks.
+
+## Calling the tools
+
+Call each tool through the package manager the report names, so the job uses
+the pinned copy: `bun --bun <tool>`, `pnpm exec <tool>`, or
+`npm exec -- <tool>`. Never `bunx`, `npx`, or `pnpm dlx`: they can download a
+package the project does not pin.
+
+## Old findings
+
+- ESLint: the owner runs `eslint --fix --suppress-all` once. It writes
+  `eslint-suppressions.json`, which is committed. A suppression that no longer
+  matches makes `eslint` fail until the owner runs `eslint --prune-suppressions`.
+  Only rules set to `"error"` are suppressed.
+- Biome and `tsc` have no record of old findings. When the owner's first
+  `<check command>` fails on old findings for one of them, the owner chooses:
+  fix them first with `<fix command> --all-files` and by hand, or turn the row
+  off. Say this in the table.
+
+## Install and CI
+
+- Install, for the owner to run, with the exact version: `bun add -d -E
+  <package>@<version>`, `pnpm add -D -E <package>@<version>`, or `npm install
+  -D -E <package>@<version>`.
+- CI setup step: `oven-sh/setup-bun` for Bun, `pnpm/action-setup` and
+  `actions/setup-node` for pnpm, `actions/setup-node` for npm. Then the
+  frozen install: `bun install --frozen-lockfile`,
+  `pnpm install --frozen-lockfile`, or `npm ci`.

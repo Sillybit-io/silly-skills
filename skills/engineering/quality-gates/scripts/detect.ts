@@ -1,8 +1,7 @@
 /**
  * Detect what a project has, as one JSON report: languages from tokei, then
  * manifests, lockfiles, check configs, scripts, hooks, CI files, rules files,
- * the agent tools in use, and the tracked rule pack files a `.ignore` file
- * hides from a directory scan.
+ * and the tracked rule pack files a `.ignore` file hides from a directory scan.
  *
  * Usage: bun detect.ts <root> [--tokei-json <file>]
  *
@@ -20,7 +19,7 @@ export const EXIT_NO_TOKEI = 3;
 export const TOKEI_MESSAGE =
   "detect: tokei did not print its JSON report, and detection needs it. " +
   "Source: crates.io `tokei` 15.0.0 (https://crates.io/crates/tokei), licence MIT OR Apache-2.0. " +
-  "Install it with `cargo install tokei` after the owner's yes, then run detect again.";
+  "The owner installs it, for example with `cargo install tokei`, then runs detect again.";
 
 const USAGE = "usage: bun detect.ts <root> [--tokei-json <file>]";
 
@@ -40,7 +39,6 @@ export type DetectReport = {
   hooks: { manager: string; paths: string[] };
   ci: CiEntry[];
   rulesFiles: string[];
-  agentTools: string[];
   ignoreHidden: string[];
 };
 
@@ -186,12 +184,6 @@ const CI_WORKFLOW_DIRS: { provider: string; dir: string }[] = [
 ];
 
 const RULES_FILES = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md"];
-
-const AGENT_TOOLS: { id: string; dir: string }[] = [
-  { id: "claude-code", dir: ".claude" },
-  { id: "cursor", dir: ".cursor" },
-  { id: "opencode", dir: ".opencode" },
-];
 
 /** File extensions of the rule pack languages, as ast-grep maps them. */
 const RULE_PACK_EXTENSIONS = new Set([
@@ -471,7 +463,6 @@ export function detect(root: string, tokeiText: string): DetectReport {
     hooks,
     ci,
     rulesFiles,
-    agentTools: AGENT_TOOLS.filter((entry) => isDirectory(join(root, entry.dir))).map((entry) => entry.id),
     ignoreHidden: ignoreHidden(root),
   };
 }

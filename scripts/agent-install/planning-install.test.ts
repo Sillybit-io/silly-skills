@@ -132,9 +132,9 @@ describe("planning-install: catalogue regression check is meaningful", () => {
       }
     }
     expect(result.skillCount).toBe(onDisk);
-    expect(result.skillCount).toBe(20);
+    expect(result.skillCount).toBe(21);
     const personas = readdirSync(join(repo, "agents")).filter((name) => statSync(join(repo, "agents", name)).isDirectory());
     expect(result.agentCount).toBe(personas.length);
-    expect(result.agentCount).toBe(10);
+    expect(result.agentCount).toBe(11);
   });
 });
