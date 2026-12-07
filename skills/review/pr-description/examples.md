@@ -70,10 +70,33 @@ What a reviewer cannot get from that description, measured against this skill's 
 
 ## With skill
 
-Following pr-description against the same diff produces the seven numbered sections between the two
-marker comments. Every node in section 6 is a function, a file, or a branch that appears in that diff.
+Following pr-description against the same diff first finds `.github/PULL_REQUEST_TEMPLATE.md` and fills
+it, then adds the seven numbered sections between the two marker comments. Only the box the diff proves is
+ticked. Every node in section 6 is a function, a file, or a branch that appears in that diff.
 
 ````markdown
+## What changed
+
+The repository validator gains a `MISSING_EXAMPLES` error. `validateSkill()` now requires a non-blank
+`examples.md` beside every `SKILL.md`, and reports an absent or unreadable file with one message and a
+blank one with another. Four new test cases in `scripts/validate.test.ts` cover the absent, zero-byte,
+whitespace-only, and valid files.
+
+## Which skill(s) + version bump
+
+None. The diff touches only `scripts/validate.ts` and `scripts/validate.test.ts`, so no skill version moves.
+
+## Checklist
+
+- [ ] Validation passes
+- [x] No secrets or PII
+- [ ] Exact attribution footer present on every touched `SKILL.md`
+- [ ] Skill-writer conventions followed
+
+Open boxes: validation reports nine errors on purpose until the `examples.md` files land; the diff
+touches no `SKILL.md`; the conventions box needs a human. The whole diff was read, and it holds no secret
+and no personal data.
+
 <!-- silly-skills:pr-description -->
 
 ## Review guidance
@@ -183,3 +206,6 @@ rather than dropped: the skill omits section 6 for a trivial change, and a one-l
 earned no diagram, but this diff has real branching — two failure messages, and a fall-through to the
 `SKILL.md` checks that happens precisely because neither `MISSING_EXAMPLES` push returns. The dotted edges
 carry the one behaviour a reviewer would otherwise have to reconstruct by hand.
+
+The template followed the same rule. Its headings and boxes stay in order above the block, and only the
+box the diff proves is ticked. The skill ran no command, so "Validation passes" stays open.

@@ -1,6 +1,6 @@
 ---
 name: pr-description
-description: Writes the review-guidance block of a pull request description from the real diff. It classifies the change's blast radius as contained or critical, sizes complexity, states risk and rollback, decides whether an AI can review it, ranks the files a human must read, draws a Mermaid diagram of what actually changed unless the change is trivial, and discloses AI authorship. Use when you prepare a PR description, write the PR description, add complexity and risk to this PR, describe this merge request, summarize what this branch changes, tell reviewers where to look, flag which files need human eyes, or add an AI disclosure to a PR. It reads a diff and writes review-guidance text only. It never creates a branch, a commit, or a pull request, and it never edits code.
+description: Writes a pull request description from the real diff. It fills the repository's pull request template, then adds a marked review-guidance block: blast radius as contained or critical, complexity, risk and rollback, whether an AI can review it, the files a human must read, a Mermaid diagram of what changed, and an AI authorship disclosure. Use when you prepare or write a PR description, describe this merge request, summarize what this branch changes, tell reviewers where to look, or add an AI disclosure to a PR. It writes description text only. It never creates a branch, a commit, or a pull request, never runs a project command, and never edits code.
 license: CC-BY-ND-4.0
 metadata:
   version: "0.1.0"
@@ -11,7 +11,7 @@ metadata:
 
 ## Purpose
 
-pr-description turns a diff into the part of a pull request description a reviewer actually needs: how far the change reaches, what breaks if it is wrong, whether an AI review is enough, and which files a human has to read line by line. It serves the reviewer first and the author second. It works on an open pull request, on an open merge request, and on a local branch that has no pull request yet. It reads the diff and writes review-guidance text. It never creates a branch, a commit, or a pull request, and it never changes code.
+pr-description turns a diff into the part of a pull request description a reviewer actually needs: how far the change reaches, what breaks if it is wrong, whether an AI review is enough, and which files a human has to read line by line. It serves the reviewer first and the author second. It works on an open pull request, on an open merge request, and on a local branch that has no pull request yet. When the repository has a pull request template, a new description holds the filled template first, then the marked block. It reads the diff and writes description text. It never creates a branch, a commit, or a pull request, never runs a project command, and never changes code.
 
 ## When to use / when NOT to use
 
@@ -43,9 +43,11 @@ Do NOT use pr-description when you:
 8. Rank the files a human must review. Put the file that can hurt most first. Give one line of reason per file. Mark every file an agent wrote.
 9. Draw the diagram from your step 3 list with the diagram rules below. Skip the diagram for a trivial change.
 10. Write the authorship disclosure: the tool and model, the files the agent wrote, and whether a human has read those files line by line.
-11. Assemble the seven parts into the block shown in Output format.
-12. Place the block. Paste it into a new description. In an existing description, replace only the text between the two marker comments and leave every other line untouched. If the markers are absent, append the block at the end.
-13. Walk the QA checklist.
+11. Find the pull request template. Take the first of: a file named `pull_request_template.md`, in any letter case, under `.github/`, at the repository root, or under `docs/`; a file of that name inside a `PULL_REQUEST_TEMPLATE/` folder in one of those three places; `.gitlab/merge_request_templates/Default.md` for a merge request. When a folder holds several templates and none of that name, use none, and say so. With no template, skip step 12.
+12. Fill the template, for a new description only. Keep every heading, checkbox, and comment of the template, in order. Fill each section from the diff and the commits. Tick a box only when the diff, or a result the request states, proves it; leave every other box open. A section the diff cannot answer gets one line that says so.
+13. Assemble the seven parts into the block shown in Output format.
+14. Place the block. In a new description, put the filled template first, then the block. In an existing description, replace only the text between the two marker comments and leave every other line untouched, a template section a human filled among them. If the markers are absent, append the block at the end.
+15. Walk the QA checklist.
 
 ### The six classification questions
 
@@ -86,6 +88,8 @@ A Critical verdict caps section 4 at Partially. A change that touches security, 
 - Omit the diagram for a trivial change such as a one-line fix.
 
 ## Output format
+
+When step 11 found a template, a new description holds the filled template first, then this block. The template keeps its own headings and checkboxes; the block does not change.
 
 Produce one block with seven numbered sections in this order. The marker comments are part of the output and must stay in the description, because the next run finds its own block by them.
 
@@ -155,6 +159,8 @@ The diagram above is illustrative. It shows the shape of the section, not conten
 MUST:
 
 - MUST build every statement in the block from the diff you actually read.
+- MUST fill the repository's pull request template above the block in a new description, with every heading, checkbox, and comment kept in order.
+- MUST tick a template checkbox only when the diff, or a result the request states, proves it, and leave every other box open.
 - MUST mark each path in the step 3 list as new or modified, taken from the diff.
 - MUST wrap the output in the two marker comments `<!-- silly-skills:pr-description -->` and `<!-- /silly-skills:pr-description -->`.
 - MUST replace only the text between those markers when the description already has them, so a second run produces the same result as the first.
@@ -172,7 +178,8 @@ NEVER:
 - NEVER modify code, tests, or configuration. This skill writes review text only.
 - NEVER create a branch, a commit, a pull request, or a merge request.
 - NEVER push, approve, or merge.
-- NEVER delete or rewrite human-written text in a description.
+- NEVER run a project command, such as a test or a lint, to prove a box.
+- NEVER delete or rewrite human-written text in a description, a template section a human filled among it.
 - NEVER add a `click` handler to a diagram.
 - NEVER soften the disclosure. When an agent wrote the code, say so.
 - NEVER put a secret, a personal email address, an internal hostname, or a customer identifier in a description. Descriptions are often public.
@@ -182,6 +189,8 @@ NEVER:
 Run this list before you hand the block back.
 
 - [ ] The diff was read with `git diff <base>...HEAD`, `gh pr diff <number>`, or `glab mr diff <id>`.
+- [ ] A template found in step 11 is filled above the block, with every heading, checkbox, and comment in order.
+- [ ] Every ticked box is proved by the diff or by a result the request states.
 - [ ] All seven sections are present, in order, between the two marker comments.
 - [ ] The classification verdict follows the six answers, and mixed answers gave Critical.
 - [ ] The credit line for the six-question structure is present.
