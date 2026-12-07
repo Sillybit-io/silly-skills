@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-07
+
 ### Changed
 
 - `quality-gates` 0.2.0: two gaps found in its first run on this repository are closed. The Format and lint row writes `biome.jsonc` when the project has no Biome config, matching the project's indent, line width, quotes, and semicolons, so the first fix does not rewrite every file in Biome's default style. When the project already has markdownlint, a new row adds it to the hooks with `--no-globs`, keeping its config. The detect script is reformatted with Biome, with no behavior change.
