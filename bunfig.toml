@@ -1,0 +1,5 @@
+# Install scripts stay off. lefthook's install script would run lefthook install,
+# and Bun 1.4.3 runs it on an install from the lockfile even though
+# package.json sets trustedDependencies to an empty list.
+[install]
+ignoreScripts = true

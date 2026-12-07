@@ -201,3 +201,7 @@ History: first published 2022-06-23, 189 versions; 27 of the last 30 published b
 Network: the same as `lefthook` above: only `remotes:` config entries, which this repository will not have. No telemetry address found. Partial: not a traffic capture.
 
 Verdict: pass
+
+## Correction, 2026-12-07
+
+The two accepted findings rest on "it never runs here". That did not hold for every install. Bun 1.4.3 ran `lefthook`'s `postinstall` during `bun install --frozen-lockfile` from the existing `bun.lock`, although `package.json` sets `trustedDependencies` to an empty list: it wrote a `prepare-commit-msg` hook into git's hooks directory and a default `lefthook.yml`. A fresh install with no lockfile blocked the script, as expected. `bunfig.toml` now sets `install.ignoreScripts = true`. In a fresh copy of `package.json`, `bun.lock`, and `bunfig.toml`, `bun install --frozen-lockfile` then ran no script and wrote no hook. The tests do not need either script: they call the platform binaries directly.
