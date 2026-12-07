@@ -60,7 +60,7 @@ function project(files: Record<string, string | Buffer> = {}): { root: string; b
   dirs.push(root);
   git(root, "init", "-q", "-b", "main");
   git(root, "config", "user.name", "Fixture");
-  git(root, "config", "user.email", "fixture@example.invalid");
+  git(root, "config", "user.email", "fixture@example.com");
   put(root, PLAN, text("---", "title: fixture", "---", "", "# Fixture"));
   for (const [path, content] of Object.entries(files)) put(root, path, content);
   git(root, "add", "-A");

@@ -305,7 +305,7 @@ When the stop slice is the last slice, there is no stop. The final wave and the 
 The final-wave child runs every gate before F4:
 
 - **F1 Plan compliance.** Every Must Have is present and every Must NOT Have is absent, with the evidence named.
-- **F2 Code quality.** The test, lint, and build commands the project defines, compared with the baseline checks in the evidence index, so a failure that predates the build is named instead of blamed on it. Name any of the three the project lacks. Then a slop pass: empty catches, debug logs, commented-out code, unused imports, and type escapes.
+- **F2 Code quality.** The test, lint, and build commands the project defines, compared with the baseline checks in the evidence index, so a failure that predates the build is named instead of blamed on it. Name any of the three the project lacks. Run the check command too, when the project's rules name one. Then the slop pass.
 - **F3 Scenario QA.** Every todo's QA scenario, including edge cases. An `owner —` part takes its `qa:owner` check from the todo's pass receipt; F3 never asks the owner again.
 - **F5 onward**, and any `Acceptance:` line a gate carries, exactly as the plan says.
 - **Automated UI QA**, when `ui: yes`: the tool, routes, viewports, steps, and screenshot path the plan names, in a real browser.
