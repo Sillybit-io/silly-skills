@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-08
+
 ### Fixed
 
 - `plan-builder` 4.1.0: a build can run in a project with a git submodule. `capture-build-state.ts` no longer exits 1 with "submodules are unsupported". A todo changes or commits a submodule only when it owns it.
