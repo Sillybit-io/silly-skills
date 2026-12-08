@@ -3,7 +3,7 @@ name: plan-review
 description: Reviews implementation plans against repository evidence and critical end-to-end flows. Records coverage, source traces, probes, and unresolved assumptions before returning OKAY, REJECT, or INCOMPLETE. Checks dependencies, QA, research, questions, diagrams, and execution gates. After fixes, rechecks the fixed blockers and the text they changed, reviews a sliced plan one slice per round, and can run a two-round fix loop. Use when reviewing a plan, checking readiness for implementation, challenging an earlier approval, or asking for the plan-review verdict.
 license: CC-BY-ND-4.0
 metadata:
-  version: "4.0.1"
+  version: "4.1.0"
   category: planning
   suggested-model: openai/gpt-6.2-astra
   suggested-effort: high

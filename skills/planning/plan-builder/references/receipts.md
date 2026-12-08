@@ -21,11 +21,11 @@ Capture the baseline with `bun <this-skill-base>/scripts/capture-build-state.ts
 <plan> --root <project> --output <destination> [--include <path>]...
 [--report <path>]... --run-id <id> --base-revision <revision> --approved-spec
 <digest>`. Exit 0 prints the snapshot's location and digests; exit 1 means
-the project changed while capturing or holds an unsupported state (a
-submodule, an unmerged index entry, a file the manifest format cannot
-represent) and needs a checkpoint, not a retry with different flags; exit 2
-means a bad argument or an unreadable input, including a destination that
-already exists. The receipt command captures every later snapshot.
+the project changed while capturing or holds an unsupported state (an
+unmerged index entry, a file the manifest format cannot represent) and needs a
+checkpoint, not a retry with different flags; exit 2 means a bad argument or
+an unreadable input, including a destination that already exists. The receipt
+command captures every later snapshot.
 
 The run directory is `git rev-parse --git-path silly-skills/plan-builds/<run-id>`
 in a git project, or a durable path you choose outside the project when there
@@ -125,7 +125,7 @@ swept in. The plan directory carries the receipts and boxes up to this point.
 After committing, check the resulting commit's file list against the owned
 paths and the plan directory, and check that unrelated index/worktree state
 is unchanged. Use the todo's commit subject; you may shorten it, keeping its
-type, scope, and meaning.
+type, scope, and meaning. Change or commit a submodule only when a todo owns it.
 
 T0's commit is the plan directory alone, `docs(plans): add <slug> plan`; the
 coordinator makes it. After F4 returns MATCH or ACCEPTED, one more plan-only commit, `docs(plans): complete <slug>

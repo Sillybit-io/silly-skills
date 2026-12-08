@@ -28,11 +28,16 @@
  * `--approved-spec` are recorded as given; the builder is responsible for
  * their correctness.
  *
+ * A submodule, or another repository nested in the project, is recorded by
+ * its commit, as the validator's `commit` layer, and its files are not
+ * copied.
+ *
  * Exit codes: 0 — captured and verified; the manifest location and digests
  * are on stdout as JSON. 1 — the project state is unsupported (an unmerged
- * index entry, a submodule, an unrepresentable file) or changed while this
- * ran. 2 — invalid arguments or an unreadable input, including a missing
- * plan, a missing plan-review dependency, or an existing destination.
+ * index entry, a submodule checkout git cannot read, an unrepresentable file)
+ * or changed while this ran. 2 — invalid arguments or an unreadable input,
+ * including a missing plan, a missing plan-review dependency, or an existing
+ * destination.
  */
 
 import { spawnSync } from "node:child_process";

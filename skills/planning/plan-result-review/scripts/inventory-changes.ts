@@ -26,7 +26,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { ParsedPlan } from "../../plan-review/scripts/validate-plan.ts";
 
-type Layer = { state: string; mode?: string; length?: number; sha256?: string };
+type Layer = { state: string; mode?: string; length?: number; sha256?: string; commit?: string | null; changes?: string };
 type Row = { path: string; head: Layer; index: Layer; worktree: Layer };
 
 const VALIDATOR = resolve(dirname(import.meta.path), "../../plan-review/scripts/validate-plan.ts");
@@ -52,12 +52,20 @@ function git(root: string, args: string[]): { code: number; out: string } {
 function same(a: Layer | undefined, b: Layer | undefined): boolean {
   const x = a ?? { state: "absent" };
   const y = b ?? { state: "absent" };
-  return x.state === y.state && x.mode === y.mode && x.sha256 === y.sha256;
+  return x.state === y.state && x.mode === y.mode && x.sha256 === y.sha256 && x.commit === y.commit && x.changes === y.changes;
 }
 
 function describe(l: Layer): string {
   if (l.state === "file" || l.state === "symlink") return `${l.state} ${l.mode} ${l.length}B ${String(l.sha256).slice(0, 12)}`;
+  if (l.state === "commit") return l.commit ? `commit ${l.mode} ${l.commit.slice(0, 12)}${l.changes ? ` with uncommitted changes ${l.changes.slice(0, 12)}` : ""}` : `commit ${l.mode} not checked out`;
   return l.state;
+}
+
+/** The commit a submodule layer names, or null. */
+const commitOf = (l: Layer | undefined): string | null => (l?.state === "commit" ? (l.commit ?? null) : null);
+
+function submoduleFlag(s: { before: string | null; after: string | null; uncommittedChanges: boolean }): string {
+  return `submodule ${s.before?.slice(0, 12) ?? "none"} → ${s.after?.slice(0, 12) ?? "none"}${s.uncommittedChanges ? " with uncommitted changes" : ""}`;
 }
 
 function isText(buf: Buffer): boolean {
@@ -217,7 +225,14 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
     };
     const before = b?.worktree.state === "file" ? readBase(b.worktree.sha256) : null;
     const after = row.worktree.state === "file" ? (current.blobs.get(row.worktree.sha256 as string) ?? null) : null;
-    if (b?.worktree.state === "symlink" || row.worktree.state === "symlink") {
+    // A snapshot records a submodule by commit, without its files: git -C <path> diff <before> shows what changed inside.
+    if ([b?.head, b?.index, b?.worktree, row.head, row.index, row.worktree].some((l) => l?.state === "commit")) {
+      entry.submodule = {
+        before: commitOf(b?.worktree) ?? commitOf(b?.head),
+        after: commitOf(row.worktree) ?? commitOf(row.head),
+        uncommittedChanges: row.worktree.state === "commit" && row.worktree.changes !== undefined,
+      };
+    } else if (b?.worktree.state === "symlink" || row.worktree.state === "symlink") {
       entry.symlink = {
         before: b?.worktree.state === "symlink" ? readBase(b.worktree.sha256)?.toString() : null,
         after: row.worktree.state === "symlink" ? current.blobs.get(row.worktree.sha256 as string)?.toString() : null,
@@ -279,6 +294,7 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
         c.binary ? "binary" : "",
         c.modeOnly ? `mode ${c.modeOnly}` : "",
         c.symlink ? `symlink ${(c.symlink as Record<string, string>).before} → ${(c.symlink as Record<string, string>).after}` : "",
+        c.submodule ? submoduleFlag(c.submodule as { before: string | null; after: string | null; uncommittedChanges: boolean }) : "",
       ].filter(Boolean);
       write(`- ${c.path}: ${flags.join("; ")}`);
       write(`    baseline: ${c.baseline ? JSON.stringify(c.baseline) : "not in baseline"}`);
