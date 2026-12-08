@@ -813,7 +813,14 @@ function lineCount(content: string): number {
 
 /* ── build-state inventory (D4) ────────────────────────────────────────────── */
 
-export type Layer = { state: "absent" } | { state: "unavailable" } | { state: "file" | "symlink"; mode: string; length: number; sha256: string };
+/**
+ * A `commit` layer is a gitlink: a submodule, or another repository nested in
+ * the project. In HEAD and the index, `commit` is the commit the gitlink
+ * records. In the working tree, it is the commit the checkout has checked
+ * out, or null when nothing is checked out, and `changes`, present only when
+ * the checkout has uncommitted changes, tells one such state from another.
+ */
+export type Layer = { state: "absent" } | { state: "unavailable" } | { state: "file" | "symlink"; mode: string; length: number; sha256: string } | { state: "commit"; mode: "160000"; commit: string | null; changes?: string };
 
 export type PathRow = { path: string; head: Layer; index: Layer; worktree: Layer };
 export type StateBody = { headRevision: string | null; paths: PathRow[] };
@@ -826,6 +833,101 @@ function git(root: string, args: string[], input?: string): { code: number; out:
     maxBuffer: 1024 * 1024 * 1024,
   });
   return { code: p.status ?? 1, out: p.stdout ?? Buffer.alloc(0), err: p.stderr?.toString() ?? "" };
+}
+
+/** Git's variables that name one repository. A command run inside a nested checkout drops them, so it reads that checkout's own repository. */
+const REPOSITORY_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX"];
+
+function checkoutGit(dir: string, args: string[]): { code: number; out: Buffer } {
+  const env: Record<string, string | undefined> = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1" };
+  for (const name of REPOSITORY_ENV) delete env[name];
+  const p = spawnSync("git", args, { cwd: dir, env, maxBuffer: 1024 * 1024 * 1024 });
+  return { code: p.status ?? 1, out: p.stdout ?? Buffer.alloc(0) };
+}
+
+/** True when the directory holds a `.git` entry, as a submodule checkout or a nested repository does. */
+function holdsGit(abs: string): boolean {
+  try {
+    lstatSync(join(abs, ".git"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The path of a `git status --porcelain=v2 -z` record: the last field of an ordinary or unmerged entry, or what follows `? `. */
+function statusPath(record: string): string {
+  const fields = record[0] === "1" ? 8 : record[0] === "u" ? 10 : 1;
+  let at = 0;
+  for (let i = 0; i < fields; i++) at = record.indexOf(" ", at) + 1;
+  return record.slice(at);
+}
+
+/** The layer of one path inside a checkout, from its bytes; a directory or any other entry has none. */
+function checkoutEntry(abs: string, path: string): Record<string, unknown> {
+  let st: Stats;
+  try {
+    st = lstatSync(abs);
+  } catch {
+    return { state: "absent" };
+  }
+  try {
+    if (st.isSymbolicLink()) {
+      const data = readlinkSync(abs, { encoding: "buffer" });
+      return { state: "symlink", mode: "120000", length: data.length, sha256: sha256(data) };
+    }
+    if (st.isFile()) {
+      const data = readFileSync(abs);
+      return { state: "file", mode: st.mode & 0o111 ? "100755" : "100644", length: data.length, sha256: sha256(data) };
+    }
+  } catch {
+    throw new UnsupportedState(`cannot read ${path} in a nested checkout`);
+  }
+  return { state: st.isDirectory() ? "directory" : "other" };
+}
+
+/**
+ * The working-tree layer of a gitlink path that is a directory, or of a
+ * nested repository. With no `.git` entry, the submodule is not checked out:
+ * an empty directory has `commit: null`. Otherwise `commit` is the checkout's
+ * HEAD. When `git status --porcelain=v2 -z --untracked-files=all
+ * --ignore-submodules=none --no-renames` in the checkout prints any record
+ * other than a `#` header, `changes` is the SHA-256 of the canonical JSON of
+ * `[{record, worktree}]`, in git's order, where `worktree` is the layer of the
+ * record's path in the checkout. Read-only. Throws UnsupportedState when the
+ * checkout cannot be read.
+ */
+export function checkoutLayer(root: string, path: string): Layer {
+  const abs = join(root, path);
+  if (!holdsGit(abs)) {
+    let entries: string[];
+    try {
+      entries = readdirSync(abs);
+    } catch {
+      throw new UnsupportedState(`${path} is a gitlink but not a readable directory`);
+    }
+    if (entries.length > 0) throw new UnsupportedState(`${path} is a gitlink directory that holds files but no checkout`);
+    return { state: "commit", mode: "160000", commit: null };
+  }
+  const top = checkoutGit(abs, ["rev-parse", "--show-toplevel"]);
+  let own = false;
+  try {
+    own = top.code === 0 && realpathSync(top.out.toString().trim()) === realpathSync(abs);
+  } catch {
+    own = false;
+  }
+  if (!own) throw new UnsupportedState(`git cannot read the checkout at ${path}`);
+  const head = checkoutGit(abs, ["rev-parse", "--verify", "-q", "HEAD"]);
+  if (head.code !== 0) throw new UnsupportedState(`the checkout at ${path} has no commit checked out`);
+  const commit = head.out.toString().trim();
+  const status = checkoutGit(abs, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none", "--no-renames"]);
+  if (status.code !== 0) throw new UnsupportedState(`git status failed in the checkout at ${path}`);
+  const records = splitNul(status.out)
+    .map((r) => r.toString("utf8"))
+    .filter((r) => !r.startsWith("#"));
+  if (records.length === 0) return { state: "commit", mode: "160000", commit };
+  const entries = records.map((record) => ({ record, worktree: checkoutEntry(join(abs, statusPath(record)), `${path}/${statusPath(record)}`) }));
+  return { state: "commit", mode: "160000", commit, changes: sha256(canonicalJson(entries)) };
 }
 
 export function isGitRoot(root: string): boolean {
@@ -875,7 +977,8 @@ function walkInclude(root: string, rel: string, found: Set<string>): void {
     found.add(rel);
     return;
   }
-  if (!st.isDirectory()) {
+  // A nested checkout is one entry, recorded by its commit, never walked.
+  if (!st.isDirectory() || (rel !== "" && holdsGit(abs))) {
     found.add(rel);
     return;
   }
@@ -891,7 +994,7 @@ function walkAll(root: string, rel: string, found: Set<string>): void {
   for (const entry of readdirSync(abs, { withFileTypes: true })) {
     if (rel === "" && entry.name === ".git") continue;
     const child = rel === "" ? entry.name : `${rel}/${entry.name}`;
-    if (entry.isDirectory()) walkAll(root, child, found);
+    if (entry.isDirectory() && !holdsGit(join(abs, entry.name))) walkAll(root, child, found);
     else found.add(child);
   }
 }
@@ -900,7 +1003,9 @@ function walkAll(root: string, rel: string, found: Set<string>): void {
  * Reads HEAD, index, and working-tree layers for the union of tracked, staged,
  * non-ignored untracked, carried, and explicitly included paths. Read-only:
  * uses `git ls-tree`, `git ls-files`, and `git cat-file --batch`, which apply
- * no filters or text conversion.
+ * no filters or text conversion. A gitlink, and a nested repository that git
+ * lists as untracked, is one path with `commit` layers; its files are not
+ * walked.
  */
 export function inventoryState(root: string, options: { carry?: string[]; include?: string[] } = {}): { body: StateBody; blobs: Map<string, Buffer>; git: boolean } {
   const blobs = new Map<string, Buffer>();
@@ -915,6 +1020,7 @@ export function inventoryState(root: string, options: { carry?: string[]; includ
   const extra = new Set<string>(options.carry ?? []);
   let headRevision: string | null = null;
   const objects = new Map<string, Buffer>();
+  const gitlinks = new Set<string>();
 
   if (inGit) {
     const rev = git(root, ["rev-parse", "--verify", "-q", "HEAD"]);
@@ -924,9 +1030,11 @@ export function inventoryState(root: string, options: { carry?: string[]; includ
         const tab = row.indexOf(9);
         const [mode, kind, oid] = row.subarray(0, tab).toString().split(" ");
         const path = row.subarray(tab + 1).toString("utf8");
-        if (kind !== "blob") throw new UnsupportedState(`HEAD entry ${path} is a ${kind}; submodules are unsupported`);
         head.set(path, [mode, oid]);
-        objects.set(oid, Buffer.alloc(0));
+        // A gitlink's commit lives in the submodule's repository, not in this one.
+        if (kind === "commit") gitlinks.add(path);
+        else if (kind === "blob") objects.set(oid, Buffer.alloc(0));
+        else throw new UnsupportedState(`HEAD entry ${path} is a ${kind}`);
       }
     }
     for (const row of splitNul(git(root, ["ls-files", "--stage", "-z"]).out)) {
@@ -934,9 +1042,9 @@ export function inventoryState(root: string, options: { carry?: string[]; includ
       const [mode, oid, stage] = row.subarray(0, tab).toString().split(" ");
       const path = row.subarray(tab + 1).toString("utf8");
       if (stage !== "0") throw new UnsupportedState(`index entry ${path} is unmerged (stage ${stage})`);
-      if (mode === "160000") throw new UnsupportedState(`index entry ${path} is a submodule`);
       index.set(path, [mode, oid]);
-      objects.set(oid, Buffer.alloc(0));
+      if (mode === "160000") gitlinks.add(path);
+      else objects.set(oid, Buffer.alloc(0));
     }
     if (objects.size > 0) {
       const oids = [...objects.keys()];
@@ -953,8 +1061,9 @@ export function inventoryState(root: string, options: { carry?: string[]; includ
         pos = nl + 1 + size + 1;
       }
     }
+    // Git lists a nested repository it does not track as `<path>/`.
     for (const p of splitNul(git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).out)) {
-      extra.add(p.toString("utf8"));
+      extra.add(p.toString("utf8").replace(/\/$/, ""));
     }
   } else {
     walkAll(root, "", extra);
@@ -980,12 +1089,15 @@ export function inventoryState(root: string, options: { carry?: string[]; includ
     if (st === null) worktree = { state: "absent" };
     else if (st.isSymbolicLink()) worktree = put(Buffer.from(readlinkSync(abs, { encoding: "buffer" })), "120000");
     else if (st.isFile()) worktree = put(readFileSync(abs), st.mode & 0o111 ? "100755" : "100644");
+    else if (st.isDirectory() && (gitlinks.has(path) || holdsGit(abs))) worktree = checkoutLayer(root, path);
     else if (st.isDirectory()) throw new UnsupportedState(`${path} is a directory where a file entry is recorded`);
     else throw new UnsupportedState(`${path} is not a regular file or symlink`);
     const layer = (map: Map<string, [string, string]>): Layer => {
       if (!inGit) return { state: "unavailable" };
       const entry = map.get(path);
-      return entry ? put(objects.get(entry[1]) as Buffer, entry[0]) : { state: "absent" };
+      if (!entry) return { state: "absent" };
+      if (entry[0] === "160000") return { state: "commit", mode: "160000", commit: entry[1] };
+      return put(objects.get(entry[1]) as Buffer, entry[0]);
     };
     rows.push({ path, head: layer(head), index: layer(index), worktree });
   }
@@ -1067,6 +1179,42 @@ export function readSnapshotBlob(dir: string, digest: string): Buffer {
   const data = readFileSync(join(dir, "objects", digest));
   if (sha256(data) !== digest) throw new Error(`snapshot object ${digest} is corrupt`);
   return data;
+}
+
+/**
+ * The bytes a snapshot stands for at a path inside a nested checkout, which
+ * it records only as the checkout's `commit` layer: the current bytes while
+ * the checkout's layer still equals the recorded one, or else the bytes of the
+ * recorded commit when the checkout had no changes then. Null when neither
+ * holds, or when no recorded checkout holds the path. `layers` caches each
+ * checkout's current layer. Read-only.
+ */
+export function checkoutBytes(root: string, rows: Map<string, PathRow>, path: string, layers = new Map<string, Layer | null>()): Buffer | null {
+  const parts = path.split("/");
+  for (let n = parts.length - 1; n >= 1; n--) {
+    const top = parts.slice(0, n).join("/");
+    const recorded = rows.get(top)?.worktree;
+    if (recorded === undefined) continue;
+    if (recorded.state !== "commit" || recorded.commit === null) return null;
+    if (!layers.has(top)) {
+      let now: Layer | null;
+      try {
+        now = checkoutLayer(root, top);
+      } catch {
+        now = null;
+      }
+      layers.set(top, now);
+    }
+    const now = layers.get(top) ?? null;
+    if (now !== null && canonicalJson(now) === canonicalJson(recorded)) {
+      const safe = safeResolve(root, path);
+      return "error" in safe ? null : readBytes(safe.abs);
+    }
+    if (recorded.changes !== undefined || now?.state !== "commit" || now.commit === null) return null;
+    const blob = checkoutGit(join(root, top), ["cat-file", "blob", `${recorded.commit}:${parts.slice(n).join("/")}`]);
+    return blob.code === 0 ? blob.out : null;
+  }
+  return null;
 }
 
 /** Resolves a snapshot location recorded in a Build record. */
@@ -2522,16 +2670,20 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
   // which is checked once the receipt chain has loaded it.
   const checkReference = (reference: { manifest: Manifest; dir: string }, name: string, prefix: string): void => {
     const rows = new Map(reference.manifest.paths.map((r) => [r.path, r]));
+    // A path the snapshot has no row for may lie inside a submodule, which it records by commit.
+    const layers = new Map<string, Layer | null>();
     const reader: SourceReader = (path) => {
       const row = rows.get(path);
-      if (row?.worktree.state !== "file") return null;
+      if (!row) return checkoutBytes(ctx.root, rows, path, layers);
+      if (row.worktree.state !== "file") return null;
       return readSnapshotBlob(reference.dir, row.worktree.sha256);
     };
     if (latest?.record) {
       for (const s of Array.isArray(latest.record.sources) ? latest.record.sources : []) {
         if (!isObject(s)) continue;
         const row = rows.get(str(s.path));
-        const digest = row && row.worktree.state === "file" ? row.worktree.sha256 : null;
+        const inside = row ? null : checkoutBytes(ctx.root, rows, str(s.path), layers);
+        const digest = row ? (row.worktree.state === "file" ? row.worktree.sha256 : null) : inside && sha256(inside);
         if (digest !== s.sha256) {
           err(ctx, "APPROVAL_BASELINE_MISMATCH", line, `approved source ${str(s.path)} does not match ${name}`);
           blocked = true;
@@ -2747,9 +2899,11 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     const todo = todoById.get(id);
     if (!todo) continue;
     const refPaths = todo.references.map((r) => r.replace(/:\d+(-\d+)?$/, "")).filter((p) => p !== "this file");
-    const touched = refPaths.filter((p) => changedByDone.has(p));
+    // A changed submodule touches every referenced path inside it.
+    const changedAt = (p: string): number => Math.max(0, ...[...changedByDone].filter(([c]) => p === c || p.startsWith(`${c}/`)).map(([, seq]) => seq));
+    const touched = refPaths.filter((p) => changedAt(p) > 0);
     if (touched.length === 0) continue;
-    const lastChange = Math.max(...touched.map((p) => changedByDone.get(p) as number));
+    const lastChange = Math.max(...touched.map(changedAt));
     const done = rechecks.filter((r) => r.seq >= lastChange && r.targets.some((t) => t === id || t.startsWith(`${id}.`)));
     if (done.some((r) => r.status === "fails")) {
       err(ctx, "PREREQUISITE_FAILED", line, `a recorded recheck says ${id}'s prerequisites no longer hold; the plan needs a new review`);

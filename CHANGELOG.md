@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `plan-builder` 4.1.0: a build can run in a project with a git submodule. `capture-build-state.ts` no longer exits 1 with "submodules are unsupported". A todo changes or commits a submodule only when it owns it.
+- `plan-review` 4.1.0: the validator's build-state inventory records each submodule as one path with `commit` layers, without its files: the commit HEAD and the index record, and the commit the checkout has checked out, or `null` when it is not checked out. A checkout with uncommitted changes adds a `changes` digest, so a new checked-out commit, or a new or further change inside the submodule, is drift. A repository nested in the project without a submodule entry is recorded the same way instead of failing the capture. On resume, a citation or gate source inside a submodule is read from the checkout while it still matches the snapshot, or else from the recorded commit, and a changed submodule asks for a recheck of each pending todo that references a file inside it. A submodule directory that holds files but no checkout, and a checkout git cannot read, stay unsupported. Update the planning skills together.
+- `plan-result-review` 2.5.0: the change inventory shows a changed submodule by its baseline and current commit, and says whether its checkout has uncommitted changes, without a diff. The inventory reference says how to read what changed inside it.
+- Tests: a fixture project with a submodule covers the capture, drift, a submodule that is not checked out, a nested repository, the change inventory, citations and rechecks on resume, and a pass recorded by `record-receipt.ts`.
+
 ## [1.6.0] - 2026-12-07
 
 ### Changed

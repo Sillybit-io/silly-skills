@@ -19,7 +19,7 @@ Read this file when you record a difference and before you decide the verdict.
 Every difference records:
 
 - **Clause:** the plan text it is judged against, as `T3 Acceptance`, `MH2`, `D4`, or `Behavior B2`, with a short quote. Never write a Behavior line as a bare `B2`: plan review blockers use that form.
-- **Changed part:** `path:line`, a diff hunk, or `path (deleted)`, `path (binary)`, `path (symlink a → b)`, `path (mode 100755 → 100644)`.
+- **Changed part:** `path:line`, a diff hunk, or `path (deleted)`, `path (binary)`, `path (symlink a → b)`, `path (mode 100755 → 100644)`, `path (submodule a → b)`.
 - **Expected** and **actual**, as observable facts.
 - **Reason** and its **source**: `approved` when the owner's recorded decision authorizes it, with where it is recorded; `inferred` when the reason comes from evidence such as a commit message or a receipt note, with that evidence; `unknown` when nothing states it. Never invent a builder's intention.
 - **Weight:** `blocking` or `recorded`, by the table below.

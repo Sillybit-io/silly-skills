@@ -4,7 +4,7 @@
  * the actual validator, tested together, not a reimplementation of either.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -223,6 +223,149 @@ describe("capture-build-state", () => {
     const manifest = require(VALIDATOR).verifySnapshot(baseline).manifest;
     expect(manifest.repository.branch).toBe("feat/fixture-branch");
     expect(manifest.headRevision).toBe(commit);
+  });
+});
+
+describe("submodules", () => {
+  const STEM = "2026-12-08-engine";
+  const PLAN = `docs/plans/${STEM}/${STEM}.md`;
+  const SUB = "Engine/lib";
+  const HEADER = "int engine_version(void);\n";
+  const FLAGS = `${HEADER}int engine_flags(void);\n`;
+  const env = { ...process.env, GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.com", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.com", GIT_CONFIG_NOSYSTEM: "1" };
+  /** Runs git in `cwd`; a submodule cloned from a local path needs the file protocol. */
+  const gitIn = (cwd: string, ...args: string[]): string => {
+    const p = Bun.spawnSync(["git", "-c", "commit.gpgSign=false", "-c", "protocol.file.allow=always", ...args], { cwd, env, stdout: "pipe", stderr: "pipe" });
+    expect(p.exitCode).toBe(0);
+    return p.stdout.toString().trim();
+  };
+  type Row = { path: string; head: unknown; index: unknown; worktree: Record<string, unknown> };
+  const rowsOf = (snapshot: string): Map<string, Row> =>
+    new Map(
+      require(VALIDATOR)
+        .verifySnapshot(snapshot)
+        .manifest.paths.map((r: Row) => [r.path, r]),
+    );
+  const writePlan = (root: string): void => {
+    mkdirSync(join(root, `docs/plans/${STEM}`), { recursive: true });
+    writeFileSync(join(root, PLAN), "---\ntitle: Engine fixture\n---\n\nbody\n");
+  };
+
+  /**
+   * A git project with a plan and the submodule Engine/lib, checked out and
+   * clean, at the commit `commit`. `capture` snapshots it, carrying the
+   * snapshot before.
+   */
+  function fixture() {
+    const lib = tempDir();
+    gitIn(lib, "init", "-q");
+    mkdirSync(join(lib, "include"));
+    writeFileSync(join(lib, "include/engine.h"), HEADER);
+    gitIn(lib, "add", "-A");
+    gitIn(lib, "commit", "-q", "-m", "engine");
+    const dir = tempDir();
+    gitIn(dir, "init", "-q");
+    writeFileSync(join(dir, "app.py"), "print('hi')\n");
+    gitIn(dir, "add", "app.py");
+    gitIn(dir, "commit", "-q", "-m", "init");
+    gitIn(dir, "submodule", "add", "-q", lib, SUB);
+    gitIn(dir, "commit", "-q", "-m", "add the engine");
+    writePlan(dir);
+    let last: string | null = null;
+    const capture = () => {
+      const output = join(tempDir(), "snapshot");
+      const r = run([PLAN, "--root", dir, "--output", output, ...(last ? ["--carry", last] : [])], dir);
+      expect(r.code).toBe(0);
+      last = output;
+      return { output, digest: JSON.parse(r.out).stateDigest as string, row: rowsOf(output).get(SUB) as Row };
+    };
+    return { dir, sub: join(dir, SUB), capture, commit: gitIn(lib, "rev-parse", "HEAD") };
+  }
+
+  test("a capture records a submodule as one path by its commit, and the validator verifies it", () => {
+    const f = fixture();
+    const s = f.capture();
+    const layer = { state: "commit", mode: "160000", commit: f.commit };
+    expect(s.row).toEqual({ path: SUB, head: layer, index: layer, worktree: layer });
+    expect([...rowsOf(s.output).keys()]).toEqual([".gitmodules", SUB, "app.py", PLAN]);
+  });
+
+  test("each new or further change inside a submodule, and a new checked-out commit, changes the state digest; undoing a change restores it", () => {
+    const f = fixture();
+    const header = join(f.sub, "include/engine.h");
+    const base = f.capture();
+    writeFileSync(header, FLAGS);
+    const edited = f.capture();
+    expect(edited.digest).not.toBe(base.digest);
+    expect(edited.row.worktree).toEqual({ state: "commit", mode: "160000", commit: f.commit, changes: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(edited.row.index).toEqual(base.row.index);
+    writeFileSync(header, `${HEADER}int engine_flags(int);\n`);
+    const further = f.capture();
+    expect(further.digest).not.toBe(edited.digest);
+    writeFileSync(join(f.sub, "include/extra.h"), "\n");
+    const untracked = f.capture();
+    expect(untracked.digest).not.toBe(further.digest);
+    writeFileSync(header, HEADER);
+    unlinkSync(join(f.sub, "include/extra.h"));
+    expect(f.capture().digest).toBe(base.digest);
+
+    // A commit inside the submodule moves its checkout; HEAD and the index still record the commit before.
+    writeFileSync(header, FLAGS);
+    gitIn(f.sub, "commit", "-q", "-am", "flags");
+    const moved = f.capture();
+    expect(moved.digest).not.toBe(base.digest);
+    expect(moved.row.worktree).toEqual({ state: "commit", mode: "160000", commit: gitIn(f.sub, "rev-parse", "HEAD") });
+    expect([moved.row.head, moved.row.index]).toEqual([base.row.head, base.row.index]);
+  });
+
+  test("a submodule that is not checked out has commit null, a nested repository is one path, and a gitlink directory with files but no checkout is unsupported", () => {
+    const f = fixture();
+    const clone = join(tempDir(), "clone");
+    gitIn(f.dir, "clone", "-q", f.dir, clone);
+    writePlan(clone);
+    const tool = join(clone, "vendor/tool");
+    mkdirSync(tool, { recursive: true });
+    gitIn(tool, "init", "-q");
+    writeFileSync(join(tool, "tool.sh"), "echo tool\n");
+    gitIn(tool, "add", "-A");
+    gitIn(tool, "commit", "-q", "-m", "tool");
+    const output = join(tempDir(), "snapshot");
+    expect(run([PLAN, "--root", clone, "--output", output], clone).code).toBe(0);
+    const rows = rowsOf(output);
+    expect(rows.get(SUB)).toEqual({ path: SUB, head: { state: "commit", mode: "160000", commit: f.commit }, index: { state: "commit", mode: "160000", commit: f.commit }, worktree: { state: "commit", mode: "160000", commit: null } });
+    expect(rows.get("vendor/tool")).toEqual({ path: "vendor/tool", head: { state: "absent" }, index: { state: "absent" }, worktree: { state: "commit", mode: "160000", commit: gitIn(tool, "rev-parse", "HEAD") } });
+    expect([...rows.keys()].filter((p) => p.startsWith(`${SUB}/`) || p.startsWith("vendor/tool/"))).toEqual([]);
+
+    writeFileSync(join(clone, SUB, "stray.txt"), "stray\n");
+    const refused = run([PLAN, "--root", clone, "--output", join(tempDir(), "refused")], clone);
+    expect(refused.code).toBe(1);
+    expect(refused.out.trim()).toBe(`unsupported state: ${SUB} is a gitlink directory that holds files but no checkout`);
+  });
+
+  test("inventory-changes shows a changed submodule by its commits, without a diff", () => {
+    const f = fixture();
+    const base = f.capture();
+    writeFileSync(join(f.sub, "include/engine.h"), FLAGS);
+    gitIn(f.sub, "commit", "-q", "-am", "flags");
+    const moved = gitIn(f.sub, "rev-parse", "HEAD");
+    gitIn(f.dir, "add", SUB);
+    writeFileSync(join(f.sub, "include/engine.h"), HEADER);
+    const inventory = (...flags: string[]): string => {
+      const p = Bun.spawnSync(["bun", INVENTORY, PLAN, "--root", f.dir, "--baseline", base.output, ...flags], { stdout: "pipe", stderr: "pipe" });
+      expect(p.exitCode).toBe(0);
+      return p.stdout.toString();
+    };
+    const report = JSON.parse(inventory("--json"));
+    expect(report.changes.map((c: { path: string }) => c.path)).toEqual([SUB]);
+    const [change] = report.changes;
+    expect(change.changedLayers).toEqual(["index", "worktree"]);
+    expect(change.submodule).toEqual({ before: f.commit, after: moved, uncommittedChanges: true });
+    expect(change).not.toHaveProperty("diff");
+    expect(change.ownerWorkAtBaseline).toBe(false);
+    expect(change.baseline.worktree).toBe(`commit 160000 ${f.commit.slice(0, 12)}`);
+    expect(change.current.index).toBe(`commit 160000 ${moved.slice(0, 12)}`);
+    expect(change.current.worktree).toStartWith(`commit 160000 ${moved.slice(0, 12)} with uncommitted changes `);
+    expect(inventory()).toContain(`- ${SUB}: index+worktree; submodule ${f.commit.slice(0, 12)} → ${moved.slice(0, 12)} with uncommitted changes\n`);
   });
 });
 

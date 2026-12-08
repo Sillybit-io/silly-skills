@@ -435,9 +435,9 @@ function writeGate(root: string, gate: unknown): void {
 }
 
 /** Writes a plan with one review round and returns the main plan's text. */
-function reviewedPlan(root: string, options: GateOptions & { status?: string; mutateGate?: (g: Gate) => void; mutatePlan?: (t: string) => string } = {}): string {
+function reviewedPlan(root: string, options: GateOptions & { status?: string; mutateGate?: (g: Gate) => void; mutatePlan?: (t: string) => string; mutateIndex?: (index: Record<string, unknown>) => void } = {}): string {
   const status = options.status ?? (options.verdict && options.verdict !== "OKAY" ? "planned" : "reviewed");
-  const text = planText(root, { status, reviewRound: options.round ?? 1, mutate: options.mutatePlan });
+  const text = planText(root, { status, reviewRound: options.round ?? 1, mutate: options.mutatePlan, mutateIndex: options.mutateIndex });
   writePlan(root, text);
   const gate = gateRecord(root, specOf(root, text), options);
   options.mutateGate?.(gate);
@@ -473,7 +473,7 @@ function snapshot(root: string, rel: string, options: { carry?: string[]; report
       const [meta, path] = row.split("\t");
       const parts = meta.split(" ");
       const [mode, oid] = withStage ? [parts[0], parts[1]] : [parts[0], parts[2]];
-      map.set(path, layer(git(root, "cat-file", "blob", oid), mode));
+      map.set(path, mode === "160000" ? { state: "commit", mode, commit: oid } : layer(git(root, "cat-file", "blob", oid), mode));
     }
     return map;
   };
@@ -486,6 +486,7 @@ function snapshot(root: string, rel: string, options: { carry?: string[]; report
     try {
       const st = lstatSync(join(root, path));
       if (st.isSymbolicLink()) worktree = layer(Buffer.from(readlinkSync(join(root, path))), "120000");
+      else if (st.isDirectory()) worktree = checkoutOf(join(root, path));
       else worktree = layer(readFileSync(join(root, path)), st.mode & 0o111 ? "100755" : "100644");
     } catch {
       // absent
@@ -512,6 +513,23 @@ function snapshot(root: string, rel: string, options: { carry?: string[]; report
     paths,
   };
   return { out, manifest, objects };
+}
+
+/** Independent working-tree layer of a submodule checkout: its HEAD, and the digest of its git status records with each record's path read from disk. */
+function checkoutOf(dir: string): TLayer {
+  if (!existsSync(join(dir, ".git"))) return { state: "commit", mode: "160000", commit: null };
+  const commit = git(dir, "rev-parse", "HEAD").toString().trim();
+  const status = git(dir, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none", "--no-renames").toString("utf8");
+  const records = status.split("\0").filter((r) => r !== "" && !r.startsWith("#"));
+  if (records.length === 0) return { state: "commit", mode: "160000", commit };
+  const entries = records.map((record) => {
+    const path = record.startsWith("? ") ? record.slice(2) : record.split(" ").slice(8).join(" ");
+    const abs = join(dir, path);
+    if (!existsSync(abs)) return { record, worktree: { state: "absent" } };
+    const bytes = readFileSync(abs);
+    return { record, worktree: { state: "file", mode: lstatSync(abs).mode & 0o111 ? "100755" : "100644", length: bytes.length, sha256: sha(bytes) } };
+  });
+  return { state: "commit", mode: "160000", commit, changes: sha(canon(entries)) };
 }
 
 function repoIdentity(root: string) {
@@ -643,15 +661,20 @@ type ScenarioOptions = {
   beforeBaseline?: (root: string) => void;
   /** Changes the gate record before it is written, such as to set a scope. */
   mutateGate?: (g: Gate) => void;
+  /** Runs on the new project before the plan is written, such as to add a submodule. */
+  project?: (root: string) => void;
+  /** Changes the evidence index before it is written. */
+  mutateIndex?: (index: Record<string, unknown>) => void;
 };
 
 function buildScenario(options: ScenarioOptions = {}) {
   const root = makeProject();
+  options.project?.(root);
   const mutatePlan = (t: string): string => {
     const changed = options.mutatePlan ? options.mutatePlan(t) : t;
     return options.t1Commit ? T1_COMMIT(changed) : changed;
   };
-  const text = reviewedPlan(root, { mutatePlan, obligations: options.obligations, mutateGate: options.mutateGate });
+  const text = reviewedPlan(root, { mutatePlan, obligations: options.obligations, mutateGate: options.mutateGate, mutateIndex: options.mutateIndex });
   const spec = specOf(root, text);
   const gateDigest = sha(canon(JSON.parse(read(root, GATE))));
   options.beforeBaseline?.(root);
@@ -2410,6 +2433,114 @@ describe("resume mode", () => {
     expect(result.exitCode).toBe(0);
     expect(result.resumeEligible).toBe(false);
     expect(result.unresolvedAction).toContain("needs a credential");
+  });
+});
+
+describe("submodule", () => {
+  const SUB = "lib/engine";
+  const HEADER_PATH = `${SUB}/include/engine.h`;
+  const NOTES_PATH = `${SUB}/NOTES.md`;
+  const HEADER = "int engine_version(void);\nint engine_start(void);\n";
+  const EDITED = `${HEADER}int engine_stop(void);\n`;
+  /** A repository beside the project, added as the submodule lib/engine and committed. `dirty` edits its header before the plan cites it. */
+  const addEngine = (root: string, dirty: boolean): void => {
+    const lib = tempDir();
+    git(lib, "init", "-q");
+    mkdirSync(join(lib, "include"));
+    writeFileSync(join(lib, "include/engine.h"), HEADER);
+    writeFileSync(join(lib, "NOTES.md"), "# Engine notes\n");
+    git(lib, "add", "-A");
+    git(lib, "commit", "-q", "-m", "engine");
+    git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, SUB);
+    git(root, "commit", "-q", "-m", "add the engine");
+    if (dirty) writeFileSync(join(root, HEADER_PATH), EDITED);
+  };
+  /**
+   * buildScenario on a project with the submodule: the evidence index cites
+   * its header, which T2 references, and the gate record names its notes as
+   * a source.
+   */
+  const engineScenario = (options: { dirty?: boolean; stopAfter?: "T0" } = {}): Scenario => {
+    let root = "";
+    const digest = (path: string): string => sha(readFileSync(join(root, path)));
+    return buildScenario({
+      stopAfter: options.stopAfter,
+      project: (r) => {
+        root = r;
+        addEngine(r, options.dirty === true);
+      },
+      mutateIndex: (index) => {
+        (index.citations as unknown[]).push({ id: "C7", kind: "source", path: HEADER_PATH, startLine: 1, endLine: 2, sha256: digest(HEADER_PATH) });
+        const coverage = (index.coverage as { paths: string[]; citationIds: string[] }[])[0];
+        coverage.paths.push(HEADER_PATH);
+        coverage.citationIds.push("C7");
+      },
+      mutateGate: (g) => g.sources.push({ path: NOTES_PATH, sha256: digest(NOTES_PATH) }),
+      mutatePlan: (t) => t.replace("`src/app.ts:5-7`, `src/new.ts`.", `\`src/app.ts:5-7\`, \`src/new.ts\`, \`${HEADER_PATH}:1-2\`.`),
+    });
+  };
+  const resume = (root: string) => run(root, ["--review", "--resume"]);
+  const unique = (result: { errors: { code: string }[] }): string[] => [...new Set(codes(result))].sort();
+
+  test("resume reads a citation inside a submodule from its checkout, and from the recorded commit once the checkout moves", () => {
+    const { root } = engineScenario();
+    const clean = resume(root);
+    expect(clean.errors).toEqual([]);
+    expect([clean.resumeEligible, clean.nextTodo]).toEqual([true, "T2"]);
+    expect(clean.requiredRechecks).toEqual([{ todo: "T2", paths: ["src/app.ts"] }]);
+
+    // A new commit in the submodule changes the cited header; the commit the snapshot recorded still holds the cited bytes.
+    writeFileSync(join(root, HEADER_PATH), EDITED);
+    git(join(root, SUB), "commit", "-q", "-am", "stop");
+    const moved = resume(root);
+    expect(unique(moved)).toEqual(["STATE_DRIFT"]);
+    expect(moved.drift).toEqual([`${SUB} [worktree]`]);
+
+    // The same edit, uncommitted on the recorded commit, reads the same way.
+    git(join(root, SUB), "reset", "-q", "--soft", "HEAD~1");
+    const dirty = resume(root);
+    expect(unique(dirty)).toEqual(["STATE_DRIFT"]);
+    expect(dirty.drift).toEqual([`${SUB} [worktree]`]);
+  });
+
+  test("a submodule with uncommitted changes at the baseline is read from its checkout until it changes again", () => {
+    const { root } = engineScenario({ dirty: true });
+    // The test's snapshot writer and the validator compute the same layer for the changed checkout.
+    expect(resume(root).errors).toEqual([]);
+    writeFileSync(join(root, HEADER_PATH), `${HEADER}int engine_pause(void);\n`);
+    const changed = resume(root);
+    expect(unique(changed)).toEqual(["APPROVAL_BASELINE_MISMATCH", "CITATION", "STATE_DRIFT"]);
+    expect(changed.drift).toEqual([`${SUB} [worktree]`]);
+    expect(changed.errors.find((e) => e.code === "CITATION")?.message).toContain(`citation C7: source ${HEADER_PATH} is missing or unreadable`);
+  });
+
+  test("a receipt that moves a submodule asks for a recheck of a pending todo that references a file inside it", () => {
+    const s = engineScenario();
+    writeFileSync(join(s.root, HEADER_PATH), EDITED);
+    git(join(s.root, SUB), "commit", "-q", "-am", "stop");
+    const after = saveSnapshot(s.root, snapshot(s.root, "silly-skills/plan-builds/run/T1-engine", { carry: s.carry }), s.spec);
+    s.record.receipts = receipts(s.baseline, [s.inputs[0], { ...s.inputs[1], after }]);
+    writeBuild(s.root, s.record);
+    const result = resume(s.root);
+    expect(result.errors).toEqual([]);
+    expect(result.requiredRechecks).toEqual([{ todo: "T2", paths: ["src/app.ts", HEADER_PATH] }]);
+  });
+
+  test("record-receipt records a pass in a project with a submodule, and a later change inside the submodule is drift", () => {
+    const { root } = engineScenario({ stopAfter: "T0" });
+    writeFileSync(join(root, "src/app.ts"), APP.replace("return register(config);", "return register(`hello ${config}`);"));
+    const checks = ["acceptance", "qa:happy", "qa:failure"].flatMap((id) => ["--check", JSON.stringify({ id, command: "bun test", exit: 0 })]);
+    const p = spawnSync("bun", [join(repo, "skills/planning/plan-builder/scripts/record-receipt.ts"), PLAN, "--root", root, "--todo", "T1", "--event", "pass", ...checks], { encoding: "utf8" });
+    expect(`${p.stdout}${p.stderr}`.trim()).toBe("RECEIPT: T1 pass seq 2; resumeEligible true; next T2");
+    // The baseline from the test's writer and the receipt's capture agree on the submodule, so only src/app.ts changed.
+    const result = resume(root);
+    expect(result.errors).toEqual([]);
+    expect(result.requiredRechecks).toEqual([{ todo: "T2", paths: ["src/app.ts"] }]);
+
+    writeFileSync(join(root, SUB, "include/extra.h"), "\n");
+    const drift = resume(root);
+    expect(unique(drift)).toEqual(["STATE_DRIFT"]);
+    expect(drift.drift).toEqual([`${SUB} [worktree]`]);
   });
 });
 
