@@ -130,7 +130,7 @@ Each capped field has a soft cap and a hard cap at twice the soft one. Past the 
 
 Output longer than a receipt field allows goes to a log file in the run directory, named by the receipt's `log`.
 
-**Plan size.** The spec and the evidence index together hold at most 100 KB (102400 bytes), at every status. More is a `PLAN_SIZE` error in plan and review modes, so a plan over the cap is never planned or approved: cut scope, or split it into separate plans. Resume mode does not weigh it, so a running build keeps going; a plan change during that build must still fit. The reviews, gate record, build, and prior-copy files do not count.
+**Plan size.** The spec and the evidence index together hold at most 125 KB (128000 bytes), at every status. More is a `PLAN_SIZE` error in plan and review modes, so a plan over the cap is never planned or approved: cut scope, or split it into separate plans. Resume mode does not weigh it, so a running build keeps going; a plan change during that build must still fit. The reviews, gate record, build, and prior-copy files do not count.
 
 ## Evidence index
 
@@ -312,7 +312,7 @@ In plan and review modes, when the build file holds receipts, the validator also
 | Code | Meaning |
 | --- | --- |
 | PLAN_FILES | The plan directory, the links line, or the evidence index file |
-| PLAN_SIZE | A spec and evidence index over 100 KB together, outside resume mode |
+| PLAN_SIZE | A spec and evidence index over 125 KB together, outside resume mode |
 | FRONTMATTER, SECTION, QUESTIONS, DESIGN, OPENDESIGN, PLACEHOLDER | Plan shape |
 | BEHAVIOR | The `## Behavior` section, its lines, and the `Serves` field |
 | FIELD_CAP | A field past its hard cap |

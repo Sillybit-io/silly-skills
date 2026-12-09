@@ -1130,8 +1130,8 @@ describe("field caps", () => {
     expect(result.gaps).toEqual([]);
   });
 
-  test("a spec and evidence index over 100 KB together is PLAN_SIZE, outside resume mode", () => {
-    const cap = 100 * 1024;
+  test("a spec and evidence index over 125 KB together is PLAN_SIZE, outside resume mode", () => {
+    const cap = 125 * 1024;
     const pad = (root: string, total: number): void => {
       const used = Buffer.byteLength(read(root, PLAN)) + Buffer.byteLength(read(root, EVIDENCE));
       write(root, EVIDENCE, `${read(root, EVIDENCE)}\n${"x".repeat(total - used - 1)}`);
