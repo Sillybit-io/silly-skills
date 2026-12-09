@@ -1749,7 +1749,7 @@ function validateSlices(ctx: Context, plan: ParsedPlan): void {
 const MAX_SLICE_TODOS = 12;
 
 /** The most bytes a spec and its evidence index may hold together, so every round can read them. */
-const MAX_PLAN_BYTES = 100 * 1024;
+const MAX_PLAN_BYTES = 125 * 1024;
 
 /**
  * The slice a review round covers now: walking T0 and then the waves in

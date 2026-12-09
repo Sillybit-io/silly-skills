@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `plan-review` 4.2.0: the plan size cap is 125 KB (128000 bytes) instead of 100 KB. Recent plans were trimmed to within a few bytes of the old cap. `PLAN_SIZE` still applies in plan and review modes only.
+- `plan-writer` 3.3.0: the repetition search starts above 100 KB instead of 80 KB, and the owner is asked to cut scope or split only above 125 KB.
+
 ## [1.6.1] - 2026-12-08
 
 ### Fixed
