@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `plan-writer` 3.3.1: suggests `anthropic/claude-fable-5-2` at `high` effort instead of `xhigh`. The two levels score the same on the index used, and `xhigh` costs and takes about 1.6 times as much per task. The `plan-writer` persona files follow.
 - `ui-engineering` 0.1.1: suggests `anthropic/claude-opus-5-5` at `high` effort instead of `max`. The `ui-engineer` persona files follow, and its OpenCode file carries the effort as a `#high` variant instead of a separate `reasoningEffort` line. An installed persona keeps the old effort until you reinstall it with `sh scripts/agent-install.sh --tool <tool> --agent plan-writer,ui-engineer --force`.
+- `plan-review` 4.2.1, `plan-result-review` 2.5.1, and `bug-fix-review` 0.1.1: suggest `openai/gpt-6.3-astra`, which replaced `openai/gpt-6.2-astra`. The three reviewer personas follow. Claude Code keeps `opus`. The Cursor files now pin the effort as `gpt-6.3-astra[effort=<level>]`, following Grok Build's model page; this was not run here, and the files say that Grok Build falls back to another model when a plan or an admin blocks this one.
+- Tests: a new install test reads the `model:` and `effort:` lines of plan-writer, ui-engineer, and the three reviewers for each tool and compares them with one table.
 
 ## [1.6.2] - 2026-12-09
 

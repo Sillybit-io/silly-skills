@@ -1,7 +1,7 @@
 ---
 description: Reviews one local bug-fix commit in a fresh, read-only session by following the bug-fix-review skill. Compares the approved regression test's SHA-256 with the committed test, then judges the diff, the test, and the note against the report. Launched by the main session that loads fix-bug.
 mode: subagent
-model: openai/gpt-6.2-astra#max
+model: openai/gpt-6.3-astra#max
 permissions:
   - action: "*"
     resource: "*"

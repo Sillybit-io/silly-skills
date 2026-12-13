@@ -1,7 +1,7 @@
 ---
 name: bug-fix-reviewer
 description: Reviews one local bug-fix commit in a fresh, read-only session by following the bug-fix-review skill. Compares the approved regression test's SHA-256 with the committed test, then judges the diff, the test, and the note against the report. Launched by the main session that loads fix-bug.
-model: gpt-6.2-astra
+model: gpt-6.3-astra[effort=max]
 readonly: true
 ---
 
@@ -13,4 +13,4 @@ Do not launch another subagent, and use no tool that launches one: this agent la
 
 Reply with only the review block the skill's Output format names.
 
-The skill suggests `max` effort. This wrapper pins no effort bracket, because the effort values Cursor offers for this model could not be confirmed. Add one when your account lists it: edit the `model:` line to `gpt-6.2-astra[effort=<level>]`, or run `sh scripts/agent-install.sh --tool cursor --agent bug-fix-reviewer --effort <level> --force`.
+The skill suggests `max` effort, and the `[effort=...]` suffix carries it. The pin follows Grok Build's model page for GPT-6.3 Astra and was not run here. When a plan or an admin blocks this model, Grok Build falls back to another model; the task card shows which model ran. To change the model or the effort, edit the `model:` line, or run `sh scripts/agent-install.sh --tool cursor --agent bug-fix-reviewer --effort <level> --force`.

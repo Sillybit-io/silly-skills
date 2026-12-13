@@ -1678,12 +1678,12 @@ describe("bug-fix-review package", () => {
     expect(readFileSync(join(FIXER_DIR, "skill"), "utf8")).toBe("fix-bug\n");
   });
 
-  test("has the house shape: frontmatter at 0.1.0 with the Astra hint, six sections, a short description, and the footer", () => {
+  test("has the house shape: frontmatter at 0.1.1 with the Astra hint, six sections, a short description, and the footer", () => {
     const end = REVIEW.indexOf("\n---", 3);
     const fm = parseFrontmatter(REVIEW.slice(0, end + 4).split("\n"));
     expect(fm.problems).toEqual([]);
     expect(fm.top.name).toBe("bug-fix-review");
-    expect(fm.nested.metadata).toEqual({ version: "0.1.0", category: "engineering", "suggested-model": "openai/gpt-6.2-astra", "suggested-effort": "max" });
+    expect(fm.nested.metadata).toEqual({ version: "0.1.1", category: "engineering", "suggested-model": "openai/gpt-6.3-astra", "suggested-effort": "max" });
     expect(fm.top.description.length).toBeLessThan(700);
     const body = REVIEW.slice(end + 4);
     expect(body.split("\n").length).toBeLessThan(500);
@@ -1750,7 +1750,7 @@ describe("bug-fix-reviewer persona", () => {
 
   test("OpenCode: the parsed reviewer permits its own skill but denies synthetic_ticket_update even over an earlier allow", () => {
     const top = fm("opencode.md");
-    expect({ mode: top.top.mode, model: top.top.model }).toEqual({ mode: "subagent", model: "openai/gpt-6.2-astra#max" });
+    expect({ mode: top.top.mode, model: top.top.model }).toEqual({ mode: "subagent", model: "openai/gpt-6.3-astra#max" });
     const rules = top.permissions;
     expect(rules[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
     const earlier: Rule[] = [
@@ -1794,13 +1794,13 @@ describe("bug-fix-reviewer persona", () => {
     expect(claude.tools.split(",").map((t) => t.trim())).toEqual(["Read"]);
     expect(claude.skills).toBe("[bug-fix-review]");
     expect({ model: claude.model, effort: claude.effort }).toEqual({ model: "opus", effort: "max" });
-    expect(file("claude-code.md")).toContain("`openai/gpt-6.2-astra` at `max` effort. Claude Code runs Claude models only, so this wrapper pins `opus` instead.");
+    expect(file("claude-code.md")).toContain("`openai/gpt-6.3-astra` at `max` effort. Claude Code runs Claude models only, so this wrapper pins `opus` instead.");
     const cursor = fm("cursor.md").top;
-    expect({ model: cursor.model, readonly: cursor.readonly }).toEqual({ model: "gpt-6.2-astra", readonly: "true" });
+    expect({ model: cursor.model, readonly: cursor.readonly }).toEqual({ model: "gpt-6.3-astra[effort=max]", readonly: "true" });
     const body = file("cursor.md");
     expect(body).toContain("Do not launch another subagent");
     expect(body).toContain("It does not block Task or the MCP tools you inherit");
-    expect(body).toContain("This wrapper pins no effort bracket");
+    expect(body).toContain("The pin follows Grok Build's model page for GPT-6.3 Astra and was not run here.");
   });
 
   test("Check the reviewer: the shipped files pass, and a missing restriction stops the run before any package or launch", () => {

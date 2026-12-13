@@ -1,7 +1,7 @@
 ---
 name: plan-reviewer
 description: Reviews an implementation plan file by following the plan-review skill. Use before a plan is handed to an implementer.
-model: gpt-6.2-astra[effort=high]
+model: gpt-6.3-astra[effort=high]
 readonly: false
 ---
 
@@ -15,4 +15,4 @@ You may launch the `plan-scout` subagent for one bounded discovery question beyo
 
 Reply with only the verdict block the skill's Output format names. Never restate the whole plan file.
 
-To change the model, edit the `model:` line; the `[effort=...]` suffix carries the reasoning effort. `high` is the top effort value Cursor documents. Or re-run the installer directly with any `--model`/`--effort` pair.
+The pin follows Grok Build's model page for GPT-6.3 Astra and was not run here. When a plan or an admin blocks this model, Grok Build falls back to another model; the task card shows which model ran. To change the model, edit the `model:` line; the `[effort=...]` suffix carries the reasoning effort. Or re-run the installer directly with any `--model`/`--effort` pair.

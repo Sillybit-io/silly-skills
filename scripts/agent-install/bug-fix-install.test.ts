@@ -503,7 +503,7 @@ describe("bug-fix install: both personas, from this clone, with no fetch", () =>
 /* ── the detached packages ─────────────────────────────────────────────────── */
 
 describe("bug-fix install: the detached packages", () => {
-  test("happy: in every host each wrapper loads its own skill from the detached project, routes questions to the parent, and pins its skill's model, with Claude Code's fallback and Cursor's pin without effort", () => {
+  test("happy: in every host each wrapper loads its own skill from the detached project, routes questions to the parent, and pins its skill's model, with Claude Code's fallback", () => {
     // Two distinct pairs: each persona loads its own skill.
     expect(OWN_SKILL).toEqual({ "bug-fixer": "fix-bug", "bug-fix-reviewer": "bug-fix-review" });
     const pins: { host: Host; persona: Persona; model: string; effort: string | null }[] = [];
@@ -521,10 +521,9 @@ describe("bug-fix install: the detached packages", () => {
       // Claude Code runs Claude models only: opus stands in for the suggested Astra.
       { host: "claude-code", persona: "bug-fix-reviewer", model: "opus", effort: "max" },
       { host: "opencode", persona: "bug-fixer", model: "anthropic/claude-sonnet-5-5#high", effort: null },
-      { host: "opencode", persona: "bug-fix-reviewer", model: "openai/gpt-6.2-astra#max", effort: null },
+      { host: "opencode", persona: "bug-fix-reviewer", model: "openai/gpt-6.3-astra#max", effort: null },
       { host: "cursor", persona: "bug-fixer", model: "claude-sonnet-5-5[effort=high]", effort: null },
-      // Cursor pins Astra without an effort bracket.
-      { host: "cursor", persona: "bug-fix-reviewer", model: "gpt-6.2-astra", effort: null },
+      { host: "cursor", persona: "bug-fix-reviewer", model: "gpt-6.3-astra[effort=max]", effort: null },
     ]);
   });
 

@@ -3,9 +3,9 @@ name: bug-fix-review
 description: Reviews one local bug-fix commit for the fix-bug skill in a fresh, read-only session. Checks the approved test's SHA-256, then judges the regression, each changed path, and the bug note from the evidence the parent sends. Asks the parent for missing evidence instead of running a command. Returns PASS, CHANGES NEEDED at a path (with a line when there is one), or INCOMPLETE, bound to that base and head. Never fixes, publishes, launches an agent, or reads a plan. Use when a bug-fixer hands back ready-for-review, or when asked to review a bug fix.
 license: CC-BY-ND-4.0
 metadata:
-  version: "0.1.0"
+  version: "0.1.1"
   category: engineering
-  suggested-model: openai/gpt-6.2-astra
+  suggested-model: openai/gpt-6.3-astra
   suggested-effort: max
 ---
 
