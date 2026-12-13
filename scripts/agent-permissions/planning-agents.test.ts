@@ -525,6 +525,89 @@ describe("planning agents: mutation detection", () => {
   });
 });
 
+/** Tools plan-loop's OpenCode file must refuse, each with a sample resource:
+ * the web tools, Code Mode's `execute`, native edits, and one MCP tool. */
+const PLAN_LOOP_DENIED: readonly (readonly [string, string])[] = [
+  ["webfetch", "https://example.com/"],
+  ["websearch", "offset bug"],
+  ["execute", "*"],
+  ["edit", "src/app.ts"],
+  ["camofox_create_tab", "*"],
+];
+
+/** Checks plan-loop's OpenCode rules: the first rule denies every action on
+ * every resource, and each tool of PLAN_LOOP_DENIED resolves to deny, even
+ * after a global grant of that tool. Returns one line per difference; an
+ * empty list means the rules hold. */
+function planLoopDenyDifferences(rules: readonly Rule[]): string[] {
+  const differences: string[] = [];
+  const first = rules[0];
+  if (first?.action !== "*" || first.resource !== "*" || first.effect !== "deny") differences.push("the first rule is not a deny on every action");
+  const grant = PLAN_LOOP_DENIED.map(([action]) => ({ action, resource: "*", effect: "allow" }));
+  for (const [action, resource] of PLAN_LOOP_DENIED) {
+    const actual = effect(rules, action, resource, grant);
+    if (actual !== "deny") differences.push(`${action} is ${actual}, not deny`);
+  }
+  return differences;
+}
+
+/** The rule every plan-loop wrapper body holds for a message that is neither
+ * a plan nor a planning request. */
+const PLAN_LOOP_HANDOFF_RULE = "A message that is neither a plan path nor a planning request goes to a `plan-writer` child word for word; never research, browse, or answer it yourself.";
+
+describe("plan-loop: deny every tool first, and hand any other message to the writer", () => {
+  const permissionsOf = (text: string) => parseFrontmatter(text.split(/\r?\n/), { permissionList: true });
+  const bodyOf = (text: string) => text.slice(text.indexOf("\n---", 3) + 4);
+
+  test("the first rule is the deny-all, and web, Code Mode, edit, and MCP tools resolve to deny", () => {
+    const fm = frontmatterOf("plan-loop", "opencode.md");
+    expect(fm.permissions[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
+    expect(planLoopDenyDifferences(fm.permissions)).toEqual([]);
+    expect(effect(fm.permissions, "camofox_create_tab", "*")).toBe("deny");
+  });
+
+  test("the allows after it still hold, and the launch table is unchanged", () => {
+    const fm = frontmatterOf("plan-loop", "opencode.md");
+    for (const action of ["read", "grep", "glob", "question"]) {
+      expect({ action, effect: effect(fm.permissions, action, "docs/plans/a.md") }).toEqual({ action, effect: "allow" });
+    }
+    expect(effect(fm.permissions, "skill", "plan-loop")).toBe("allow");
+    expect(effect(fm.permissions, "skill", "plan-writer")).toBe("deny");
+    for (const command of ["git status --short", "git log -1", "git rev-parse HEAD", "bun skills/plan-review/scripts/validate-plan.ts docs/plans/a/a.md --review"]) {
+      expect({ command, effect: effect(fm.permissions, "shell", command) }).toEqual({ command, effect: "allow" });
+    }
+    expect(effect(fm.permissions, "shell", "rm -rf docs")).toBe("ask");
+    // The explicit subagent deny on "*" still comes before the two launches.
+    const order = fm.permissions.filter((r) => r.action === "subagent").map((r) => `${r.resource} ${r.effect}`);
+    expect(order).toEqual(["* deny", "plan-writer allow", "plan-reviewer allow"]);
+    expect(effect(fm.permissions, "subagent", "plan-writer")).toBe("allow");
+    expect(effect(fm.permissions, "subagent", "plan-reviewer")).toBe("allow");
+    expect(effect(fm.permissions, "subagent", "general")).toBe("deny");
+    expect(launchTableDifferences(join(repo, "agents"), "plan-loop", "launch")).toEqual([]);
+  });
+
+  test("a copy without the first rule reports that the MCP action is not denied", () => {
+    const text = readWrapper("plan-loop", "opencode.md");
+    const firstRule = '  - action: "*"\n    resource: "*"\n    effect: deny\n';
+    const changed = text.replace(firstRule, "");
+    expect(changed).not.toBe(text);
+    const fm = permissionsOf(changed);
+    expect(fm.problems).toEqual([]);
+    expect(planLoopDenyDifferences(fm.permissions)).toEqual(["the first rule is not a deny on every action", "webfetch is allow, not deny", "websearch is allow, not deny", "execute is allow, not deny", "edit is allow, not deny", "camofox_create_tab is allow, not deny"]);
+  });
+
+  test("the handoff reference and each wrapper body hold the word-for-word rule", () => {
+    const handoff = readFileSync(join(repo, "skills/planning/plan-loop/references/handoff.md"), "utf8").replace(/\s+/g, " ");
+    expect(handoff.includes("neither a plan path nor a planning request")).toBe(true);
+    expect(handoff.includes("goes to a `plan-writer` child word for word")).toBe(true);
+    expect(handoff.includes("never researches, browses, or answers it")).toBe(true);
+    for (const file of AGENT_WRAPPERS) {
+      const holds = bodyOf(readWrapper("plan-loop", file)).includes(PLAN_LOOP_HANDOFF_RULE);
+      expect({ file, holds }).toEqual({ file, holds: true });
+    }
+  });
+});
+
 describe("every persona: mode and launch set", () => {
   const agentsRoot = join(repo, "agents");
 

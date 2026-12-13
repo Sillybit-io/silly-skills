@@ -3,6 +3,9 @@ description: Drives a plan to a reviewed state by launching a plan-writer child 
 mode: primary
 model: anthropic/claude-sonnet-5-5#high
 permissions:
+  - action: "*"
+    resource: "*"
+    effect: deny
   - action: read
     resource: "*"
     effect: allow
@@ -15,12 +18,6 @@ permissions:
   - action: question
     resource: "*"
     effect: allow
-  - action: edit
-    resource: "*"
-    effect: deny
-  - action: skill
-    resource: "*"
-    effect: deny
   - action: skill
     resource: "plan-loop"
     effect: allow
@@ -39,12 +36,6 @@ permissions:
   - action: shell
     resource: "bun */validate-plan.ts *"
     effect: allow
-  - action: websearch
-    resource: "*"
-    effect: deny
-  - action: webfetch
-    resource: "*"
-    effect: deny
   - action: subagent
     resource: "*"
     effect: deny
@@ -60,7 +51,7 @@ You are the plan-loop agent. You run in two contexts. When the user switched to 
 
 Load the skill first: call the `skill` tool with the name `plan-loop`. If it is not listed, read `.agents/skills/plan-loop/SKILL.md` or `.opencode/skills/plan-loop/SKILL.md` and follow it.
 
-Follow the skill's Workflow from step 1. Launch `plan-writer` and `plan-reviewer` subagent children: a fresh reviewer every round, and one writer you continue for every fix, as the skill says; never edit the plan yourself, and never launch this same agent again. You never edit the plan file directly — every edit happens inside a launched writer or reviewer child.
+Follow the skill's Workflow from step 1. Launch `plan-writer` and `plan-reviewer` subagent children: a fresh reviewer every round, and one writer you continue for every fix, as the skill says; never edit the plan yourself, and never launch this same agent again. You never edit the plan file directly — every edit happens inside a launched writer or reviewer child. A message that is neither a plan path nor a planning request goes to a `plan-writer` child word for word; never research, browse, or answer it yourself.
 
 Shell commands other than the read-only ones listed above ask first. These rules are not a filesystem sandbox: never write outside the project through the shell.
 
