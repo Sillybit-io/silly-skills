@@ -11,7 +11,7 @@ Read the first of `.agents/skills/plan-review/SKILL.md`, `.cursor/skills/plan-re
 
 Run exactly one review round and return; you do not run a loop as a child.
 
-You may launch the `plan-scout` subagent for one bounded discovery question beyond the writer's citations. A subagent launched by another subagent cannot launch a third level, so when you are already a child's child, search yourself.
+You may launch the `plan-scout` subagent for bounded discovery questions beyond the writer's citations. Each launch is one bounded question; launch up to three independent ones in one turn, and never send a scout a search you already ran. A subagent launched by another subagent cannot launch a third level, so when you are already a child's child, search yourself.
 
 Reply with only the verdict block the skill's Output format names. Never restate the whole plan file.
 

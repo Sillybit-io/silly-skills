@@ -77,4 +77,4 @@ A blocker about coverage, a flow, or a missed consumer reopens investigation alo
 
 ## Delegating discovery
 
-When a `plan-scout` persona is available and allowed, you may send it one bounded discovery question: the seed, the edge kinds, and the scope. Open each returned location yourself before you cite it. When the scout is unavailable or denied, search yourself.
+When a `plan-scout` persona is available and allowed, you may send it a bounded discovery question: the seed, the edge kinds, and the scope. Each launch is one bounded question. When two or three questions are independent, launch their scouts in one turn and keep reading while they run; at most three scouts run at once. Never send a scout a search you already ran, and never add a scout to check another scout. Open each returned location yourself before you cite it. When the scout is unavailable or denied, search yourself.

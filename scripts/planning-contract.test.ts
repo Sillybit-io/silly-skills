@@ -9,6 +9,9 @@
  * skill-count test are updated, without hiding a real catalogue failure: the
  * full `bun run validate` still checks those.
  *
+ * The `scout fan-out` tests check that plan-writer's Delegating discovery
+ * paragraph caps parallel scouts at three and forbids a repeated search.
+ *
  * The `suggested effort` test checks each planning skill's suggested effort
  * against its docs/personas.md row and its persona's OpenCode model variant.
  *
@@ -148,6 +151,34 @@ const BODY_BYTE_CAPS: Record<string, number> = {
   "plan-result-review": 14682 + 13, // budget: 13 bytes
   "plan-scout": 8284 + 0, // budget: none
 };
+
+/**
+ * Returns what the `## Delegating discovery` section of a coverage reference
+ * lacks: the scout cap or the no-repeat rule. An empty list means both are there.
+ */
+function scoutRuleGaps(coverage: string): string[] {
+  const start = coverage.indexOf("## Delegating discovery");
+  if (start < 0) return ["section"];
+  const end = coverage.indexOf("\n## ", start + 1);
+  const section = coverage.slice(start, end < 0 ? undefined : end);
+  const gaps: string[] = [];
+  if (!/at most three scouts run at once/.test(section)) gaps.push("cap");
+  if (!/Never send a scout a search you already ran/.test(section)) gaps.push("no-repeat");
+  return gaps;
+}
+
+describe("plan-writer: scout fan-out", () => {
+  const coverage = readFileSync(join(repo, "skills/planning/plan-writer/references/coverage.md"), "utf8");
+
+  test("the Delegating discovery paragraph names the cap and the no-repeat rule", () => {
+    expect(scoutRuleGaps(coverage)).toEqual([]);
+  });
+
+  test("a copy without the cap or the no-repeat rule is reported", () => {
+    const broken = coverage.replace("at most three scouts run at once", "scouts run at once").replace("Never send a scout a search you already ran", "Send a scout any search");
+    expect(scoutRuleGaps(broken)).toEqual(["cap", "no-repeat"]);
+  });
+});
 
 describe("SKILL.md byte budget", () => {
   for (const [skill, cap] of Object.entries(BODY_BYTE_CAPS)) {
