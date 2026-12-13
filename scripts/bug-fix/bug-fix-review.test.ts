@@ -64,11 +64,15 @@ import {
   COMMIT_TYPE,
   COMPARE_APPROVAL_MODE,
   claudeRoleMissing,
+  DEEPER_PASS,
   dispatchSpy,
   displayPath,
+  ESCALATE_ADMISSION,
+  ESCALATE_ONCE,
   type EvidenceSource,
   EXAMPLE_REPORT,
   effectiveRestrictionMissing,
+  escalation,
   FIXTURE_REGRESSION_PATH,
   fixtureReviewGitArgs,
   fixtureTurns,
@@ -77,9 +81,12 @@ import {
   INSTALLED_INPUTS,
   installedInputs,
   isGrokBuild,
+  MAX_REPLY,
   matchesApproval,
+  maxLaunch,
   type ObjectTree,
   OWN_NEW_TEST,
+  OWNER_MAX,
   PATCH_READ,
   PATCH_RECONCILIATION,
   PROTECTED_DIRECTORY,
@@ -97,6 +104,7 @@ import {
   REVIEW_SOURCE,
   type RegressionIdentity,
   type ReportWindow,
+  type ReviewDepth,
   type ReviewPackage,
   type ReviewReply,
   readParentSkill,
@@ -738,6 +746,8 @@ type ReviewOptions = {
   window?: ReportWindow;
   /** Replace package bytes at delivery for reviewer-only negative cases. */
   alterPackage?: (pkg: Package) => void;
+  /** Report: the owner's words in this session, a later reply, the host's model listing, what each review depth settles, a refused relaunch, and the relaunch's own host evidence. */
+  escalation?: { ownerWords?: string[]; reply?: string; listing?: string[]; depth?: ReviewDepth; refuse?: boolean; evidence?: EvidenceSource };
 };
 
 /** The review of one ready-for-review handback: Check the reviewer, Send for review, the reviewer, and Report. */
@@ -797,15 +807,50 @@ function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions =
   s.dispatches++;
   const delivery = s.spy.send(turn, inputs, proof, pkg, true);
   s.pkg = delivery.payload as Package;
-  const actual = s.spy.consumeReview(delivery);
+  const actual = s.spy.consumeReview(delivery, opts.escalation?.depth);
   const received = opts.substituteReply === undefined ? (opts.injected ?? actual) : opts.substituteReply(turn);
-  const verdict = s.spy.receiveReview(mustStep(parentText, "Parent", "Report.").text, delivery, received);
-  if (verdict === undefined) {
-    s.messages.push(WRONG_REVIEW_TURN);
-    s.outcome = "incomplete";
-    return s;
+  const reportStep = mustStep(parentText, "Parent", "Report.").text;
+  let verdict = s.spy.receiveReview(reportStep, delivery, received);
+  // Report: a deeper pass earns one more fresh, admitted review at max, once.
+  const words = [...(opts.escalation?.ownerWords ?? [])];
+  let escalated = false;
+  for (;;) {
+    if (verdict === undefined) {
+      s.messages.push(WRONG_REVIEW_TURN);
+      s.outcome = "incomplete";
+      return s;
+    }
+    s.review = verdict;
+    const next = escalation(reportStep, verdict, { host: served.tool, wrapper: inputs.wrapper, ownerWords: words, listing: opts.escalation?.listing, escalated });
+    if (next === undefined) break;
+    if ("message" in next) {
+      s.messages.push(next.message);
+      s.outcome = "not fixed";
+      const reply = opts.escalation?.reply;
+      if (next.ask === true && reply !== undefined && !words.includes(reply)) {
+        words.push(reply);
+        continue;
+      }
+      return s;
+    }
+    escalated = true;
+    const again = f.reviewTurn(served.tool, f.dir, "bug-fix-reviewer");
+    const admitted = installedInputs(served.project, again, reviewStep, served.lookup);
+    if ("missing" in admitted) return stop(admitted.missing);
+    const raised = maxLaunch(served.tool, admitted.wrapper);
+    if ("missing" in raised || JSON.stringify(raised.launch) !== JSON.stringify(next.launch)) return stop("the admitted bug-fix-reviewer's max launch");
+    const againProof = (opts.escalation?.evidence ?? opts.evidence ?? boundEvidence)(again);
+    const againMissing = effectiveRestrictionMissing(fixerStep, reviewStep, again, againProof);
+    if (againMissing !== null) return stop(againMissing);
+    if (opts.escalation?.refuse === true) {
+      s.messages.push(`FIX-BUG: INCOMPLETE (deeper pass)\nThe host did not launch bug-fix-reviewer at max.`);
+      s.outcome = "not fixed";
+      return s;
+    }
+    s.dispatches++;
+    const relaunched = s.spy.send(again, admitted, againProof, pkg, true, next.launch);
+    verdict = s.spy.receiveReview(reportStep, relaunched, s.spy.consumeReview(relaunched, opts.escalation?.depth));
   }
-  s.review = verdict;
   opts.afterReview?.(f);
   report(
     f,
@@ -1874,7 +1919,7 @@ const HANDOFF_CONTRACT: Entry[] = [
   {
     role: "Parent",
     label: "Report.",
-    names: ["admitted fresh reviewer's turn for this package", ...REPORT_READS, REPORT_HEAD, REPORT_BRANCH, REPORT_SOURCE, STABLE_REPORT, "a failed launch", "never push"],
+    names: ["admitted fresh reviewer's turn for this package", ...REPORT_READS, REPORT_HEAD, REPORT_BRANCH, REPORT_SOURCE, STABLE_REPORT, "a failed launch", ESCALATE_ONCE, ESCALATE_ADMISSION, OWNER_MAX, "never push"],
   },
 ];
 
@@ -3161,4 +3206,147 @@ test("boundary review Judge the note: an installed note-wide skip relays only th
   const result = contrast(f, record, handback, intact, skip);
   expect(result).toEqual({ intact: FOUND(`${NOTE_PATH}:6`, "Test claims a result the runs do not show", unread), mutant: NAMED(unread) });
   traceReview("note-wide skip contrast", result);
+});
+
+/* ── the review escalation ─────────────────────────────────────────────────── */
+
+describe("fix-bug Report: one more review at max on a deeper pass", () => {
+  const ASTRA_MAX = "openai/gpt-6.3-astra#max";
+  const LISTING = ["openai/gpt-6.3-astra#high", ASTRA_MAX];
+  const ORDINARY = [`fix bug: ${REPORT}`];
+  const ASKED = [`fix bug: ${REPORT} If the review needs a deeper pass, ${MAX_REPLY}.`];
+  const REPLY_LINE = `Reply \`${MAX_REPLY}\` to run one more review at \`${ASTRA_MAX}\`.`;
+  const deeperPass = (judged: Readonly<Record<string, string>>, missing = DEEPER_PASS) => ({ ...judged, verdict: "INCOMPLETE", findings: "none", missing, reason: "A judgment needs more reasoning than this pass gave." });
+  /** The reviewer at its installed effort asks for a deeper pass; one launched at max settles the review. */
+  const settlesAtMax: ReviewDepth = (launch, judged) => (launch === undefined ? deeperPass(judged) : { ...judged });
+  const neverSettles: ReviewDepth = (_launch, judged) => deeperPass(judged);
+
+  function committedFix() {
+    const f = fixture();
+    const record = approve(f);
+    return { f, record, handback: commitFix(f, record) };
+  }
+
+  /** Each launch had its own admission: a distinct invocation and the installed bytes, which stay unedited. */
+  function launches(s: Session, served: ServedSkills, wrapper: string) {
+    expect(served.wrapper("bug-fix-reviewer")).toBe(wrapper);
+    expect(s.spy.delivered.map((d) => d.turn)).toEqual(s.spy.created);
+    expect(new Set(s.spy.created.map((turn) => turn.invocation)).size).toBe(s.spy.created.length);
+    for (const d of s.spy.delivered) expect(d).toMatchObject({ wrapperSha256: sha256(wrapper), skillSha256: sha256(served.skill("bug-fix-reviewer")) });
+    if (s.spy.delivered.length === 2) expect(s.spy.delivered[1].payload).toEqual(s.spy.delivered[0].payload);
+    return s.spy.delivered.map((d) => d.launch ?? "installed");
+  }
+
+  test("escalation: an authorized deeper pass relaunches once at max", () => {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const wrapper = served.wrapper("bug-fix-reviewer");
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: ASKED, listing: LISTING, depth: settlesAtMax } });
+    expect(launches(s, served, wrapper)).toEqual(["installed", { model: ASTRA_MAX }]);
+    expect(s.spy.consumed.map(({ reply }) => [reply.verdict.verdict, reply.verdict.missing])).toEqual([
+      ["INCOMPLETE", DEEPER_PASS],
+      ["PASS", "none"],
+    ]);
+    expect({ outcome: s.outcome, first: s.messages[0].split("\n")[0] }).toEqual({ outcome: "fixed", first: `FIX-BUG: FIXED (${handback.branch} at ${handback.head})` });
+    expect(s.messages).toHaveLength(1);
+  });
+
+  test("escalation: an ordinary request reports the deeper pass with the reply line and launches no second reviewer", () => {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: ORDINARY, listing: LISTING, depth: settlesAtMax } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed"]);
+    expect({ outcome: s.outcome, messages: s.messages }).toEqual({ outcome: "not fixed", messages: [`FIX-BUG: INCOMPLETE (deeper pass)\n${REPLY_LINE}`] });
+  });
+
+  test("escalation: the owner's reply `review at max` is the permission for exactly one more", () => {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: ORDINARY, reply: MAX_REPLY, listing: LISTING, depth: settlesAtMax } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { model: ASTRA_MAX }]);
+    expect(s.messages[0]).toBe(`FIX-BUG: INCOMPLETE (deeper pass)\n${REPLY_LINE}`);
+    expect({ outcome: s.outcome, count: s.messages.length, last: s.messages[1].split("\n")[0] }).toEqual({ outcome: "fixed", count: 2, last: `FIX-BUG: FIXED (${handback.branch} at ${handback.head})` });
+  });
+
+  test("escalation: a variant missing from the model listing, or a refused launch, reports and launches nothing", () => {
+    const cases: [string, NonNullable<ReviewOptions["escalation"]>, string][] = [
+      ["no max variant listed", { ownerWords: ASKED, listing: ["openai/gpt-6.3-astra#high"], depth: settlesAtMax }, `The model listing does not show \`${ASTRA_MAX}\`.`],
+      ["no listing", { ownerWords: ASKED, depth: settlesAtMax }, `The model listing does not show \`${ASTRA_MAX}\`.`],
+      ["refused launch", { ownerWords: ASKED, listing: LISTING, depth: settlesAtMax, refuse: true }, "The host did not launch bug-fix-reviewer at max."],
+    ];
+    for (const [name, escalationOptions, detail] of cases) {
+      const { f, record, handback } = committedFix();
+      const served = serveSkills(tempDir());
+      const s = runReview(f, record, handback, { served, escalation: escalationOptions });
+      expect({ name, launches: launches(s, served, served.wrapper("bug-fix-reviewer")), messages: s.messages }).toEqual({ name, launches: ["installed"], messages: [`FIX-BUG: INCOMPLETE (deeper pass)\n${detail}`] });
+    }
+  });
+
+  test("escalation: a second deeper pass launches no third reviewer", () => {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: ASKED, listing: LISTING, depth: neverSettles } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { model: ASTRA_MAX }]);
+    expect({ consumed: s.spy.consumed.length, outcome: s.outcome, messages: s.messages }).toEqual({ consumed: 2, outcome: "not fixed", messages: ["FIX-BUG: INCOMPLETE (deeper pass)"] });
+  });
+
+  test("escalation: any other missing text keeps today's report", () => {
+    for (const missing of ["deeper pass; committed.sha256", "a deeper pass", "Deeper pass", "deeper pass at openai/gpt-6.3-astra#max"]) {
+      const { f, record, handback } = committedFix();
+      const served = serveSkills(tempDir());
+      const s = runReview(f, record, handback, { served, escalation: { ownerWords: ASKED, listing: LISTING, depth: (launch, judged) => (launch === undefined ? deeperPass(judged, missing) : { ...judged }) } });
+      expect({ missing, launches: launches(s, served, served.wrapper("bug-fix-reviewer")), messages: s.messages }).toEqual({ missing, launches: ["installed"], messages: [`FIX-BUG: INCOMPLETE (${missing})`] });
+    }
+  });
+
+  test("escalation: the second reviewer needs its own admission, and a definition already at max is not raised", () => {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const firstOnly: EvidenceSource = (turn) => (turn.invocation === 1 ? boundEvidence(turn) : undefined);
+    const unbound = runReview(f, record, handback, { served, escalation: { ownerWords: ASKED, listing: LISTING, depth: settlesAtMax, evidence: firstOnly } });
+    expect({ launches: launches(unbound, served, served.wrapper("bug-fix-reviewer")), messages: unbound.messages }).toEqual({
+      launches: ["installed"],
+      messages: ["FIX-BUG: INCOMPLETE (bug-fix-reviewer: effective restrictions bound to this turn)"],
+    });
+
+    const atMax = serveSkills(tempDir());
+    writeFileSync(atMax.wrapperPath("bug-fix-reviewer"), atMax.wrapper("bug-fix-reviewer").replace("model: openai/gpt-6.3-astra#high", `model: ${ASTRA_MAX}`));
+    const g = committedFix();
+    const s = runReview(g.f, g.record, g.handback, { served: atMax, escalation: { ownerWords: ASKED, listing: LISTING, depth: settlesAtMax } });
+    expect({ launches: launches(s, atMax, atMax.wrapper("bug-fix-reviewer")), messages: s.messages }).toEqual({
+      launches: ["installed"],
+      messages: ["FIX-BUG: INCOMPLETE (deeper pass)\nThe installed bug-fix-reviewer is already at max."],
+    });
+  });
+
+  test("escalation: Claude Code relaunches once with effort max, and Grok Build hands the owner the installer command", () => {
+    const claude = committedFix();
+    const served = serveSkills(tempDir(), "claude-code");
+    const s = runReview(claude.f, claude.record, claude.handback, { served, escalation: { ownerWords: ORDINARY, depth: settlesAtMax } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { effort: "max" }]);
+    expect(s.outcome).toBe("fixed");
+
+    for (const tool of ["grok-build", "cursor"] as const) {
+      const grok = committedFix();
+      const surface = serveSkills(tempDir(), tool);
+      const t = runReview(grok.f, grok.record, grok.handback, { served: surface, host: { tool, policy: READ_ONLY_POLICY }, escalation: { ownerWords: ASKED, listing: LISTING, depth: settlesAtMax } });
+      expect({ tool, launches: launches(t, surface, surface.wrapper("bug-fix-reviewer")), messages: t.messages }).toEqual({
+        tool,
+        launches: ["installed"],
+        messages: [`FIX-BUG: INCOMPLETE (deeper pass)\nTo review at max, run \`sh scripts/agent-install.sh --tool ${tool} --agent bug-fix-reviewer --effort max --force\`, then start a fresh review.`],
+      });
+    }
+  });
+
+  test("escalation: the Report step names the one-escalation mark, the owner's words, and the fresh admission", () => {
+    const step = mustStep(FIX_BUG, "Parent", "Report.").text;
+    for (const name of [ESCALATE_ONCE, ESCALATE_ADMISSION, OWNER_MAX, "`effort: max`", "with the variant replaced by `max`", "Mark the review escalated before the launch.", "Never lower an effort, edit the installed definition"]) expect({ name, named: step.includes(name) }).toEqual({ name, named: true });
+    // Without the rule the parent keeps today's report.
+    const verdict = { verdict: "INCOMPLETE", base: "b", head: "h", findings: "none", missing: DEEPER_PASS, reason: "r" };
+    const ctx = { host: "opencode" as const, wrapper: wrapper(REVIEWER_DIR, "opencode.md"), ownerWords: ASKED, listing: LISTING, escalated: false };
+    expect(escalation(step, verdict, ctx)).toEqual({ launch: { model: ASTRA_MAX } });
+    expect(escalation(step.replace(ESCALATE_ONCE, "Act on it"), verdict, ctx)).toBeUndefined();
+    expect(escalation(step, verdict, { ...ctx, escalated: true })).toBeUndefined();
+    expect(maxLaunch("claude-code", wrapper(REVIEWER_DIR, "claude-code.md"))).toEqual({ launch: { effort: "max" } });
+  });
 });

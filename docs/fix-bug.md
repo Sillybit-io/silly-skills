@@ -24,6 +24,14 @@ The run ends with one of these lines:
 | `FIX-BUG: INCOMPLETE (<what is missing>)` | A restriction or a piece of evidence could not be shown; the line names it. The run launches nothing more, and the bug is not reported fixed. What the run made before the stop stays as it is: nothing yet, the red test, or the unreviewed local commit. |
 | `FIX-BUG: STOPPED (<kind>; <bugRef>)` | The run stopped. The lines below it give the reason and the next action. |
 
+The reviewer runs at `high` effort. When it needs more reasoning, it returns `INCOMPLETE` with `deeper pass`, and the main session runs one more fresh review at `max`, once:
+
+- Claude Code launches it with `effort: max` right away.
+- OpenCode launches it at the installed model with `#max`, such as `openai/gpt-6.3-astra#max`, when the model list shows that variant and you asked for a review at `max`. Otherwise the run ends with `FIX-BUG: INCOMPLETE (deeper pass)` and the line "Reply `review at max` to run one more review at `<model>#max`." That reply is your permission.
+- Grok Build ends with `FIX-BUG: INCOMPLETE (deeper pass)` and the installer command that pins the reviewer at `max`.
+
+A second deeper pass goes to you as `FIX-BUG: INCOMPLETE (deeper pass)`. The run never lowers an effort or edits an installed persona.
+
 A verdict covers one commit only: a later commit needs a new review. Nothing is pushed. Saying "fix bug" and your yes never cover a push, a pull request, a tracker update, or a release; those stay your own steps.
 
 A `scope` stop names `plan-writer` as the next role. It means the fix needs a strict area (security, sign-in, permissions, production, shared services, or stored data and migrations), a second implementation file or package, a dependency, a refactor, or a public-interface change. The stop names the paths it left untouched. Give that evidence to `plan-writer`, or to `plan-loop` to write and review the plan. An `unclear` stop asks instead for the one answer that tells the possible causes apart.

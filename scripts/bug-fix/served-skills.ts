@@ -504,7 +504,47 @@ export function retainedReport(step: string, raw: string, example: string): stri
     : raw;
 }
 
-type Delivery = Readonly<{ turn: Turn; wrapperSha256: string; skillSha256: string; skillSource: SelectedSkill["source"]; profile?: ResolvedProfile; payload: unknown }>;
+/* Review escalation: one more fresh review at `max` on the reviewer's own deeper-pass signal. */
+export const DEEPER_PASS = "deeper pass";
+export const ESCALATE_ONCE = "Act on it only when `missing` is exactly `deeper pass` and this review is not yet escalated";
+export const ESCALATE_ADMISSION = "Admit a fresh reviewer for the same package as in Check the reviewer, with a new invocation";
+export const OWNER_MAX = "the owner's own words in this session ask for a review at `max`";
+export const MAX_REPLY = "review at max";
+const ASKS_FOR_MAX = /\breview at `?max`?(?![\w#-])/i;
+export type EscalationLaunch = Readonly<{ model: string } | { effort: "max" }>;
+export type EscalationContext = { host: HostTool; wrapper: string; ownerWords: readonly string[]; listing?: readonly string[]; escalated: boolean };
+export type EscalationStep = { launch: EscalationLaunch } | { message: string; ask?: true } | undefined;
+const deeper = (detail: string) => `FIX-BUG: INCOMPLETE (${DEEPER_PASS})\n${detail}`;
+
+/** The `max` launch for this installed definition, or what keeps it from one. */
+export function maxLaunch(host: HostTool, wrapper: string): { launch: EscalationLaunch } | { missing: string } {
+  const fm = parseFrontmatter(wrapper.split("\n"), { permissionList: host === "opencode" });
+  const already = { missing: "The installed bug-fix-reviewer is already at max." };
+  if (fm.problems.length === 0 && host === "claude-code") return fm.top.effort === "max" ? already : { launch: { effort: "max" } };
+  const [model, variant] = (fm.top.model ?? "").split("#");
+  if (fm.problems.length !== 0 || host !== "opencode" || model === "") return { missing: "The installed bug-fix-reviewer names no model line to raise." };
+  return variant === "max" ? already : { launch: { model: `${model}#max` } };
+}
+
+/** Report step: the relaunch a deeper-pass verdict earns, a message to the owner, or undefined to keep today's report. */
+export function escalation(step: string, verdict: Readonly<Record<string, string>>, ctx: EscalationContext): EscalationStep {
+  if (!step.includes(ESCALATE_ONCE) || !step.includes(ESCALATE_ADMISSION)) return undefined;
+  if (verdict.verdict !== "INCOMPLETE" || verdict.missing !== DEEPER_PASS || ctx.escalated) return undefined;
+  if (isGrokBuild(ctx.host)) return { message: deeper(`To review at max, run \`sh scripts/agent-install.sh --tool ${ctx.host} --agent bug-fix-reviewer --effort max --force\`, then start a fresh review.`) };
+  const raised = maxLaunch(ctx.host, ctx.wrapper);
+  if ("missing" in raised) return { message: deeper(raised.missing) };
+  const { launch } = raised;
+  if (!("model" in launch)) return { launch };
+  if (!(ctx.listing ?? []).includes(launch.model)) return { message: deeper(`The model listing does not show \`${launch.model}\`.`) };
+  if (!step.includes(OWNER_MAX) || !ctx.ownerWords.some((words) => ASKS_FOR_MAX.test(words))) {
+    return { message: deeper(`Reply \`${MAX_REPLY}\` to run one more review at \`${launch.model}\`.`), ask: true };
+  }
+  return { launch };
+}
+
+type Delivery = Readonly<{ turn: Turn; wrapperSha256: string; skillSha256: string; skillSource: SelectedSkill["source"]; profile?: ResolvedProfile; payload: unknown; launch?: EscalationLaunch }>;
+/** The fixture reviewer's reply at one launch: the detached review, or what this depth of reasoning settles. */
+export type ReviewDepth = (launch: EscalationLaunch | undefined, review: Readonly<Record<string, string>>) => Record<string, string>;
 export type ReviewReply = Readonly<{ verdict: Readonly<Record<string, string>>; sender?: string }>;
 export type SubstituteReply = (turn: Turn) => ReviewReply | undefined;
 
@@ -530,8 +570,8 @@ export function dispatchSpy() {
     get consumed() {
       return consumed.slice();
     },
-    send(turn: Turn, inputs: InstalledInputs, evidence: TurnEvidence | undefined, payload: unknown, create: boolean) {
-      const delivery = immutable(
+    send(turn: Turn, inputs: InstalledInputs, evidence: TurnEvidence | undefined, payload: unknown, create: boolean, launch?: EscalationLaunch) {
+      const delivery: Delivery = immutable(
         structuredClone({
           turn,
           wrapperSha256: hash(Buffer.from(inputs.wrapper)),
@@ -539,6 +579,7 @@ export function dispatchSpy() {
           skillSource: inputs.source,
           profile: evidence?.profile,
           payload,
+          ...(launch === undefined ? {} : { launch }),
         }),
       );
       if (create) {
@@ -548,10 +589,11 @@ export function dispatchSpy() {
       delivered.push(delivery);
       return delivery;
     },
-    consumeReview(delivery: Delivery): ReviewReply {
+    consumeReview(delivery: Delivery, depth?: ReviewDepth): ReviewReply {
       const skill = selectedSkills.get(delivery);
       if (skill === undefined || returned.has(delivery)) throw new Error("review requires a fresh admitted delivery");
-      const reply = immutable({ verdict: review(skill, delivery.payload as ReviewPackage) });
+      const judged = review(skill, delivery.payload as ReviewPackage);
+      const reply = immutable({ verdict: depth === undefined ? judged : depth(delivery.launch, judged) });
       returned.set(delivery, reply);
       consumed.push(Object.freeze({ delivery, reply }));
       return reply;
