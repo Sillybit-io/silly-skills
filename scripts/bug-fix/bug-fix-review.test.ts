@@ -1680,12 +1680,12 @@ describe("bug-fix-review package", () => {
     expect(readFileSync(join(FIXER_DIR, "skill"), "utf8")).toBe("fix-bug\n");
   });
 
-  test("has the house shape: frontmatter at 0.1.1 with the Astra hint, six sections, a short description, and the footer", () => {
+  test("has the house shape: frontmatter at 0.2.0 with the Astra hint, six sections, a short description, and the footer", () => {
     const end = REVIEW.indexOf("\n---", 3);
     const fm = parseFrontmatter(REVIEW.slice(0, end + 4).split("\n"));
     expect(fm.problems).toEqual([]);
     expect(fm.top.name).toBe("bug-fix-review");
-    expect(fm.nested.metadata).toEqual({ version: "0.1.1", category: "engineering", "suggested-model": "openai/gpt-6.3-astra", "suggested-effort": "max" });
+    expect(fm.nested.metadata).toEqual({ version: "0.2.0", category: "engineering", "suggested-model": "openai/gpt-6.3-astra", "suggested-effort": "high" });
     expect(fm.top.description.length).toBeLessThan(700);
     const body = REVIEW.slice(end + 4);
     expect(body.split("\n").length).toBeLessThan(500);
@@ -1752,7 +1752,7 @@ describe("bug-fix-reviewer persona", () => {
 
   test("OpenCode: the parsed reviewer permits its own skill but denies synthetic_ticket_update even over an earlier allow", () => {
     const top = fm("opencode.md");
-    expect({ mode: top.top.mode, model: top.top.model }).toEqual({ mode: "subagent", model: "openai/gpt-6.3-astra#max" });
+    expect({ mode: top.top.mode, model: top.top.model }).toEqual({ mode: "subagent", model: "openai/gpt-6.3-astra#high" });
     const rules = top.permissions;
     expect(rules[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
     const earlier: Rule[] = [
@@ -1795,10 +1795,10 @@ describe("bug-fix-reviewer persona", () => {
     const claude = fm("claude-code.md").top;
     expect(claude.tools.split(",").map((t) => t.trim())).toEqual(["Read"]);
     expect(claude.skills).toBe("[bug-fix-review]");
-    expect({ model: claude.model, effort: claude.effort }).toEqual({ model: "opus", effort: "max" });
-    expect(file("claude-code.md")).toContain("`openai/gpt-6.3-astra` at `max` effort. Claude Code runs Claude models only, so this wrapper pins `opus` instead.");
+    expect({ model: claude.model, effort: claude.effort }).toEqual({ model: "opus", effort: "high" });
+    expect(file("claude-code.md")).toContain("`openai/gpt-6.3-astra` at `high` effort. Claude Code runs Claude models only, so this wrapper pins `opus` instead.");
     const cursor = fm("grok-build.md").top;
-    expect({ model: cursor.model, readonly: cursor.readonly }).toEqual({ model: "gpt-6.3-astra[effort=max]", readonly: "true" });
+    expect({ model: cursor.model, readonly: cursor.readonly }).toEqual({ model: "gpt-6.3-astra[effort=high]", readonly: "true" });
     const body = file("grok-build.md");
     expect(body).toContain("Do not launch another subagent");
     expect(body).toContain("It does not block Task or the MCP tools you inherit");
@@ -1860,7 +1860,7 @@ const REVIEW_CONTRACT: Entry[] = [
   },
   { role: "Reviewer", label: "Judge the note.", names: ["four fields: Symptom, Root cause, Fix, and Test", "`<note>:<line>`", NOTE_FIX_POLARITY] },
   { role: "Reviewer", label: "Ask through the parent.", names: ["`<revision>:<path>`", "isolated copy", "at most 3 items", "Never ask for a shell", "never run a command yourself"] },
-  { role: "Reviewer", label: "Return the verdict.", names: ["`base`", "`head`", "`CHANGES NEEDED`", "at most 5 findings", "`INCOMPLETE`", "`PASS`", "a later commit needs a fresh review"] },
+  { role: "Reviewer", label: "Return the verdict.", names: ["`base`", "`head`", "`CHANGES NEEDED`", "at most 5 findings", "`INCOMPLETE`", "`PASS`", "`deeper pass` as the only item in `missing`", "a later commit needs a fresh review"] },
 ];
 
 /** The fix-bug parent steps the handoff relies on. */
@@ -1895,6 +1895,15 @@ describe("bug-fix-review Workflow: contract", () => {
       expect({ label, after: number(label) > number("Check the identity.") }).toEqual({ label, after: true });
     }
     expect(noteFields(mustStep(REVIEW, "Reviewer", "Judge the note.").text)).toEqual(["Symptom", "Root cause", "Fix", "Test"]);
+  });
+
+  test("the deeper-pass signal asks for effort, not evidence, names no model, and never stands in for a finding", () => {
+    const output = section(REVIEW, "Output format");
+    expect(output).toContain("`deeper pass` is the one `missing` item that asks for more effort, not more evidence");
+    expect(output).toContain("Name it alone, and never a model.");
+    expect(section(REVIEW, "Guardrails")).toContain("NEVER ask for a deeper pass to avoid a finding, or while a package field is missing.");
+    // The review block keeps its six fields.
+    expect(reviewFields(REVIEW)).toEqual(["verdict", "base", "head", "findings", "missing", "reason"]);
   });
 
   test("a copy without the identity check fails its contract check, with the examples intact", () => {

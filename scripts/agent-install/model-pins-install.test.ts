@@ -24,21 +24,21 @@ const PINS: Record<Tool, Record<Persona, Pin>> = {
     "ui-engineer": { model: "opus", effort: "high" },
     "plan-reviewer": { model: "opus", effort: "high" },
     "plan-result-reviewer": { model: "opus", effort: "high" },
-    "bug-fix-reviewer": { model: "opus", effort: "max" },
+    "bug-fix-reviewer": { model: "opus", effort: "high" },
   },
   opencode: {
     "plan-writer": { model: "anthropic/claude-fable-5-2#high", effort: null },
     "ui-engineer": { model: "anthropic/claude-opus-5-5#high", effort: null },
     "plan-reviewer": { model: "openai/gpt-6.3-astra#high", effort: null },
     "plan-result-reviewer": { model: "openai/gpt-6.3-astra#high", effort: null },
-    "bug-fix-reviewer": { model: "openai/gpt-6.3-astra#max", effort: null },
+    "bug-fix-reviewer": { model: "openai/gpt-6.3-astra#high", effort: null },
   },
   cursor: {
     "plan-writer": { model: "claude-fable-5-2[effort=high]", effort: null },
     "ui-engineer": { model: "claude-opus-5-5[effort=high]", effort: null },
     "plan-reviewer": { model: "gpt-6.3-astra[effort=high]", effort: null },
     "plan-result-reviewer": { model: "gpt-6.3-astra[effort=high]", effort: null },
-    "bug-fix-reviewer": { model: "gpt-6.3-astra[effort=max]", effort: null },
+    "bug-fix-reviewer": { model: "gpt-6.3-astra[effort=high]", effort: null },
   },
 };
 
