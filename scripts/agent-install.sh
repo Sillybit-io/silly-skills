@@ -8,10 +8,11 @@
 # POSIX sh only: no bashisms, so it runs the same under bash, dash, and zsh.
 #
 # Usage:
-#   agent-install.sh --tool claude-code|opencode|cursor (--agent <persona> | --all)
+#   agent-install.sh --tool claude-code|opencode|grok-build (--agent <persona> | --all)
 #                     [--global] [--dest <dir>] [--model <id>] [--effort <level>]
 #                     [--agents-dir <dir>] [--source <github-url>] [--dry-run]
 #                     [--force] [--help]
+# --tool cursor, deprecated, installs grok-build.md into .cursor/agents.
 #
 # Exit code is 0 on success, 1 on any error (unknown tool, unknown persona,
 # missing wrapper, a rejected --source host, or an existing file without --force).
@@ -20,7 +21,7 @@ set -eu
 
 usage() {
   cat <<'USAGE'
-Usage: agent-install.sh --tool claude-code|opencode|cursor (--agent <persona> | --all)
+Usage: agent-install.sh --tool claude-code|opencode|grok-build (--agent <persona> | --all)
                          [--global] [--dest <dir>] [--model <id>] [--effort <level>]
                          [--agents-dir <dir>] [--source <github-url>] [--dry-run]
                          [--force] [--help]
@@ -29,7 +30,9 @@ Copies agents/<persona>/<tool>.md into the agent directory your tool reads.
 --agent accepts one persona or a comma-separated list. --all installs every
 persona directory that contains that tool's file.
 
-  --tool <name>       claude-code, opencode, or cursor. Required.
+  --tool <name>       claude-code, opencode, or grok-build. Required.
+                      cursor is a deprecated name: it installs the
+                      grok-build file into .cursor/agents.
   --agent <persona>   Persona folder name, or several separated by commas.
                       Required unless --all.
   --all               Install every persona in agents/ that has this tool's file.
@@ -40,7 +43,7 @@ persona directory that contains that tool's file.
   --model <id>        Rewrite the wrapper's model line to this value. For
                       opencode, a trailing #<variant> sets the variant.
   --effort <level>    Rewrite the wrapper's effort: the claude-code effort
-                      line, the cursor [effort=...] suffix, or the opencode
+                      line, the grok-build [effort=...] suffix, or the opencode
                       #<variant>. On opencode a legacy reasoningEffort line
                       becomes the variant and is removed.
   --agents-dir <dir>  Read personas from this directory instead of agents/
@@ -95,9 +98,13 @@ fi
 case "$tool" in
   claude-code) wrapper_file="claude-code.md" ;;
   opencode) wrapper_file="opencode.md" ;;
-  cursor) wrapper_file="grok-build.md" ;;
+  grok-build) wrapper_file="grok-build.md" ;;
+  cursor)
+    wrapper_file="grok-build.md"
+    echo "note: --tool cursor is deprecated; use --tool grok-build (Grok Build's terminal app reads .grok/agents)" >&2
+    ;;
   *)
-    echo "error: unknown tool '$tool' (expected claude-code, opencode, or cursor)" >&2
+    echo "error: unknown tool '$tool' (expected claude-code, opencode, grok-build, or cursor)" >&2
     exit 1
     ;;
 esac
@@ -218,6 +225,7 @@ resolve_dest() {
     case "$tool" in
       claude-code) printf '%s\n' "$HOME/.claude/agents" ;;
       opencode) printf '%s\n' "$HOME/.config/opencode/agents" ;;
+      grok-build) printf '%s\n' "$HOME/.grok/agents" ;;
       cursor) printf '%s\n' "$HOME/.cursor/agents" ;;
     esac
     return
@@ -225,6 +233,7 @@ resolve_dest() {
   case "$tool" in
     claude-code) printf '%s\n' ".claude/agents" ;;
     opencode) printf '%s\n' ".opencode/agents" ;;
+    grok-build) printf '%s\n' ".grok/agents" ;;
     cursor) printf '%s\n' ".cursor/agents" ;;
   esac
 }
@@ -314,7 +323,7 @@ write_wrapper() {
 
   if [ -n "$model" ] || [ -n "$effort" ]; then
     case "$tool" in
-      cursor)
+      grok-build|cursor)
         NEWMODEL="$model" NEWEFFORT="$effort" awk '
           BEGIN { newmodel = ENVIRON["NEWMODEL"]; neweffort = ENVIRON["NEWEFFORT"]; fm = 0 }
           NR == 1 && $0 == "---" { fm = 1; print; next }

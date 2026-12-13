@@ -15,12 +15,13 @@ setDefaultTimeout(60_000);
 const repo = join(import.meta.dir, "..", "..");
 const INSTALLER = join(repo, "scripts/agent-install.sh");
 const PERSONAS = ["plan-writer", "plan-reviewer", "plan-scout", "plan-builder", "plan-loop", "plan-result-reviewer"] as const;
-const TOOLS = ["claude-code", "opencode", "cursor"] as const;
+const TOOLS = ["claude-code", "opencode", "grok-build", "cursor"] as const;
 // The installer's --dest form writes one file per persona, named for the
-// persona, not the tool: agent-install.sh --tool cursor --dest <dir> writes
+// persona, not the tool: agent-install.sh --tool grok-build --dest <dir> writes
 // <dir>/<persona>.md, matching what each tool's own default directory
-// (.claude/agents/, .opencode/agents/, .cursor/agents/) expects.
-const SOURCE_FILE = { "claude-code": "claude-code.md", opencode: "opencode.md", cursor: "grok-build.md" } as const;
+// (.claude/agents/, .opencode/agents/, .grok/agents/) expects. cursor is the
+// deprecated name for grok-build and installs the same file.
+const SOURCE_FILE = { "claude-code": "claude-code.md", opencode: "opencode.md", "grok-build": "grok-build.md", cursor: "grok-build.md" } as const;
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -100,6 +101,7 @@ describe("planning-install: detached installation, one persona per tool", () => 
   test("plan-scout takes an OpenAI model: only the model line changes", () => {
     const overrides = [
       { tool: "opencode", model: "openai/gpt-6-luna" },
+      { tool: "grok-build", model: "gpt-5.6-luna" },
       { tool: "cursor", model: "gpt-5.6-luna" },
     ] as const;
     for (const { tool, model } of overrides) {

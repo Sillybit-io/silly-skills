@@ -80,12 +80,20 @@ function sandbox(): Sandbox {
   return s;
 }
 
-function run(s: Sandbox, argv: string[]): { code: number; out: string } {
+type Run = { code: number; stdout: string; stderr: string; out: string };
+
+/** Keeps the two streams apart: paths and `wrote` lines come on stdout, notes and errors on stderr. `out` joins them for a failure message only. */
+function run(s: Sandbox, argv: string[]): Run {
   const env: Record<string, string> = { PATH: `${s.bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: s.home, TMPDIR: join(s.root, "tmp"), FETCH_LOG: s.log };
   for (const name of ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) env[name] = CLOSED_PROXY;
   const p = Bun.spawnSync(argv, { cwd: s.project, env, stdout: "pipe", stderr: "pipe" });
-  return { code: p.exitCode, out: p.stdout.toString() + p.stderr.toString() };
+  const stdout = p.stdout.toString();
+  const stderr = p.stderr.toString();
+  return { code: p.exitCode, stdout, stderr, out: stdout + stderr };
 }
+
+/** What a successful install prints on stderr: one deprecation note for the old cursor name, nothing for another tool. */
+const expectedStderr = (host: Host): string => (host === "cursor" ? "note: --tool cursor is deprecated; use --tool grok-build (Grok Build's terminal app reads .grok/agents)\n" : "");
 
 /** Every fetch the stand-ins were asked for. */
 function fetches(s: Sandbox): string[] {
@@ -97,7 +105,7 @@ function fetches(s: Sandbox): string[] {
 }
 
 /** Both personas for one host, with no --agents-dir, --source, --dest, or --global: the installer's clone check picks the source, and the host's default directory in the project is the destination. */
-function install(s: Sandbox, host: Host, installer = INSTALLER, extra: string[] = []): { code: number; out: string } {
+function install(s: Sandbox, host: Host, installer = INSTALLER, extra: string[] = []): Run {
   return run(s, ["sh", installer, "--tool", host, "--agent", PERSONAS.join(","), ...extra]);
 }
 
@@ -454,10 +462,10 @@ describe("bug-fix install: both personas, from this clone, with no fetch", () =>
     test(`happy: ${host} gets both wrappers in a fresh project, byte for byte, with no fetch and nothing global`, () => {
       const s = sandbox();
       const r = install(s, host);
-      expect({ exit: r.code, fetches: fetches(s), out: r.out }).toEqual({ exit: 0, fetches: [], out: r.out });
+      expect({ exit: r.code, fetches: fetches(s), stderr: r.stderr, out: r.out }).toEqual({ exit: 0, fetches: [], stderr: expectedStderr(host), out: r.out });
       expect(readdirSync(join(s.project, AGENTS_DIR[host])).sort()).toEqual(PERSONAS.map((p) => `${p}.md`).sort());
       for (const persona of PERSONAS) {
-        expect(r.out).toContain(`wrote ${AGENTS_DIR[host]}/${persona}.md`);
+        expect(r.stdout).toContain(`wrote ${AGENTS_DIR[host]}/${persona}.md`);
         expect({ persona, same: readFileSync(wrapperPath(s.project, host, persona)).equals(source(host, persona)) }).toEqual({ persona, same: true });
       }
       // Nothing global: HOME stays empty, and the project holds only the host's own directory.
@@ -470,8 +478,8 @@ describe("bug-fix install: both personas, from this clone, with no fetch", () =>
     for (const host of HOSTS) {
       const s = sandbox();
       const r = install(s, host, INSTALLER, ["--dry-run"]);
-      const printed = r.out.trim().split("\n");
-      expect({ host, exit: r.code, local: printed.every((line) => line.startsWith("/")) }).toEqual({ host, exit: 0, local: true });
+      const printed = r.stdout.trim().split("\n");
+      expect({ host, exit: r.code, stderr: r.stderr, local: printed.every((line) => line.startsWith("/")) }).toEqual({ host, exit: 0, stderr: expectedStderr(host), local: true });
       expect(printed.map((line) => realpathSync(line))).toEqual(PERSONAS.map((p) => realpathSync(join(repo, "agents", p, SOURCE_FILE[host]))));
       expect(fetches(s)).toEqual([]);
     }
@@ -481,7 +489,7 @@ describe("bug-fix install: both personas, from this clone, with no fetch", () =>
     for (const marker of [true, false]) {
       const s = sandbox();
       // The stand-in, not a real curl, answers in this environment, so the fetch below cannot leave the machine.
-      expect(run(s, ["sh", "-c", "command -v curl"]).out.trim()).toBe(join(s.bin, "curl"));
+      expect(run(s, ["sh", "-c", "command -v curl"]).stdout.trim()).toBe(join(s.bin, "curl"));
       const clone = join(s.root, "clone");
       mkdirSync(join(clone, "scripts"), { recursive: true });
       cpSync(INSTALLER, join(clone, "scripts/agent-install.sh"));
