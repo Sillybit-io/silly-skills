@@ -46,7 +46,7 @@ type Frontmatter = ReturnType<typeof parseFrontmatter>;
 /** The skill each persona loads, as its `skill` sidecar names it. */
 const OWN_SKILL = Object.fromEntries(PERSONAS.map((p) => [p, readFileSync(join(repo, "agents", p, "skill"), "utf8").trim()])) as Record<Persona, string>;
 /** The wrapper each host installs. */
-const SOURCE_FILE: Record<Host, string> = { "claude-code": "claude-code.md", opencode: "opencode.md", cursor: "cursor.md" };
+const SOURCE_FILE: Record<Host, string> = { "claude-code": "claude-code.md", opencode: "opencode.md", cursor: "grok-build.md" };
 /** Where the installer writes a persona by default, inside the project it runs from. */
 const AGENTS_DIR: Record<Host, string> = { "claude-code": ".claude/agents", opencode: ".opencode/agents", cursor: ".cursor/agents" };
 /** Where these projects keep the skill packages: the first project path each host's wrappers name. */

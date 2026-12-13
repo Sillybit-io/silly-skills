@@ -1737,7 +1737,7 @@ describe("bug-fix-reviewer persona", () => {
 
   test("loads bug-fix-review, routes questions to the parent, and launches no agent in every host", () => {
     expect(file("skill")).toBe("bug-fix-review\n");
-    for (const name of ["claude-code.md", "opencode.md", "cursor.md"]) {
+    for (const name of ["claude-code.md", "opencode.md", "grok-build.md"]) {
       const body = file(name);
       expect({ name, skill: body.includes("`bug-fix-review`"), parent: /cannot ask the owner/.test(body), launch: /launch(es)? no agent/.test(body) }).toEqual({
         name,
@@ -1795,16 +1795,16 @@ describe("bug-fix-reviewer persona", () => {
     expect(claude.skills).toBe("[bug-fix-review]");
     expect({ model: claude.model, effort: claude.effort }).toEqual({ model: "opus", effort: "max" });
     expect(file("claude-code.md")).toContain("`openai/gpt-6.3-astra` at `max` effort. Claude Code runs Claude models only, so this wrapper pins `opus` instead.");
-    const cursor = fm("cursor.md").top;
+    const cursor = fm("grok-build.md").top;
     expect({ model: cursor.model, readonly: cursor.readonly }).toEqual({ model: "gpt-6.3-astra[effort=max]", readonly: "true" });
-    const body = file("cursor.md");
+    const body = file("grok-build.md");
     expect(body).toContain("Do not launch another subagent");
     expect(body).toContain("It does not block Task or the MCP tools you inherit");
     expect(body).toContain("The pin follows Grok Build's model page for GPT-6.3 Astra and was not run here.");
   });
 
   test("Check the reviewer: the shipped files pass, and a missing restriction stops the run before any package or launch", () => {
-    const cursor: Host = { tool: "cursor", file: file("cursor.md"), policy: READ_ONLY_POLICY };
+    const cursor: Host = { tool: "cursor", file: file("grok-build.md"), policy: READ_ONLY_POLICY };
     for (const host of [OPENCODE, { tool: "claude-code", file: file("claude-code.md") } as Host, cursor]) {
       expect({ tool: host.tool, missing: reviewerRestrictionMissing(FIX_BUG, host) }).toEqual({ tool: host.tool, missing: null });
     }

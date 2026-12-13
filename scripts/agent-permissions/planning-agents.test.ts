@@ -284,7 +284,7 @@ describe("planning agents: OpenCode mode and delegation", () => {
   test("plan-builder may run record-receipt.ts, and its Claude Code and Cursor personas name it", () => {
     const fm = frontmatterOf("plan-builder", "opencode.md");
     expect(effect(fm.permissions, "shell", "bun */record-receipt.ts *")).toBe("allow");
-    for (const file of ["claude-code.md", "cursor.md"]) {
+    for (const file of ["claude-code.md", "grok-build.md"]) {
       expect({ file, names: readWrapper("plan-builder", file).includes("`record-receipt.ts`") }).toEqual({ file, names: true });
     }
   });
@@ -362,13 +362,13 @@ describe("planning agents: Cursor readonly and depth-limit fallback", () => {
   };
 
   for (const persona of PERSONAS) {
-    test(`${persona}/cursor.md readonly is ${EXPECTED_READONLY[persona]}`, () => {
-      const fm = frontmatterOf(persona, "cursor.md");
+    test(`${persona}/grok-build.md readonly is ${EXPECTED_READONLY[persona]}`, () => {
+      const fm = frontmatterOf(persona, "grok-build.md");
       expect(fm.top.readonly).toBe(String(EXPECTED_READONLY[persona]));
     });
 
-    test(`${persona}/cursor.md states the depth-limit fallback whenever it delegates`, () => {
-      const body = readWrapper(persona, "cursor.md");
+    test(`${persona}/grok-build.md states the depth-limit fallback whenever it delegates`, () => {
+      const body = readWrapper(persona, "grok-build.md");
       const delegates = EXPECTED_DELEGATES[persona].length > 0;
       expect({ persona, delegates, hasFallback: body.includes("third level") }).toEqual({ persona, delegates, hasFallback: delegates });
     });
@@ -389,10 +389,10 @@ function suggestedEffort(skill: string): string | undefined {
 function wrapperEffortDifferences(agentsRoot: string, persona: string, effort: string): string[] {
   const top = (file: string) => parseFrontmatter(readFileSync(join(agentsRoot, persona, file), "utf8").split(/\r?\n/)).top;
   const claude = top("claude-code.md").effort;
-  const cursor = /\[effort=([a-z]+)\]$/.exec(top("cursor.md").model ?? "")?.[1];
+  const cursor = /\[effort=([a-z]+)\]$/.exec(top("grok-build.md").model ?? "")?.[1];
   const differences: string[] = [];
   if (claude !== effort) differences.push(`${persona}/claude-code.md: effort is ${claude ?? "none"}, not ${effort}`);
-  if (cursor !== effort) differences.push(`${persona}/cursor.md: effort is ${cursor ?? "none"}, not ${effort}`);
+  if (cursor !== effort) differences.push(`${persona}/grok-build.md: effort is ${cursor ?? "none"}, not ${effort}`);
   return differences;
 }
 
@@ -409,12 +409,12 @@ describe("plan-builder: the Claude Code and Cursor effort", () => {
     const root = mkdtempSync(join(tmpdir(), "planning-agents-effort-"));
     try {
       cpSync(join(agentsRoot, "plan-builder"), join(root, "plan-builder"), { recursive: true });
-      const path = join(root, "plan-builder", "cursor.md");
+      const path = join(root, "plan-builder", "grok-build.md");
       const text = readFileSync(path, "utf8");
       const changed = text.replace("[effort=high]", "[effort=max]");
       expect(changed).not.toBe(text);
       writeFileSync(path, changed);
-      expect(wrapperEffortDifferences(root, "plan-builder", "high")).toEqual(["plan-builder/cursor.md: effort is max, not high"]);
+      expect(wrapperEffortDifferences(root, "plan-builder", "high")).toEqual(["plan-builder/grok-build.md: effort is max, not high"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -474,10 +474,10 @@ describe("planning agents: mutation detection", () => {
   test("a cursor wrapper missing the depth-limit fallback is detected", () => {
     withMutated(
       "plan-loop",
-      "cursor.md",
+      "grok-build.md",
       (t) => t.replace(/ A subagent launched by another subagent cannot launch a third level[^.]*\./, ""),
       (dir) => {
-        const body = readFileSync(join(dir, "cursor.md"), "utf8");
+        const body = readFileSync(join(dir, "grok-build.md"), "utf8");
         expect(body.includes("third level")).toBe(false);
       },
     );

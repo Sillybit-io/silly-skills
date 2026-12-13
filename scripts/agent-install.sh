@@ -95,7 +95,7 @@ fi
 case "$tool" in
   claude-code) wrapper_file="claude-code.md" ;;
   opencode) wrapper_file="opencode.md" ;;
-  cursor) wrapper_file="cursor.md" ;;
+  cursor) wrapper_file="grok-build.md" ;;
   *)
     echo "error: unknown tool '$tool' (expected claude-code, opencode, or cursor)" >&2
     exit 1

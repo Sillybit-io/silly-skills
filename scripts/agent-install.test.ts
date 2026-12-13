@@ -34,12 +34,15 @@ const WRAPPER_BODY: Record<Tool, string> = {
   cursor: ["---", "name: plan-review", "description: Reviews a plan.", "model: gpt-6-astra[effort=max]", "readonly: false", "---", "", "Body.", ""].join("\n"),
 };
 
-/** Writes agentsDir/<persona>/<tool>.md for the given tools. */
+/** The wrapper file each tool reads from a persona folder. */
+const SOURCE_FILE: Record<Tool, string> = { "claude-code": "claude-code.md", opencode: "opencode.md", cursor: "grok-build.md" };
+
+/** Writes agentsDir/<persona>/<source file> for the given tools. */
 function writeWrapper(agentsDir: string, persona: string, tools: Tool[]): void {
   const personaDir = join(agentsDir, persona);
   mkdirSync(personaDir, { recursive: true });
   for (const tool of tools) {
-    writeFileSync(join(personaDir, `${tool}.md`), WRAPPER_BODY[tool], "utf8");
+    writeFileSync(join(personaDir, SOURCE_FILE[tool]), WRAPPER_BODY[tool], "utf8");
   }
 }
 
@@ -269,7 +272,7 @@ describe("agent-install.sh model variants and overrides", () => {
     const agentsDir = newDir();
     const dest = newDir();
     mkdirSync(join(agentsDir, "p"), { recursive: true });
-    writeFileSync(join(agentsDir, "p", `${tool}.md`), body, "utf8");
+    writeFileSync(join(agentsDir, "p", SOURCE_FILE[tool]), body, "utf8");
     const result = run(["--tool", tool, "--agent", "p", "--agents-dir", agentsDir, "--dest", dest, ...extra]);
     const path = join(dest, "p.md");
     let text = "";

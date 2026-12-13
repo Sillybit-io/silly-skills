@@ -20,7 +20,7 @@ const TOOLS = ["claude-code", "opencode", "cursor"] as const;
 // persona, not the tool: agent-install.sh --tool cursor --dest <dir> writes
 // <dir>/<persona>.md, matching what each tool's own default directory
 // (.claude/agents/, .opencode/agents/, .cursor/agents/) expects.
-const SOURCE_FILE = { "claude-code": "claude-code.md", opencode: "opencode.md", cursor: "cursor.md" } as const;
+const SOURCE_FILE = { "claude-code": "claude-code.md", opencode: "opencode.md", cursor: "grok-build.md" } as const;
 
 const dirs: string[] = [];
 afterEach(() => {

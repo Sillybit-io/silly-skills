@@ -1790,7 +1790,7 @@ describe("bug-fixer persona", () => {
 
   test("loads fix-bug, routes questions to the parent, and launches no agent in every host", () => {
     expect(file("skill")).toBe("fix-bug\n");
-    for (const name of ["claude-code.md", "opencode.md", "cursor.md"]) {
+    for (const name of ["claude-code.md", "opencode.md", "grok-build.md"]) {
       const body = file(name);
       expect({ name, skill: body.includes("`fix-bug`"), parent: /cannot ask the owner/.test(body), launch: /launch(es)? no agent/.test(body) }).toEqual({
         name,
@@ -1842,9 +1842,9 @@ describe("bug-fixer persona", () => {
     expect(claude.tools.split(",").map((t) => t.trim())).toEqual(["Read", "Grep", "Glob", "Edit", "Write", "Bash", "Skill"]);
     expect(claude.skills).toBe("[fix-bug]");
     expect({ model: claude.model, effort: claude.effort }).toEqual({ model: "sonnet", effort: "high" });
-    const cursor = fm("cursor.md").top;
+    const cursor = fm("grok-build.md").top;
     expect({ model: cursor.model, readonly: cursor.readonly }).toEqual({ model: "claude-sonnet-5-5[effort=high]", readonly: "false" });
-    expect(file("cursor.md")).toContain("Do not launch another subagent");
+    expect(file("grok-build.md")).toContain("Do not launch another subagent");
   });
 
   test("Check the fixer: a wrapper without the initial deny or the subagent deny stops the run before any launch", () => {

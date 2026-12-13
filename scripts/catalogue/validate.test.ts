@@ -122,8 +122,8 @@ function writeSkill(root: string, category: string, dirName: string, overrides: 
 }
 
 /**
- * Writes agents/<dirName>/{skill,claude-code.md,opencode.md,cursor.md}.
- * "missing-all" writes none. "missing-one" omits cursor.md. "wrong-name" gives
+ * Writes agents/<dirName>/{skill,claude-code.md,opencode.md,grok-build.md}.
+ * "missing-all" writes none. "missing-one" omits grok-build.md. "wrong-name" gives
  * claude-code.md's `name` a value other than the persona folder.
  */
 function writeAgentWrappers(root: string, _category: string, dirName: string, mode: AgentWrapperMode): void {
@@ -142,7 +142,7 @@ function writeAgentWrappers(root: string, _category: string, dirName: string, mo
   writeFileSync(join(agentsDir, "claude-code.md"), `---\nname: ${claudeCodeName}\ndescription: Runs the ${dirName} skill.\n${modelLine}tools: Read, Skill\n---${body}`, "utf8");
   writeFileSync(join(agentsDir, "opencode.md"), ["---", `description: Runs the ${dirName} skill.`, "mode: subagent", openCodeModelLine.trimEnd(), "permissions:", "  - action: read", '    resource: "*"', "    effect: allow", "---", body].join("\n"), "utf8");
   if (mode !== "missing-one") {
-    writeFileSync(join(agentsDir, "cursor.md"), `---\nname: ${dirName}\ndescription: Runs the ${dirName} skill.\n${cursorModelLine}readonly: false\n---${body}`, "utf8");
+    writeFileSync(join(agentsDir, "grok-build.md"), `---\nname: ${dirName}\ndescription: Runs the ${dirName} skill.\n${cursorModelLine}readonly: false\n---${body}`, "utf8");
   }
 }
 
@@ -615,7 +615,7 @@ describe("validate", () => {
 
     const findings = result.errors.filter((error) => error.code === "AGENT_WRAPPERS");
     expect(findings).toHaveLength(1);
-    expect(findings[0]?.file).toBe("agents/plan-writer/cursor.md");
+    expect(findings[0]?.file).toBe("agents/plan-writer/grok-build.md");
   });
 
   test("a wrapper whose name does not match the persona fails with AGENT_WRAPPERS", () => {
