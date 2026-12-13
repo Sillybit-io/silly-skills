@@ -461,6 +461,8 @@ export type Todo = {
   strict: string[];
   /** Behavior ids from `Serves`; empty for `Serves: none` or no field. */
   serves: string[];
+  /** The backticked entries of the optional `Owns` field: paths, directories ending in `/`, or globs; empty without the field. */
+  owns: string[];
 };
 
 /** A Behavior line: `- B<n> (<case>): Given ..., when ..., then ...`. `text` is the part after the colon. */
@@ -496,6 +498,44 @@ export type ParsedPlan = {
   evidenceIndex: { value: unknown; no: number } | { error: string; no: number } | null;
   citations: { path: string; start: number; end: number; line: number }[];
 };
+
+/** Two `Owns` entries overlap when equal, when a directory holds the other, or when a glob's text before `*` and the other's start one another. */
+export function ownsEntriesOverlap(a: string, b: string): boolean {
+  const x = a.replace(/^(\.\/)+/, "");
+  const y = b.replace(/^(\.\/)+/, "");
+  if (x.includes("*") || y.includes("*")) {
+    const px = x.split("*")[0];
+    const py = y.split("*")[0];
+    return px.startsWith(py) || py.startsWith(px);
+  }
+  if (x.replace(/\/+$/, "") === y.replace(/\/+$/, "")) return true;
+  return (x.endsWith("/") && y.startsWith(x)) || (y.endsWith("/") && x.startsWith(y));
+}
+
+/** The first pair of entries, one from each `Owns` list, that overlap, or null when the lists are disjoint. */
+export function ownsOverlap(a: readonly string[], b: readonly string[]): [string, string] | null {
+  for (const x of a) {
+    for (const y of b) if (ownsEntriesOverlap(x, y)) return [x, y];
+  }
+  return null;
+}
+
+/** One advisory line per wave whose todos overlap in `Owns`, naming each pair and its entries. */
+export function ownsOverlapLines(plan: ParsedPlan): string[] {
+  const out: string[] = [];
+  for (const wave of plan.waves) {
+    const todos = wave.todos.map((id) => plan.todos.find((t) => t.id === id)).filter((t): t is Todo => t !== undefined && t.owns.length > 0);
+    const pairs: string[] = [];
+    for (let i = 0; i < todos.length; i++) {
+      for (let j = i + 1; j < todos.length; j++) {
+        const hit = ownsOverlap(todos[i].owns, todos[j].owns);
+        if (hit) pairs.push(`${todos[i].id} and ${todos[j].id} at \`${hit[0]}\`${hit[0] === hit[1] ? "" : ` and \`${hit[1]}\``}`);
+      }
+    }
+    if (pairs.length > 0) out.push(`Owns overlap in wave ${wave.wave}: ${pairs.join("; ")}`);
+  }
+  return out;
+}
 
 /** Merged fenced json blocks of a whole sibling file, such as the evidence index or the build file. */
 export function jsonBlocksOf(text: string): { value: unknown; no: number } | { error: string; no: number } | null {
@@ -640,6 +680,7 @@ export function parsePlan(text: string, evidenceText?: string): ParsedPlan {
         commit: false,
         strict: [],
         serves: [],
+        owns: [],
       };
       let first = true;
       for (let i = sub.start; i < sub.end; i++) {
@@ -657,6 +698,8 @@ export function parsePlan(text: string, evidenceText?: string): ParsedPlan {
         if (f && (TODO_FIELDS as readonly string[]).includes(f[1])) todo.fields[f[1]] = f[2].trim();
         // `Serves` counts only after `Closes gap`, where a plan with Behavior lines puts it.
         else if (f && f[1] === "Serves" && "Closes gap" in todo.fields) todo.fields.Serves = f[2].trim();
+        // `Owns` is optional and counts only after `References`, so a plan without it keeps its todo digests.
+        else if (f && f[1] === "Owns" && "References" in todo.fields) todo.fields.Owns = f[2].trim();
       }
       const closes = todo.fields["Closes gap"] ?? "";
       todo.closes = /^none\.?$/i.test(closes) ? [] : (closes.match(/\bG\d+\b/g) ?? []);
@@ -668,6 +711,7 @@ export function parsePlan(text: string, evidenceText?: string): ParsedPlan {
       todo.strict = /^no$/i.test(strict) ? [] : strict.split(/\s*,\s*/).filter(Boolean);
       const serves = todo.fields.Serves ?? "";
       todo.serves = /^none\.?$/i.test(serves) ? [] : (serves.match(/\bB\d+\b/g) ?? []);
+      todo.owns = [...(todo.fields.Owns ?? "").matchAll(/`([^`]+)`/g)].map((r) => r[1].trim()).filter(Boolean);
       plan.todos.push(todo);
     }
   }
@@ -3408,6 +3452,8 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
   // Only a plan with slices gets the slice keys, so the output of any other plan stays as it was.
   if (plan.slices.length > 0) result.slices = plan.slices.map(({ id, name, branch, todos }) => ({ id, name, branch, todos }));
   validateStructure(ctx, plan);
+  // An overlap in `Owns` is advice: like a soft cap, it never decides a verdict.
+  ctx.capGaps.push(...ownsOverlapLines(plan));
   // A running build keeps the plan it was approved with, so resume mode does not weigh it.
   if (mode !== "resume") {
     const size = bytes.length + (evidenceText === null ? 0 : Buffer.byteLength(evidenceText, "utf8"));

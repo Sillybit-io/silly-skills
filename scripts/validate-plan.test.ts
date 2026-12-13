@@ -13,7 +13,7 @@ import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdte
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { main as recordMain } from "../skills/planning/plan-builder/scripts/record-receipt.ts";
-import { amendRefusal, canonicalJson, canonicalSpecDigest, FORMAT_1_MESSAGE, filePathWords, parsePlan, planIgnored, planScope, qaLabels, requiredCheckIds, requiredTargets, SCOPE_SUBSECTIONS, SECTIONS, TODO_FIELDS, type Todo, todoDigest, validatePlan } from "./validate-plan.ts";
+import { amendRefusal, canonicalJson, canonicalSpecDigest, FORMAT_1_MESSAGE, filePathWords, ownsEntriesOverlap, ownsOverlap, parsePlan, planIgnored, planScope, qaLabels, requiredCheckIds, requiredTargets, SCOPE_SUBSECTIONS, SECTIONS, TODO_FIELDS, type Todo, todoDigest, validatePlan } from "./validate-plan.ts";
 
 // Resume scenarios create git repositories and snapshots; each takes a few seconds.
 setDefaultTimeout(30_000);
@@ -1028,6 +1028,101 @@ describe("plan mode", () => {
     const root = makeProject();
     writePlan(root, planText(root));
     expect(run(root).errors.some((e) => e.message.includes("T9"))).toBe(false);
+  });
+});
+
+describe("Owns field", () => {
+  /** Puts T1 and T2 in wave 1 and gives each the `Owns` entries named, or no field for null. */
+  const withOwns =
+    (t1: string | null, t2: string | null, options: { sameWave?: boolean } = {}) =>
+    (text: string) => {
+      let out = text;
+      if (options.sameWave !== false) out = out.replace("- Wave 1: T1\n- Wave 2: T2 — needs T1\n", "- Wave 1: T1, T2\n").replace("- Depends on: T1.\n", "- Depends on: T0.\n");
+      if (t1 !== null) out = out.replace("- References: `src/app.ts:1-3`.\n", `- References: \`src/app.ts:1-3\`.\n- Owns: ${t1}.\n`);
+      if (t2 !== null) out = out.replace("- References: `src/cli.ts:1-2`, `src/app.ts:5-7`, `src/new.ts`.\n", `- References: \`src/cli.ts:1-2\`, \`src/app.ts:5-7\`, \`src/new.ts\`.\n- Owns: ${t2}.\n`);
+      return out;
+    };
+  const ownsGaps = (result: { gaps: string[] }) => result.gaps.filter((g) => g.startsWith("Owns overlap"));
+
+  test("equal entries overlap, and two different files do not", () => {
+    expect(ownsEntriesOverlap("src/a.ts", "src/a.ts")).toBe(true);
+    expect(ownsEntriesOverlap("./src/a.ts", "src/a.ts")).toBe(true);
+    expect(ownsEntriesOverlap("src/a.ts", "src/b.ts")).toBe(false);
+    expect(ownsEntriesOverlap("src/a", "src/ab")).toBe(false);
+  });
+
+  test("a directory overlaps what it holds, in either order, and nothing outside it", () => {
+    expect(ownsEntriesOverlap("src/", "src/a.ts")).toBe(true);
+    expect(ownsEntriesOverlap("src/a.ts", "src/")).toBe(true);
+    expect(ownsEntriesOverlap("src/", "src/lib/")).toBe(true);
+    expect(ownsEntriesOverlap("src", "src/")).toBe(true);
+    expect(ownsEntriesOverlap("src/", "srcs/a.ts")).toBe(false);
+    expect(ownsEntriesOverlap("src/", "lib/")).toBe(false);
+  });
+
+  test("a glob overlaps what it matches and what shares its fixed prefix", () => {
+    expect(ownsEntriesOverlap("src/*.ts", "src/a.ts")).toBe(true);
+    expect(ownsEntriesOverlap("src/a.ts", "src/*.ts")).toBe(true);
+    expect(ownsEntriesOverlap("src/*.ts", "src/lib/b.md")).toBe(true);
+    expect(ownsEntriesOverlap("src/*.ts", "src/lib/*.md")).toBe(true);
+    expect(ownsEntriesOverlap("src/lib/*", "src/")).toBe(true);
+    expect(ownsEntriesOverlap("*.md", "docs/a.ts")).toBe(true);
+    expect(ownsEntriesOverlap("src/*.ts", "docs/*.md")).toBe(false);
+    expect(ownsEntriesOverlap("src/*.ts", "docs/a.ts")).toBe(false);
+  });
+
+  test("ownsOverlap names the first overlapping pair, or null for disjoint lists", () => {
+    expect(ownsOverlap(["docs/a.md", "src/"], ["lib/", "src/a.ts"])).toEqual(["src/", "src/a.ts"]);
+    expect(ownsOverlap(["docs/a.md"], ["src/a.ts"])).toBeNull();
+    expect(ownsOverlap([], ["src/a.ts"])).toBeNull();
+  });
+
+  test("happy: one wave with src/a.ts and src/b.ts validates with no overlap line", () => {
+    const root = makeProject();
+    writePlan(root, planText(root, { mutate: withOwns("`src/a.ts`", "`src/b.ts`") }));
+    const result = run(root);
+    expect(result.errors).toEqual([]);
+    expect(ownsGaps(result)).toEqual([]);
+    const plan = parsePlan(read(root, PLAN));
+    expect(plan.todos.map((t) => t.owns)).toEqual([[], ["src/a.ts"], ["src/b.ts"]]);
+  });
+
+  test("failure: one wave with src/ and src/a.ts prints one gap that names both todos, never an error", () => {
+    const root = makeProject();
+    writePlan(root, planText(root, { mutate: withOwns("`src/`", "`docs/b.md`, `src/a.ts`") }));
+    const result = run(root);
+    expect(result.errors).toEqual([]);
+    expect(result.exitCode).toBe(0);
+    expect(ownsGaps(result)).toEqual(["Owns overlap in wave 1: T1 and T2 at `src/` and `src/a.ts`"]);
+  });
+
+  test("an overlap across two waves, or with a todo that has no Owns, prints no line", () => {
+    const apart = makeProject();
+    writePlan(apart, planText(apart, { mutate: withOwns("`src/`", "`src/a.ts`", { sameWave: false }) }));
+    expect(ownsGaps(run(apart))).toEqual([]);
+    const half = makeProject();
+    writePlan(half, planText(half, { mutate: withOwns("`src/`", null) }));
+    const result = run(half);
+    expect(result.errors).toEqual([]);
+    expect(ownsGaps(result)).toEqual([]);
+  });
+
+  test("Owns counts only after References", () => {
+    const root = makeProject();
+    writePlan(root, planText(root, { mutate: (t) => t.replace("- Must not: break register.\n", "- Must not: break register.\n- Owns: `src/a.ts`.\n") }));
+    expect(parsePlan(read(root, PLAN)).todos[1].owns).toEqual([]);
+  });
+
+  test("a plan without the field parses no Owns, gets no line, and keeps its todo digests", () => {
+    const root = makeProject();
+    const text = planText(root);
+    writePlan(root, text);
+    const result = run(root);
+    expect(result.errors).toEqual([]);
+    expect(ownsGaps(result)).toEqual([]);
+    const plan = parsePlan(text);
+    expect(plan.todos.every((t) => t.owns.length === 0 && !("Owns" in t.fields))).toBe(true);
+    for (const todo of plan.todos) expect(todoDigest(todo)).toBe(fixtureTodoDigest(text, todo.id));
   });
 });
 
