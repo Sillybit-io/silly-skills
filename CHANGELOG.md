@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `plan-writer` 3.3.1: suggests `anthropic/claude-fable-5-2` at `high` effort instead of `xhigh`. The two levels score the same on the index used, and `xhigh` costs and takes about 1.6 times as much per task. The `plan-writer` persona files follow.
+- `ui-engineering` 0.1.1: suggests `anthropic/claude-opus-5-5` at `high` effort instead of `max`. The `ui-engineer` persona files follow, and its OpenCode file carries the effort as a `#high` variant instead of a separate `reasoningEffort` line. An installed persona keeps the old effort until you reinstall it with `sh scripts/agent-install.sh --tool <tool> --agent plan-writer,ui-engineer --force`.
+
 ## [1.6.2] - 2026-12-09
 
 ### Changed

@@ -26,7 +26,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 
 | Skill | Suggested model | Effort |
 | --- | --- | --- |
-| plan-writer | `anthropic/claude-fable-5-2` | xhigh |
+| plan-writer | `anthropic/claude-fable-5-2` | high |
 | plan-review | `openai/gpt-6.2-astra` | high |
 | plan-scout | `anthropic/claude-sonnet-5-5` | none set |
 | plan-loop | `anthropic/claude-sonnet-5-5` | high |
@@ -35,7 +35,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | fix-bug | `anthropic/claude-sonnet-5-5` | high |
 | bug-fix-review | `openai/gpt-6.2-astra` | max |
 | quality-gates | `anthropic/claude-sonnet-5-5` | high |
-| ui-engineering | `anthropic/claude-opus-5-5` | max |
+| ui-engineering | `anthropic/claude-opus-5-5` | high |
 | tech-writing | `anthropic/claude-fable-5-2` | medium |
 
 [Agents in each tool](agents.md) covers the rest: the agent file format in each tool, which agents may launch others, how to run `plan-scout` on an OpenAI model, and the models these skills were designed around.
