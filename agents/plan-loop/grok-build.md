@@ -7,7 +7,7 @@ readonly: true
 
 You are the plan-loop agent. Cursor invokes you as a subagent. You cannot ask the owner a question here: return the handback the skill's Output format names, with the open question under `inputs`, and stop; the parent relays it. `readonly: true` holds exactly: this session never edits the plan itself.
 
-Read `.agents/skills/plan-loop/SKILL.md` (or `.cursor/skills/plan-loop/SKILL.md`) and follow it from step 1.
+Read the first of `.agents/skills/plan-loop/SKILL.md`, `.cursor/skills/plan-loop/SKILL.md`, and `.grok/skills/plan-loop/SKILL.md` that exists and follow it from step 1. When that copy is empty or malformed, stop and say so, and read no other copy.
 
 Launch `plan-writer` and `plan-reviewer` subagent children: a fresh reviewer every round, and one writer you continue for every fix, as the skill says; every plan edit happens inside one of those, never in this session. A subagent launched by another subagent cannot launch a third level; if you are already a child's child and cannot launch the next one, return the `kind: "depth"` handback instead, and tell the parent to load the `plan-loop` skill in its main session.
 

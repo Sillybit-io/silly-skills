@@ -7,7 +7,7 @@ readonly: false
 
 Mode: non-interactive.
 
-Read `.agents/skills/tech-writing/SKILL.md` (or `.cursor/skills/tech-writing/SKILL.md`) and follow it exactly.
+Read the first of `.agents/skills/tech-writing/SKILL.md`, `.cursor/skills/tech-writing/SKILL.md`, and `.grok/skills/tech-writing/SKILL.md` that exists and follow it exactly. When that copy is empty or malformed, stop and say so, and read no other copy.
 
 Run the skill's Workflow from step 1 against the request you were given. Where the skill would ask who the reader is, state the most defensible assumption in the reply instead of stopping to ask.
 

@@ -440,6 +440,22 @@ describe("agent-install.sh grok-build and the deprecated cursor name", () => {
     }
   });
 
+  test("every shipped grok-build.md reads the first of its three skill paths that exists and stops on a malformed copy", () => {
+    const agents = join(import.meta.dir, "..", "agents");
+    const personas = readdirSync(agents).sort();
+    expect(personas).toHaveLength(11);
+    for (const persona of personas) {
+      const skill = readFileSync(join(agents, persona, "skill"), "utf8").trim();
+      const body = readFileSync(join(agents, persona, "grok-build.md"), "utf8");
+      const reads = body.split("\n").filter((line) => line.startsWith("Read "));
+      const paths = [".agents", ".cursor", ".grok"].map((dir) => `\`${dir}/skills/${skill}/SKILL.md\``);
+      expect({ persona, reads: reads.length }).toEqual({ persona, reads: 1 });
+      expect({ persona, start: reads[0].startsWith(`Read the first of ${paths[0]}, ${paths[1]}, and ${paths[2]} that exists`) }).toEqual({ persona, start: true });
+      expect({ persona, stop: reads[0].includes("When that copy is empty or malformed, stop and say so, and read no other copy.") }).toEqual({ persona, stop: true });
+      expect({ persona, named: [...body.matchAll(/`[^`\s]*skills\/[a-z0-9-]+\/SKILL\.md`/g)].map((m) => m[0]) }).toEqual({ persona, named: paths });
+    }
+  });
+
   test("an unknown tool names grok-build among the expected tools", () => {
     const result = run(["--tool", "grok", "--agent", "plan-scout", "--dry-run"]);
     expect(result.code).toBe(1);

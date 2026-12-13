@@ -76,6 +76,7 @@ import {
   type GreenEvidence,
   INSTALLED_INPUTS,
   installedInputs,
+  isGrokBuild,
   matchesApproval,
   type ObjectTree,
   OWN_NEW_TEST,
@@ -663,7 +664,7 @@ function isolatedAnswer(f: Fixture, testRev: string, codeRev: string, command: s
 
 /** A synthetic effective policy that a Cursor host shows for one child. */
 type Policy = { launch: "blocked" | "allowed"; tools: string[] };
-type Host = { tool: "opencode" | "claude-code" | "cursor"; file: string; policy?: Policy; launch?: "denied" };
+type Host = { tool: "opencode" | "claude-code" | "cursor" | "grok-build"; file: string; policy?: Policy; launch?: "denied" };
 
 const wrapper = (dir: string, name: string): string => readFileSync(join(dir, name), "utf8");
 const OPENCODE: Host = { tool: "opencode", file: wrapper(REVIEWER_DIR, "opencode.md") };
@@ -681,7 +682,7 @@ function reviewerRestrictionMissing(text: string, host: Host): string | null {
   if (host.tool === "claude-code") return claudeRoleMissing(host.file, "bug-fix-reviewer");
   if (step.includes(CURSOR_DEFINITION)) {
     const fm = parseFrontmatter(host.file.split("\n"));
-    if (fm.problems.length !== 0 || fm.top.name !== "bug-fix-reviewer" || fm.top.readonly !== "true" || !/`\.(?:agents|cursor)\/skills\/bug-fix-review\/SKILL\.md`/.test(host.file)) return MISSING_CURSOR_DEFINITION;
+    if (fm.problems.length !== 0 || fm.top.name !== "bug-fix-reviewer" || fm.top.readonly !== "true" || !/`\.(?:agents|cursor|grok)\/skills\/bug-fix-review\/SKILL\.md`/.test(host.file)) return MISSING_CURSOR_DEFINITION;
   }
   if (host.policy === undefined) return MISSING_POLICY;
   if (host.policy.launch !== "blocked") return "a block on Task and every other launch tool";
@@ -767,8 +768,9 @@ function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions =
   const inputs = installedInputs(served.project, turn, reviewStep, served.lookup);
   if ("missing" in inputs) return stop(inputs.missing);
   const host = opts.host;
-  if (opts.evidence === undefined && host?.tool === "cursor" && host.policy === undefined) return stop(MISSING_POLICY);
-  const proof = opts.evidence !== undefined ? opts.evidence(turn) : host?.tool === "cursor" && host.policy !== undefined ? { ...boundEvidence(turn), profile: { tool: host.tool, ...host.policy } } : boundEvidence(turn);
+  const grok = host !== undefined && isGrokBuild(host.tool) ? host : undefined;
+  if (opts.evidence === undefined && grok !== undefined && grok.policy === undefined) return stop(MISSING_POLICY);
+  const proof = opts.evidence !== undefined ? opts.evidence(turn) : grok?.policy !== undefined ? { ...boundEvidence(turn), profile: { tool: grok.tool as "cursor" | "grok-build", ...grok.policy } } : boundEvidence(turn);
   const missing = effectiveRestrictionMissing(fixerStep, reviewStep, turn, proof);
   if (missing !== null) return stop(missing);
   const green = opts.green === undefined ? f.green : opts.green();
@@ -2613,6 +2615,68 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     const weak = runReview(f, record, handback, { served, host: { tool: "cursor", policy: READ_ONLY_POLICY } });
     expect(weak.spy.delivered[0]?.wrapperSha256).toBe(sha256(wrongMode));
     expect(weak.messages[0]).toStartWith("FIX-BUG: FIXED");
+  });
+
+  test("Grok Build terminal: a project with only .grok/agents and .grok/skills admits the reviewer; the Agents Window stops at its missing definition", () => {
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    const served = serveSkills(tempDir(), "grok-build");
+    expect(readdirSync(served.project)).toEqual([".grok"]);
+    expect(readdirSync(join(served.project, ".grok")).sort()).toEqual(["agents", "skills"]);
+    const window = runReview(f, record, handback, { served: { ...served, tool: "cursor" }, host: { tool: "cursor", policy: READ_ONLY_POLICY } });
+    expect(window.messages).toEqual(["FIX-BUG: INCOMPLETE (bug-fix-reviewer: unreadable installed definition)"]);
+    expect({ created: window.spy.created, delivered: window.spy.delivered, ran: f.ran }).toEqual({ created: [], delivered: [], ran: [] });
+    const terminal = runReview(f, record, handback, { served, host: { tool: "grok-build", policy: READ_ONLY_POLICY } });
+    expect(terminal.spy.created.map(({ host, role }) => `${host} ${role}`)).toEqual(["grok-build bug-fix-reviewer"]);
+    expect(terminal.spy.delivered[0]).toMatchObject({
+      wrapperSha256: sha256(readFileSync(join(served.project, ".grok/agents/bug-fix-reviewer.md"))),
+      skillSha256: sha256(readFileSync(join(served.project, ".grok/skills/bug-fix-review/SKILL.md"))),
+      skillSource: "project",
+      profile: { tool: "grok-build" },
+    });
+    expect(terminal.review?.verdict).toBe("PASS");
+    expect(terminal.messages.at(-1)).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
+  });
+
+  test("Grok Build legacy: a project installed with --tool cursor, its skill under .agents/skills, is still admitted", () => {
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    const served = serveSkills(tempDir(), "cursor");
+    expect(readdirSync(served.project).sort()).toEqual([".agents", ".cursor"]);
+    const s = runReview(f, record, handback, { served, host: { tool: "cursor", policy: READ_ONLY_POLICY } });
+    expect(s.spy.delivered[0]).toMatchObject({ skillSha256: sha256(readFileSync(join(served.project, ".agents/skills/bug-fix-review/SKILL.md"))), skillSource: "project" });
+    expect(s.review?.verdict).toBe("PASS");
+    expect(s.messages.at(-1)).toStartWith("FIX-BUG: FIXED");
+  });
+
+  test.each([
+    ["grok-build", "empty", "empty bug-fix-review skill"],
+    ["grok-build", "wrong name", "mismatched bug-fix-review skill or missing Reviewer Workflow"],
+    ["cursor", "empty", "empty bug-fix-review skill"],
+    ["cursor", "wrong name", "mismatched bug-fix-review skill or missing Reviewer Workflow"],
+  ] as const)("Grok Build %s: a %s skill in the first existing path stops with INCOMPLETE and reads no second path", (tool, damage, missing) => {
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    const served = serveSkills(tempDir(), tool);
+    const good = served.skill("bug-fix-reviewer");
+    const [first, second, third] = [".agents", ".cursor", ".grok"].map((dir) => join(served.project, dir, "skills/bug-fix-review/SKILL.md"));
+    // A usable copy waits in the third path; the second is a directory, so any read of it fails.
+    mkdirSync(dirname(first), { recursive: true });
+    writeFileSync(first, damage === "empty" ? "" : good.replace("name: bug-fix-review", "name: another-skill"));
+    mkdirSync(second, { recursive: true });
+    mkdirSync(dirname(third), { recursive: true });
+    writeFileSync(third, good);
+    const s = runReview(f, record, handback, { served, host: { tool, policy: READ_ONLY_POLICY } });
+    expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (bug-fix-reviewer: ${missing})`]);
+    expect({ created: s.spy.created, delivered: s.spy.delivered, ran: f.ran }).toEqual({ created: [], delivered: [], ran: [] });
+    // With the first copy gone, the lookup reaches the second path and fails there, not at the third.
+    rmSync(first);
+    const next = runReview(f, record, handback, { served, host: { tool, policy: READ_ONLY_POLICY } });
+    expect(next.messages).toEqual(["FIX-BUG: INCOMPLETE (bug-fix-reviewer: unreadable bug-fix-review skill)"]);
+    expect(next.spy.delivered).toEqual([]);
   });
 
   test("D12 unsupported sealed input does not turn a local symlink into a regular file or yield review", () => {

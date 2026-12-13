@@ -9,11 +9,16 @@ import { review, reviewerWorkflowUsable } from "./detached-review.ts";
 const repo = join(import.meta.dir, "..", "..");
 export const ROLES = ["bug-fixer", "bug-fix-reviewer"] as const;
 export type Persona = (typeof ROLES)[number];
-export type HostTool = "claude-code" | "opencode" | "cursor";
-const AGENTS = { "claude-code": ".claude/agents", opencode: ".opencode/agents", cursor: ".cursor/agents" };
-const SKILLS = { "claude-code": ".claude/skills", opencode: ".agents/skills", cursor: ".agents/skills" };
+/** Grok Build has two surfaces: `cursor` is its Agents Window, and `grok-build` its terminal app. */
+export type HostTool = "claude-code" | "opencode" | "cursor" | "grok-build";
+/** The folder each surface reads a child's definition from; `--tool <name>` writes it. */
+const AGENTS = { "claude-code": ".claude/agents", opencode: ".opencode/agents", cursor: ".cursor/agents", "grok-build": ".grok/agents" };
+const SKILLS = { "claude-code": ".claude/skills", opencode: ".agents/skills", cursor: ".agents/skills", "grok-build": ".grok/skills" };
 const ROLE_SKILL = { "bug-fixer": "fix-bug", "bug-fix-reviewer": "bug-fix-review" };
-const PROJECT_SKILLS = { "claude-code": [".claude"], opencode: [".agents", ".opencode"], cursor: [".agents", ".cursor"] };
+const GROK_SKILLS = [".agents", ".cursor", ".grok"];
+const PROJECT_SKILLS = { "claude-code": [".claude"], opencode: [".agents", ".opencode"], cursor: GROK_SKILLS, "grok-build": GROK_SKILLS };
+/** Both Grok Build surfaces read the wrapper's own project paths, with no named loader. */
+export const isGrokBuild = (tool: HostTool): tool is "cursor" | "grok-build" => tool === "cursor" || tool === "grok-build";
 
 /** Install into the caller's private temporary directory using only this clone. */
 export function serveSkills(root: string, tool: HostTool = "opencode", separateNamedSkills = false) {
@@ -35,13 +40,13 @@ export function serveSkills(root: string, tool: HostTool = "opencode", separateN
   for (const skill of Object.values(ROLE_SKILL)) cpSync(join(repo, "skills/engineering", skill), join(project, SKILLS[tool], skill), { recursive: true });
   const projectSkillPath = (role: Persona) => join(project, SKILLS[tool], ROLE_SKILL[role], "SKILL.md");
   const namedRoot = join(home, SKILLS[tool]);
-  if (separateNamedSkills && tool !== "cursor") {
+  if (separateNamedSkills && !isGrokBuild(tool)) {
     mkdirSync(namedRoot, { recursive: true });
     for (const skill of Object.values(ROLE_SKILL)) cpSync(join(project, SKILLS[tool], skill), join(namedRoot, skill), { recursive: true });
   }
   const namedSkillPath = (role: Persona) => (separateNamedSkills ? join(namedRoot, ROLE_SKILL[role], "SKILL.md") : projectSkillPath(role));
   const lookup: NamedLookup = (turn, name) => {
-    if (turn.host !== tool || ROLE_SKILL[turn.role] !== name || tool === "cursor") return undefined;
+    if (turn.host !== tool || ROLE_SKILL[turn.role] !== name || isGrokBuild(tool)) return undefined;
     const path = namedSkillPath(turn.role);
     try {
       return { skill: readSkillFile(path), source: tool === "opencode" ? "named" : "preload" };
@@ -210,7 +215,7 @@ export function fixtureTurns() {
     return { host, project, role, mode: "subagent", invocation, session: session ?? `${role === "bug-fixer" ? "fixer" : "reviewer"}-${invocation}` };
   };
 }
-export type ResolvedProfile = { tool: "opencode"; rules: readonly Rule[]; complete: boolean; allToolsGoverned: boolean } | { tool: "claude-code" | "cursor"; launch: "blocked" | "allowed"; tools: readonly string[] };
+export type ResolvedProfile = { tool: "opencode"; rules: readonly Rule[]; complete: boolean; allToolsGoverned: boolean } | { tool: "claude-code" | "cursor" | "grok-build"; launch: "blocked" | "allowed"; tools: readonly string[] };
 export type TurnEvidence = { binding: Turn; throughCompletion: boolean; coversQueuedWork: boolean; profile: ResolvedProfile };
 export type EvidenceSource = (turn: Turn) => TurnEvidence | undefined;
 
@@ -424,23 +429,23 @@ export function installedInputs(project: string, turn: Turn, step: string, looku
         return { missing: `the installed Cursor ${role} definition` };
       }
     }
-  } else if (!step.includes(BYPASS_INPUTS) && tool !== "cursor") {
+  } else if (!step.includes(BYPASS_INPUTS) && !isGrokBuild(tool)) {
     // Existing test mutations can bypass the check by skipping its entire step.
     return stopped("missing installed input check");
   }
 
   const name = ROLE_SKILL[role];
   const allowed = PROJECT_SKILLS[tool].map((dir) => skillLookup(dir, name));
-  const directive = wrapper.split("\n").find((line) => line.startsWith(tool === "cursor" ? "Read `" : "Load the"));
+  const directive = wrapper.split("\n").find((line) => line.startsWith(isGrokBuild(tool) ? "Read the first of `" : "Load the"));
   const named = [...(directive ?? "").matchAll(/`(\.[a-z-]+\/skills\/[a-z-]+\/SKILL\.md)`/g)].map((match) => match[1]);
   if (validated && tool === "opencode" && !wrapper.includes(`call the \`skill\` tool with the name \`${name}\`.`)) {
     return stopped(`missing ${name} skill selection in installed definition`);
   }
   if (named.length === 0 || named.some((path) => !allowed.includes(path))) return stopped(`missing ${name} skill selection in installed definition`);
-  if (tool !== "cursor" && lookup === undefined) return stopped(`missing host lookup for ${name}`);
+  if (!isGrokBuild(tool) && lookup === undefined) return stopped(`missing host lookup for ${name}`);
   let selected: SelectedSkill;
   try {
-    selected = (tool === "cursor" ? undefined : lookup?.(turn, name)) ?? { skill: readFirst(project, named), source: "project" };
+    selected = (isGrokBuild(tool) ? undefined : lookup?.(turn, name)) ?? { skill: readFirst(project, named), source: "project" };
   } catch {
     return stopped(`unreadable ${name} skill`);
   }
