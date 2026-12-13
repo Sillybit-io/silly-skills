@@ -27,10 +27,10 @@ const PAIRS = [
   { persona: "bug-fix-reviewer", skill: "bug-fix-review" },
 ] as const;
 
-const HOSTS = ["OpenCode", "Claude Code", "Cursor"] as const;
+const HOSTS = ["OpenCode", "Claude Code", "Grok Build"] as const;
 
 /** The wrapper file the installer copies for each tool. */
-const TOOL_FILES = { "claude-code": "claude-code.md", opencode: "opencode.md", cursor: "grok-build.md" } as const;
+const TOOL_FILES = { "claude-code": "claude-code.md", opencode: "opencode.md", "grok-build": "grok-build.md", cursor: "grok-build.md" } as const;
 
 type Table = { header: string[]; rows: string[][] };
 type Pair = { persona: string; skill: string };

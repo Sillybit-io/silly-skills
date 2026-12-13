@@ -17,7 +17,7 @@ const PERSONAS = ["plan-writer", "ui-engineer", "plan-reviewer", "plan-result-re
 type Persona = (typeof PERSONAS)[number];
 type Pin = { model: string | null; effort: string | null };
 
-/** What each installed file pins. Claude Code runs Claude models only, so its reviewers pin `opus`; OpenCode carries the effort as a `#<variant>`, and Cursor as an `[effort=...]` suffix. */
+/** What each installed file pins. Claude Code runs Claude models only, so its reviewers pin `opus`; OpenCode carries the effort as a `#<variant>`, and Grok Build as an `[effort=...]` suffix. */
 const PINS: Record<Tool, Record<Persona, Pin>> = {
   "claude-code": {
     "plan-writer": { model: "fable", effort: "high" },

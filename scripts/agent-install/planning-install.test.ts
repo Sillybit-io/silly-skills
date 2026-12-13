@@ -113,7 +113,7 @@ describe("planning-install: detached installation, one persona per tool", () => 
       const modelAt = source.findIndex((line) => line.startsWith("model: "));
       expect({ tool, sourceHasModelLine: modelAt > 0 }).toEqual({ tool, sourceHasModelLine: true });
       // The exact line rules out an effort part: no OpenCode #<variant> and no
-      // Cursor [effort=...] suffix.
+      // Grok Build [effort=...] suffix.
       expect({ tool, line: installed[modelAt] }).toEqual({ tool, line: `model: ${model}` });
       expect({ tool, rest: installed.filter((_, i) => i !== modelAt) }).toEqual({ tool, rest: source.filter((_, i) => i !== modelAt) });
     }

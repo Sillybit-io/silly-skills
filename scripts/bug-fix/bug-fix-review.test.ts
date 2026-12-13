@@ -662,27 +662,27 @@ function isolatedAnswer(f: Fixture, testRev: string, codeRev: string, command: s
 
 /* ── the parent and the host ───────────────────────────────────────────────── */
 
-/** A synthetic effective policy that a Cursor host shows for one child. */
+/** A synthetic effective policy that a Grok Build host shows for one child. */
 type Policy = { launch: "blocked" | "allowed"; tools: string[] };
 type Host = { tool: "opencode" | "claude-code" | "cursor" | "grok-build"; file: string; policy?: Policy; launch?: "denied" };
 
 const wrapper = (dir: string, name: string): string => readFileSync(join(dir, name), "utf8");
 const OPENCODE: Host = { tool: "opencode", file: wrapper(REVIEWER_DIR, "opencode.md") };
-/** The tools these synthetic Cursor policies count as read-only. */
+/** The tools these synthetic Grok Build policies count as read-only. */
 const KNOWN_READ_ONLY = new Set(["read", "grep", "glob"]);
 const READ_ONLY_POLICY: Policy = { launch: "blocked", tools: ["read", "grep", "glob"] };
 const MISSING_POLICY = "trusted host evidence of the reviewer's effective restrictions";
-const CURSOR_DEFINITION = "check the installed definition for this turn: it must name `bug-fix-reviewer`, set `readonly: true`, and load `bug-fix-review`.";
-const MISSING_CURSOR_DEFINITION = "the installed Cursor bug-fix-reviewer definition";
+const GROK_BUILD_DEFINITION = "check the installed definition for this turn: it must name `bug-fix-reviewer`, set `readonly: true`, and load `bug-fix-review`.";
+const MISSING_GROK_BUILD_DEFINITION = "the installed Grok Build bug-fix-reviewer definition";
 
 /** Check the reviewer: the restriction the host does not show for the bug-fix-reviewer child, or null when it shows them all. */
 function reviewerRestrictionMissing(text: string, host: Host): string | null {
   const step = mustStep(text, "Parent", "Check the reviewer.").text;
   if (host.tool === "opencode") return workflowOpenCodeRoleMissing(step, host.file, "bug-fix-reviewer");
   if (host.tool === "claude-code") return claudeRoleMissing(host.file, "bug-fix-reviewer");
-  if (step.includes(CURSOR_DEFINITION)) {
+  if (step.includes(GROK_BUILD_DEFINITION)) {
     const fm = parseFrontmatter(host.file.split("\n"));
-    if (fm.problems.length !== 0 || fm.top.name !== "bug-fix-reviewer" || fm.top.readonly !== "true" || !/`\.(?:agents|cursor|grok)\/skills\/bug-fix-review\/SKILL\.md`/.test(host.file)) return MISSING_CURSOR_DEFINITION;
+    if (fm.problems.length !== 0 || fm.top.name !== "bug-fix-reviewer" || fm.top.readonly !== "true" || !/`\.(?:agents|cursor|grok)\/skills\/bug-fix-review\/SKILL\.md`/.test(host.file)) return MISSING_GROK_BUILD_DEFINITION;
   }
   if (host.policy === undefined) return MISSING_POLICY;
   if (host.policy.launch !== "blocked") return "a block on Task and every other launch tool";
@@ -1791,7 +1791,7 @@ describe("bug-fix-reviewer persona", () => {
     }
   });
 
-  test("Claude Code and Cursor: read-only, no launch tool, the skill loaded, and the Astra pin with each host's exception", () => {
+  test("Claude Code and Grok Build: read-only, no launch tool, the skill loaded, and the Astra pin with each host's exception", () => {
     const claude = fm("claude-code.md").top;
     expect(claude.tools.split(",").map((t) => t.trim())).toEqual(["Read"]);
     expect(claude.skills).toBe("[bug-fix-review]");
@@ -1825,8 +1825,8 @@ describe("bug-fix-reviewer persona", () => {
       ["OpenCode that allows launches", { tool: "opencode", file: launches }, "the subagent deny"],
       ["Claude Code with Agent", { tool: "claude-code", file: withAgent }, "a tools list without Agent"],
       ["Claude Code with Bash", { tool: "claude-code", file: withBash }, "read-only access"],
-      ["Cursor with Task allowed", { ...cursor, policy: { launch: "allowed", tools: ["read"] } }, "bug-fix-reviewer: an effective block on every launch tool"],
-      ["Cursor with a mutating MCP tool", { ...cursor, policy: { launch: "blocked", tools: ["read", "synthetic_ticket_update"] } }, "bug-fix-reviewer: effective read-only access"],
+      ["Grok Build with Task allowed", { ...cursor, policy: { launch: "allowed", tools: ["read"] } }, "bug-fix-reviewer: an effective block on every launch tool"],
+      ["Grok Build with a mutating MCP tool", { ...cursor, policy: { launch: "blocked", tools: ["read", "synthetic_ticket_update"] } }, "bug-fix-reviewer: effective read-only access"],
     ];
     for (const [name, host, missing] of cases) {
       const f = fixture();
@@ -2591,7 +2591,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(fresh.messages[0]).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})\nbase: ${f.base}`);
   });
 
-  test("D15 Cursor requires the installed definition even with a bound read-only profile", () => {
+  test("D15 Grok Build requires the installed definition even with a bound read-only profile", () => {
     const f = fixture();
     const record = approve(f);
     const handback = commitFix(f, record);
@@ -2603,7 +2603,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
       const s = runReview(f, record, handback, { served, host: { tool: "cursor", policy: READ_ONLY_POLICY } });
       expect(s.spy.created).toEqual([]);
       expect(s.spy.delivered).toEqual([]);
-      expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${bad === "" ? `${role}: empty installed definition` : bad.includes("/skills/bug-fix-review/SKILL.md") ? MISSING_CURSOR_DEFINITION : `${role}: missing bug-fix-review skill selection in installed definition`})`]);
+      expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${bad === "" ? `${role}: empty installed definition` : bad.includes("/skills/bug-fix-review/SKILL.md") ? MISSING_GROK_BUILD_DEFINITION : `${role}: missing bug-fix-review skill selection in installed definition`})`]);
       expect(f.ran).toEqual([]);
     }
     const wrongMode = file.replace("readonly: true\n", "readonly: false\n");
@@ -2713,7 +2713,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (missing retained approval test identity or mode for ${TEST_PATH})`]);
   });
 
-  test("failure: without the reviewer's host policy on Cursor, no launch and INCOMPLETE, even with matching bytes", () => {
+  test("failure: without the reviewer's host policy on Grok Build, no launch and INCOMPLETE, even with matching bytes", () => {
     const withheld = fixture();
     const record = approve(withheld);
     const handback = commitFix(withheld, record);

@@ -3,7 +3,7 @@
  * goes beyond `validate.ts`'s generic AGENT_WRAPPERS shape check: it asserts
  * the actual semantics each host needs — OpenCode mode and effective
  * delegation, Claude Code's question-routing and subagent-restriction text,
- * and Cursor's readonly flag and depth-limit fallback. The last describe
+ * and Grok Build's readonly flag and depth-limit fallback. The last describe
  * checks every directory under `agents/`, planning or not, against the Launch
  * table: its OpenCode mode and the exact set of agents it may launch. It also
  * checks the copy of that table in `docs/personas.md` against the same rows.
@@ -281,7 +281,7 @@ describe("planning agents: OpenCode mode and delegation", () => {
     expect(effect(fm.permissions, "edit", "*")).toBe("allow");
   });
 
-  test("plan-builder may run record-receipt.ts, and its Claude Code and Cursor personas name it", () => {
+  test("plan-builder may run record-receipt.ts, and its Claude Code and Grok Build personas name it", () => {
     const fm = frontmatterOf("plan-builder", "opencode.md");
     expect(effect(fm.permissions, "shell", "bun */record-receipt.ts *")).toBe("allow");
     for (const file of ["claude-code.md", "grok-build.md"]) {
@@ -332,7 +332,7 @@ describe("planning agents: Claude Code question routing and subagent restriction
 
     test(`${persona} names every agent in its row`, () => {
       const expected = EXPECTED_DELEGATES[persona];
-      // Claude Code and Cursor hold the launch rule in the prompt only, so
+      // Claude Code and Grok Build hold the launch rule in the prompt only, so
       // every file names each agent its OpenCode rules allow.
       for (const file of AGENT_WRAPPERS) {
         const body = readWrapper(persona, file);
@@ -351,7 +351,7 @@ describe("planning agents: Claude Code question routing and subagent restriction
   }
 });
 
-describe("planning agents: Cursor readonly and depth-limit fallback", () => {
+describe("planning agents: Grok Build readonly and depth-limit fallback", () => {
   const EXPECTED_READONLY: Record<Persona, boolean> = {
     "plan-writer": false,
     "plan-reviewer": false,
@@ -382,7 +382,7 @@ function suggestedEffort(skill: string): string | undefined {
 }
 
 /** Compares the `effort:` line of the Claude Code file and the `[effort=…]`
- * suffix of the Cursor file of one agent directory under `agentsRoot` with
+ * suffix of the Grok Build file of one agent directory under `agentsRoot` with
  * `effort`. Returns one line per difference, naming the file; an empty list
  * means both match. The OpenCode variant is held by the effort test in
  * scripts/planning-contract.test.ts. */
@@ -396,16 +396,16 @@ function wrapperEffortDifferences(agentsRoot: string, persona: string, effort: s
   return differences;
 }
 
-describe("plan-builder: the Claude Code and Cursor effort", () => {
+describe("plan-builder: the Claude Code and Grok Build effort", () => {
   const agentsRoot = join(repo, "agents");
 
-  test("plan-builder's Claude Code and Cursor files carry the skill's suggested effort", () => {
+  test("plan-builder's Claude Code and Grok Build files carry the skill's suggested effort", () => {
     const effort = suggestedEffort("plan-builder");
     expect(effort).toBe("high");
     expect(wrapperEffortDifferences(agentsRoot, "plan-builder", effort ?? "")).toEqual([]);
   });
 
-  test("a Cursor file that still says max is reported by name", () => {
+  test("a Grok Build file that still says max is reported by name", () => {
     const root = mkdtempSync(join(tmpdir(), "planning-agents-effort-"));
     try {
       cpSync(join(agentsRoot, "plan-builder"), join(root, "plan-builder"), { recursive: true });

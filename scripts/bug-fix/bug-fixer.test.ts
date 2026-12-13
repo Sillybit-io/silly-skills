@@ -1765,7 +1765,7 @@ describe("fix-bug package", () => {
     const end = SHIPPED.indexOf("\n---", 3);
     const fm = parseFrontmatter(SHIPPED.slice(0, end + 4).split("\n"));
     expect(fm.problems).toEqual([]);
-    expect(fm.nested.metadata).toEqual({ version: "0.2.0", category: "engineering", "suggested-model": "anthropic/claude-sonnet-5-5", "suggested-effort": "high" });
+    expect(fm.nested.metadata).toEqual({ version: "0.2.1", category: "engineering", "suggested-model": "anthropic/claude-sonnet-5-5", "suggested-effort": "high" });
     expect(fm.top.description.length).toBeLessThan(700);
     const body = SHIPPED.slice(end + 4);
     expect(body.split("\n").length).toBeLessThan(500);
@@ -1837,7 +1837,7 @@ describe("bug-fixer persona", () => {
     }
   });
 
-  test("Claude Code and Cursor: no launch tool, the skill loaded, and the Sonnet pin at high effort", () => {
+  test("Claude Code and Grok Build: no launch tool, the skill loaded, and the Sonnet pin at high effort", () => {
     const claude = fm("claude-code.md").top;
     expect(claude.tools.split(",").map((t) => t.trim())).toEqual(["Read", "Grep", "Glob", "Edit", "Write", "Bash", "Skill"]);
     expect(claude.skills).toBe("[fix-bug]");
@@ -4343,7 +4343,7 @@ describe("OpenCode child admission from the detached fix-bug package", () => {
       return s;
     };
     const good = exercise(serveSkills(tempDir(), "cursor"));
-    expect(good.messages.at(-1)).toBe("FIX-BUG: INCOMPLETE (the installed Cursor bug-fix-reviewer definition)");
+    expect(good.messages.at(-1)).toBe("FIX-BUG: INCOMPLETE (the installed Grok Build bug-fix-reviewer definition)");
     expect(good.spy.created.map(({ role }) => role)).toEqual(["bug-fixer"]);
     expect(good.spy.delivered.map(({ turn }) => turn.role)).toEqual(["bug-fixer", "bug-fixer"]);
     const served = serveSkills(tempDir(), "cursor");

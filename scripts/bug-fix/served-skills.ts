@@ -426,7 +426,7 @@ export function installedInputs(project: string, turn: Turn, step: string, looku
     } else {
       const fm = parseFrontmatter(wrapper.split("\n"));
       if (fm.problems.length !== 0 || fm.top.name !== role || fm.top.readonly !== String(role === "bug-fix-reviewer")) {
-        return { missing: `the installed Cursor ${role} definition` };
+        return { missing: `the installed Grok Build ${role} definition` };
       }
     }
   } else if (!step.includes(BYPASS_INPUTS) && !isGrokBuild(tool)) {

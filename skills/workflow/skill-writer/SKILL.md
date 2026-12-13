@@ -3,7 +3,7 @@ name: skill-writer
 description: Authors and reviews SKILL.md files for the silly-skills repository. Defines the frontmatter contract, the six-section body order, the tone rules, the 700-character description budget, version-bump rules, the optional suggested-model hint, references/ for long detail, and the attribution footer. A suggested model becomes a persona through create-agent, under agents/. Use when writing a new skill, creating SKILL.md, adding a skill to skills/<category>/, bumping a skill version, or reviewing this skill for silly-skills standards.
 license: CC-BY-ND-4.0
 metadata:
-  version: "0.4.1"
+  version: "0.4.2"
   category: workflow
 ---
 
@@ -177,7 +177,7 @@ MUST:
 - MUST ship a non-empty `examples.md` in every skill directory, beside the `SKILL.md`.
 - MUST build each `examples.md` scenario from the three H2 sections `Prompt`, `Without skill`, and `With skill`, in that order.
 - MUST give both branches of a scenario the identical input: the same prompt, the same diff, the same ticket text.
-- MUST stay tool-agnostic. The skill has to work in Claude Code, Cursor, and OpenCode.
+- MUST stay tool-agnostic. The skill has to work in Claude Code, Grok Build, and OpenCode.
 - MUST point at `create-agent` whenever `metadata.suggested-model` is set, so exactly one `agents/<persona>/skill` sidecar names this skill.
 - MUST state a numbered work budget for any open-ended read, search, or render step, and name what happens at the ceiling.
 - MUST answer a hedged remark with an opinion and a yes/no question before changing an artefact, for any skill that produces one.
