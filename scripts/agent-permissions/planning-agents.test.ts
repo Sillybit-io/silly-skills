@@ -47,7 +47,8 @@ const EXPECTED_DELEGATES: Record<Persona, Persona[]> = {
 // The Launch table: for each directory under agents/, its OpenCode mode and
 // the exact set of agents it may launch. The six planning rows are the
 // fixtures above; bug-fixer, bug-fix-reviewer, quality-engineer, tech-writer,
-// and ui-engineer launch no agent.
+// ui-engineer, and plan-researcher launch no agent, and no row launches
+// plan-researcher.
 type LaunchRow = { mode: string; launches: readonly string[] };
 
 const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>([
@@ -57,6 +58,7 @@ const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>(
   ["quality-engineer", { mode: "all", launches: [] }],
   ["tech-writer", { mode: "subagent", launches: [] }],
   ["ui-engineer", { mode: "subagent", launches: [] }],
+  ["plan-researcher", { mode: "all", launches: [] }],
 ]);
 
 function readWrapper(persona: string, file: string): string {
@@ -673,5 +675,50 @@ describe("every persona: mode and launch set", () => {
     const changed = personas.replace("| ui-engineer | subagent | no | none |", "| ui-engineer | subagent | no | plan-scout |");
     expect(changed).not.toBe(personas);
     expect(docsLaunchTableDifferences(changed)).toEqual(["ui-engineer: docs/personas.md launches plan-scout, not none"]);
+  });
+});
+
+describe("plan-researcher: web reading and one note under docs/plans/research/", () => {
+  const agentsRoot = join(repo, "agents");
+
+  test("the first rule denies every action, and only reading, the web, questions, its skill, and research notes are allowed", () => {
+    const fm = frontmatterOf("plan-researcher", "opencode.md");
+    expect(fm.permissions[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
+    for (const action of ["read", "grep", "glob", "webfetch", "websearch", "question"]) {
+      expect({ action, effect: effect(fm.permissions, action, "*") }).toEqual({ action, effect: "allow" });
+    }
+    expect(effect(fm.permissions, "skill", "research-note")).toBe("allow");
+    expect(effect(fm.permissions, "skill", "plan-writer")).toBe("deny");
+    for (const action of ["shell", "subagent", "execute", "camofox_create_tab"]) {
+      expect({ action, effect: effect(fm.permissions, action, "*") }).toEqual({ action, effect: "deny" });
+    }
+    expect(effect(fm.permissions, "shell", "git status")).toBe("deny");
+  });
+
+  test("an edit resolves to allow under docs/plans/research/ and to deny anywhere else", () => {
+    const fm = frontmatterOf("plan-researcher", "opencode.md");
+    expect(effect(fm.permissions, "edit", "docs/plans/research/2026-12-14-acme-queue-retries.md")).toBe("allow");
+    for (const path of ["docs/plans/x/x.md", "docs/plans/research", "docs/research/note.md", "src/app.ts", "README.md", "*"]) {
+      expect({ path, effect: effect(fm.permissions, "edit", path) }).toEqual({ path, effect: "deny" });
+    }
+  });
+
+  test("a copy where plan-writer may launch plan-researcher is reported by the launch table check", () => {
+    expect(launchTableDifferences(agentsRoot, "plan-writer", "launch")).toEqual([]);
+    const root = mkdtempSync(join(tmpdir(), "planning-agents-researcher-"));
+    try {
+      for (const persona of listAgentDirs(agentsRoot)) {
+        cpSync(join(agentsRoot, persona), join(root, persona), { recursive: true });
+      }
+      const path = join(root, "plan-writer", "opencode.md");
+      const text = readFileSync(path, "utf8");
+      const scoutRule = '  - action: subagent\n    resource: "plan-scout"\n    effect: allow\n';
+      const changed = text.replace(scoutRule, `${scoutRule}  - action: subagent\n    resource: "plan-researcher"\n    effect: allow\n`);
+      expect(changed).not.toBe(text);
+      writeFileSync(path, changed);
+      expect(launchTableDifferences(root, "plan-writer", "launch")).toEqual(["plan-writer: subagent plan-researcher is allow, not deny"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

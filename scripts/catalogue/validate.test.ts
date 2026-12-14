@@ -729,11 +729,11 @@ describe("the real repository", () => {
     expect(result.errors.filter((error) => error.code === "MISSING_EXAMPLES")).toEqual([]);
   });
 
-  test("the repository has 21 skills, 11 personas, and no model-hint or agent-wrapper errors", () => {
+  test("the repository has 22 skills, 12 personas, and no model-hint or agent-wrapper errors", () => {
     const result = validate(repoRoot);
 
-    expect(result.skillCount).toBe(21);
-    expect(result.agentCount).toBe(11);
+    expect(result.skillCount).toBe(22);
+    expect(result.agentCount).toBe(12);
     expect(result.errors.filter((error) => error.code === "AGENT_WRAPPERS" || error.code === "SUGGESTED_MODEL")).toEqual([]);
   });
 });

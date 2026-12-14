@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `research-note` 0.1.0: answers a caller's research questions from the public web and writes one note at `docs/plans/research/<date>-<slug>.md`. The note holds the questions, a short answer to each, and a ledger of at most 40 rows and 12 KB: claim, link, read time, handle, and `verified` or `unverified`. A row is `verified` only when the source was opened and the row quotes it. It reads breadth-first, opens at most 40 sources, never writes over a note, and when the write is refused or fails it replies `NOT WRITTEN`, leaves any existing note as it is, and names no note. It suggests `anthropic/claude-sonnet-5-5` at `high`.
+- `plan-researcher` persona for `research-note`, in OpenCode, Claude Code, and Grok Build. The OpenCode file has mode `all`; its first rule denies every action, then it allows reading, searching, web search and fetch, questions, the `research-note` skill, and edits under `docs/plans/research/`, and denies every launch. No planning agent may launch it; the owner starts it when a note is wanted.
+- Tests: the research-note Output format holds the five ledger columns and both status words, and its Workflow the refused-write rule; a copy without one is reported. plan-researcher's OpenCode rules deny an edit outside `docs/plans/research/`, a shell command, and a launch; a copy where plan-writer may launch it is reported by the launch table check. The catalogue counts are 22 skills and 12 personas.
+
 ### Changed
 
 - `plan-writer` 3.3.1: suggests `anthropic/claude-fable-5-2` at `high` effort instead of `xhigh`. The two levels score the same on the index used, and `xhigh` costs and takes about 1.6 times as much per task. The `plan-writer` persona files follow.
