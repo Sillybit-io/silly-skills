@@ -509,13 +509,21 @@ export const DEEPER_PASS = "deeper pass";
 export const ESCALATE_ONCE = "Act on it only when `missing` is exactly `deeper pass` and this review is not yet escalated";
 export const ESCALATE_ADMISSION = "Admit a fresh reviewer for the same package as in Check the reviewer, with a new invocation";
 export const OWNER_MAX = "the owner's own words in this session ask for a review at `max`";
+export const LATEST_MAX = "Read those words only from the owner's latest message: its last sentence must be, in whole, the reply `review at max` or a plain instruction to run that review";
 export const MAX_REPLY = "review at max";
-/** The whole sentence is the requested reply or an imperative to run it, such as "Yes, run one more review at max."; a question or a hedge is not. */
-const ASKS_FOR_MAX = /^(?:(?:yes|ok|okay|sure|go ahead)\b[,!]?\s+)?(?:if [^,?"'“”‘’`]+,\s*)?(?:please\s+)?(?:(?:do|run|start|launch)\s+(?:(?:a|one|another)\s+)?(?:more\s+)?)?review at `?max`?(?:,?\s+please)?\s*[.!]?$/i;
+/** The whole sentence is the reply or an imperative to run it; the only condition allowed is the deeper pass, which the escalation already knows to hold. */
+const ASKS_FOR_MAX = /^(?:(?:yes|ok|okay|sure|go ahead)\b[,!]?\s+)?(?:if the (?:review|reviewer) (?:needs|wants|asks for) a deeper pass,\s*)?(?:please\s+)?(?:(?:do|run|start|launch)\s+(?:(?:a|one|another)\s+)?(?:more\s+)?)?review at `?max`?(?:,?\s+please)?\s*[.!]?$/i;
 
-/** Permission only from a sentence that affirmatively asks for the review; anything else, ambiguous wording included, is a no, and the parent asks instead. */
-export function asksForMax(words: string): boolean {
-  return words.split(/\r?\n|(?<=[.!?;])\s+/).some((raw) => ASKS_FOR_MAX.test(raw.trim()));
+/** Permission comes only from the last sentence of the owner's latest message; anything else is a no, and the parent asks instead. */
+export function asksForMax(messages: readonly string[]): boolean {
+  const latest = messages.at(-1);
+  if (latest === undefined) return false;
+  const last = latest
+    .split(/\r?\n|(?<=[.!?;])\s+/)
+    .map((raw) => raw.trim())
+    .filter((sentence) => sentence !== "")
+    .at(-1);
+  return last !== undefined && ASKS_FOR_MAX.test(last);
 }
 export type EscalationLaunch = Readonly<{ model: string } | { effort: "max" }>;
 export type EscalationContext = { host: HostTool; wrapper: string; ownerWords: readonly string[]; listing?: readonly string[]; escalated: boolean };
@@ -542,7 +550,7 @@ export function escalation(step: string, verdict: Readonly<Record<string, string
   const { launch } = raised;
   if (!("model" in launch)) return { launch };
   if (!(ctx.listing ?? []).includes(launch.model)) return { message: deeper(`The model listing does not show \`${launch.model}\`.`) };
-  if (!step.includes(OWNER_MAX) || !ctx.ownerWords.some(asksForMax)) {
+  if (!step.includes(OWNER_MAX) || !step.includes(LATEST_MAX) || !asksForMax(ctx.ownerWords)) {
     return { message: deeper(`Reply \`${MAX_REPLY}\` to run one more review at \`${launch.model}\`.`), ask: true };
   }
   return { launch };

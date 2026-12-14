@@ -82,6 +82,7 @@ import {
   INSTALLED_INPUTS,
   installedInputs,
   isGrokBuild,
+  LATEST_MAX,
   MAX_REPLY,
   matchesApproval,
   maxLaunch,
@@ -815,6 +816,8 @@ function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions =
   // Report: a deeper pass earns one more fresh, admitted review at max, once.
   const words = [...(opts.escalation?.ownerWords ?? [])];
   let escalated = false;
+  // The fixture's reply is the owner's latest message, taken once per run even when an earlier message holds the same words.
+  let replied = false;
   for (;;) {
     if (verdict === undefined) {
       s.messages.push(WRONG_REVIEW_TURN);
@@ -828,7 +831,8 @@ function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions =
       s.messages.push(next.message);
       s.outcome = "not fixed";
       const reply = opts.escalation?.reply;
-      if (next.ask === true && reply !== undefined && !words.includes(reply)) {
+      if (next.ask === true && reply !== undefined && !replied) {
+        replied = true;
         words.push(reply);
         continue;
       }
@@ -3275,7 +3279,7 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
     // A question or a hedge about the option is not a request to run it; the parent asks again.
     const ambiguous = ["How much would a review at max cost", "Is a review at max worth it?", "Review at max?", "Maybe review at max.", "I might want a review at max later.", "If you review at max, it costs more."];
     for (const words of [...refusals, ...quotations, ...ambiguous]) {
-      expect({ words, asks: asksForMax(words) }).toEqual({ words, asks: false });
+      expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: false });
       // As the request, and as the reply to the parent's question: either way, one reviewer only.
       for (const escalationOptions of [{ ownerWords: [`fix bug: ${REPORT} ${words}`] }, { ownerWords: ORDINARY, reply: words }]) {
         const { f, record, handback } = committedFix();
@@ -3285,7 +3289,7 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
       }
     }
     // The affirmative forms stay permission.
-    for (const words of [MAX_REPLY, "Please review at max.", "review at `max`", ASKED[0], "Yes, run one more review at max!", "Okay, do a review at max, please."]) expect({ words, asks: asksForMax(words) }).toEqual({ words, asks: true });
+    for (const words of [MAX_REPLY, "Please review at max.", "review at `max`", ASKED[0], "Yes, run one more review at max!", "Okay, do a review at max, please."]) expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
   });
 
   test("escalation: a variant missing from the model listing, or a refused launch, reports and launches nothing", () => {
@@ -3360,7 +3364,7 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
 
   test("escalation: the Report step names the one-escalation mark, the owner's words, and the fresh admission", () => {
     const step = mustStep(FIX_BUG, "Parent", "Report.").text;
-    for (const name of [ESCALATE_ONCE, ESCALATE_ADMISSION, OWNER_MAX, "`effort: max`", "with the variant replaced by `max`", "Mark the review escalated before the launch.", "Never lower an effort, edit the installed definition"]) expect({ name, named: step.includes(name) }).toEqual({ name, named: true });
+    for (const name of [ESCALATE_ONCE, ESCALATE_ADMISSION, OWNER_MAX, LATEST_MAX, "`effort: max`", "with the variant replaced by `max`", "Mark the review escalated before the launch.", "Never lower an effort, edit the installed definition"]) expect({ name, named: step.includes(name) }).toEqual({ name, named: true });
     // Without the rule the parent keeps today's report.
     const verdict = { verdict: "INCOMPLETE", base: "b", head: "h", findings: "none", missing: DEEPER_PASS, reason: "r" };
     const ctx = { host: "opencode" as const, wrapper: wrapper(REVIEWER_DIR, "opencode.md"), ownerWords: ASKED, listing: LISTING, escalated: false };
@@ -3368,5 +3372,76 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
     expect(escalation(step.replace(ESCALATE_ONCE, "Act on it"), verdict, ctx)).toBeUndefined();
     expect(escalation(step, verdict, { ...ctx, escalated: true })).toBeUndefined();
     expect(maxLaunch("claude-code", wrapper(REVIEWER_DIR, "claude-code.md"))).toEqual({ launch: { effort: "max" } });
+  });
+
+  /* Max consent: only the last sentence of the owner's latest message grants `max`. */
+  const ASK = `FIX-BUG: INCOMPLETE (deeper pass)\n${REPLY_LINE}`;
+  function asksAgain(ownerWords: string[]) {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords, listing: LISTING, depth: settlesAtMax } });
+    expect({ ownerWords, granted: asksForMax(ownerWords), launches: launches(s, served, served.wrapper("bug-fix-reviewer")), outcome: s.outcome, messages: s.messages }).toEqual({
+      ownerWords,
+      granted: false,
+      launches: ["installed"],
+      outcome: "not fixed",
+      messages: [ASK],
+    });
+  }
+
+  test("consent: C1, a condition other than the deeper pass asks again", () => {
+    for (const words of ["If it is cheap, review at max.", "If you agree, review at max.", "Yes, if the cost is low, run one more review at max."]) asksAgain([`fix bug: ${REPORT} ${words}`]);
+    // The deeper-pass condition, the one the escalation step already knows to hold, still grants.
+    for (const words of ["If the reviewer asks for a deeper pass, review at max.", "Yes, if the review wants a deeper pass, run one more review at max."]) expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
+  });
+
+  test("consent: C2, a request followed by a later owner message about something else asks again", () => {
+    asksAgain([...ASKED, "Also, the footer link on the orders page is broken."]);
+    asksAgain([MAX_REPLY, "Thanks."]);
+  });
+
+  test("consent: C3, a request taken back by a later message asks with the reply line, and the reply given again launches one more", () => {
+    const takenBack = [...ORDINARY, MAX_REPLY, "Hold off on that; the cost is too high."];
+    asksAgain(takenBack);
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: takenBack, reply: MAX_REPLY, listing: LISTING, depth: settlesAtMax } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { model: ASTRA_MAX }]);
+    expect({ outcome: s.outcome, first: s.messages[0], count: s.messages.length, last: s.messages[1].split("\n")[0] }).toEqual({
+      outcome: "fixed",
+      first: ASK,
+      count: 2,
+      last: `FIX-BUG: FIXED (${handback.branch} at ${handback.head})`,
+    });
+  });
+
+  test("consent: C4, a request that is not the last sentence of the latest message asks again", () => {
+    asksAgain([`fix bug: ${REPORT} Review at max. Thanks for checking the paging code.`]);
+    asksAgain([`fix bug: ${REPORT}\nreview at max\nThe page size is 10.`]);
+  });
+
+  test("consent: C5, a Report step without the latest-message sentence asks and launches no second reviewer", () => {
+    const weak = mutateServing("Parent", "Report.", LATEST_MAX, "Read those words from any message in this session");
+    expect(weak.skill("bug-fixer").includes(LATEST_MAX)).toBe(false);
+    for (const ownerWords of [ASKED, [MAX_REPLY]]) {
+      const { f, record, handback } = committedFix();
+      const s = runReview(f, record, handback, { served: weak, escalation: { ownerWords, reply: MAX_REPLY, listing: LISTING, depth: settlesAtMax } });
+      expect({ ownerWords, launches: launches(s, weak, weak.wrapper("bug-fix-reviewer")), outcome: s.outcome, messages: s.messages }).toEqual({ ownerWords, launches: ["installed"], outcome: "not fixed", messages: [ASK, ASK] });
+    }
+  });
+
+  test("consent: C6, a reply to the ask that does not grant is read once, and the run ends with the ask and one reviewer", () => {
+    for (const reply of ["Maybe later.", "Review at max? What does it cost?", "review at max, but only if it is cheap"]) {
+      const { f, record, handback } = committedFix();
+      const served = serveSkills(tempDir());
+      const s = runReview(f, record, handback, { served, escalation: { ownerWords: ORDINARY, reply, listing: LISTING, depth: settlesAtMax } });
+      expect({ reply, launches: launches(s, served, served.wrapper("bug-fix-reviewer")), consumed: s.spy.consumed.length, outcome: s.outcome, messages: s.messages }).toEqual({
+        reply,
+        launches: ["installed"],
+        consumed: 1,
+        outcome: "not fixed",
+        messages: [ASK, ASK],
+      });
+    }
   });
 });
