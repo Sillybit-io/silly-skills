@@ -3,7 +3,7 @@ name: ai-audit
 description: Runs a full read-only health audit of how a project uses AI. It inventories every AI surface, including prompts embedded in code, skill files, agent configuration files, tool and MCP descriptions, and every model ID the project references, judges whether every model the project routes to is current, fit for its task, and the best available choice, using Mastra docs, vendor guidance, and the OpenRouter catalogue it fetches before judging anything, checks each surface against a checklist fetched from upstream, assigns each finding a severity from critical to info, and writes one deep-dive report file. Use when you say audit this project's AI usage, check our prompts and skills for problems, run an AI health check, are our prompts out of date for the current model, review our agent configuration, or find the dead prompt instructions in this repository. It also audits against Mastra guidance when the project depends on Mastra. It reads the audited project and writes nothing there except its own report.
 license: CC-BY-ND-4.0
 metadata:
-  version: "0.2.0"
+  version: "0.4.0"
   category: ai-health
 ---
 
@@ -64,6 +64,8 @@ Do NOT use ai-audit when you:
        "https://openrouter.ai/api/v1/model/<provider>/<model>"
      ```
 
+   - (d) Effort audit, opt-in: only when the request asks for an effort or model-choice audit, read [references/effort-audit.md](references/effort-audit.md). For each pinned model line, fetch the vendor's effort guidance and one independent benchmark page, optionally run the cost report with `--plans`, and record all of it in the Sources block. Without that request, skip (d) and fetch nothing more.
+
    State the Google outcome in the report explicitly: fetched with 200, or described by role because the page returned something other than 200.
 3. Fetch the base checklist into `$audit_tmp`, the directory created in step 2, so that nothing lands in the audited project's working tree. Write both the body and the response headers into it:
 
@@ -117,6 +119,7 @@ Do NOT use ai-audit when you:
 
      A model that is current and fit is reported as clean under "What I checked".
    - (d) Keep the restraint rule from step 8 here too: verify each model finding against the fetched data before you write it, open the catalogue entry or the vendor page and read the line the finding rests on, and drop the finding if it does not survive that check. Popularity alone never justifies recommending a switch; a high rank shows that a candidate exists, and fit against the task's own demands decides whether it belongs. A proposed replacement is a proposal in words in the report, never a change applied to the project.
+   - (e) Effort, opt-in: only when step 2 ran part (d), judge whether the pinned effort is above what those sources support, as [references/effort-audit.md](references/effort-audit.md) says. A finding is `minor` unless a vendor page calls the level unsupported. Without that request, judge as above and nothing more.
 8. Judge each inventoried surface against the checklist. Verify every finding against the file before you write it: open the line, read its context, and drop the finding if it does not survive that check. Keep the checklist's own restraint rule, because it is the part an audit gets wrong most often. Size is not the defect, and a word count is not an argument. Whatever the model has no way to work out for itself stays on the page: how the surrounding system actually behaves, the rationale that put each constraint there, what the product is for, the standard the output is judged by, and who ends up reading it. A prohibition that heads off a mistake the target model still makes stays. Where only one route through an operation avoids damage, spelling out each command verbatim is the right call. Tool descriptions usually fail by saying too little, not too much, so the fix there is often more text. An audit may end with no findings at all; when a surface holds up, log it as clean and leave every line of it alone.
 9. Give every finding exactly one severity: `critical`, `major`, `minor`, or `info`. Use the table below. Then write the per-area health summary, one line for each of prompts, skills, config files, tool descriptions, and models, so a reader sees which area needs attention without reading every finding.
 10. Write the report. Create `reports/` inside the audited project if it does not exist, then write to `reports/ai-audit-<YYYY-MM-DD>.md` using today's date. If that exact file already exists, append a numeric suffix and write `reports/ai-audit-<YYYY-MM-DD>-2.md`, then `-3`, and so on until the name is free. Never overwrite an existing report.
@@ -167,6 +170,7 @@ Write one report file in this shape. Proposed changes are report text only. Noth
 - Vendor guidance (<provider>): <prompt-guidance page>, <lifecycle page> — <handle> | failed — <reason>
 - Upstream model-migration: <sha|etag|timestamp> | not fetched, no Claude model routed or targeted
 - OpenRouter catalogue: top <N> by weekly usage — <UTC timestamp>; lookups: <id — HTTP code> ... | none
+- Effort audit: <effort guidance page — HTTP code>, <benchmark page — HTTP code — UTC read time>; cost report <command — exit code> | not run | not requested
 
 ## Health summary
 
@@ -288,7 +292,8 @@ NEVER:
 - NEVER report a surface as clean without listing it in the "What I checked" table.
 - NEVER sample an inventory.
 - NEVER write `sampled`, `by size and form`, `not judged line by line`, or `inventoried but not reviewed` as a Read value.
-- NEVER judge a model from memory. Judge it only from the catalogue and vendor pages fetched in this run.
+- NEVER judge a model from memory. Judge it only from the catalogue and vendor pages fetched in this run. For the effort judgment only, the effort guidance and benchmark pages fetched in step 2 (d) and the cost report's rows count as evidence too.
+- NEVER read a plan file or session data directly. An effort audit sees them only through the cost report's rows.
 - NEVER treat popularity alone, or absence from the OpenRouter catalogue alone, as a reason to recommend a switch.
 - NEVER store, print, or require an API key. None is needed.
 - NEVER pin a model ID or a checklist line into this skill. Both rot; read them from the project and from upstream at run time.

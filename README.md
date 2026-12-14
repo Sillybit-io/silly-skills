@@ -3,10 +3,10 @@
 [![CI](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Sillybit-io/silly-skills/badge)](https://scorecard.dev/viewer/?uri=github.com/Sillybit-io/silly-skills)
 ![License: CC BY-ND 4.0](https://img.shields.io/badge/license-CC%20BY--ND%204.0-lightgrey)
-![Skills: 21](https://img.shields.io/badge/skills-21-blue)
-![Agents: 11](https://img.shields.io/badge/agents-11-blue)
+![Skills: 22](https://img.shields.io/badge/skills-22-blue)
+![Agents: 12](https://img.shields.io/badge/agents-12-blue)
 
-AI skills for work quality, review, speed, and standardization. Each skill is a `SKILL.md` file that runs unchanged in Claude Code, Cursor, and OpenCode, so it works the same way every time, for everyone on the team. A skill that recommends a model also has a persona under `agents/` for each of the three tools.
+AI skills for work quality, review, speed, and standardization. Each skill is a `SKILL.md` file that runs unchanged in Claude Code, Grok Build (formerly Cursor), and OpenCode, so it works the same way every time, for everyone on the team. A skill that recommends a model also has a persona under `agents/` for each of the three tools.
 
 ## License
 
@@ -16,7 +16,7 @@ Free to use, including commercially, with attribution. Source-available under CC
 
 Skills are installed with the [`skills`](https://www.npmjs.com/package/skills) CLI. No clone, no build step.
 
-Install everything — all twenty skills. `--all` installs them into all agents, without prompts:
+Install everything — all twenty-two skills. `--all` installs them into all agents, without prompts:
 
 ```bash
 npx skills add Sillybit-io/silly-skills --all
@@ -69,8 +69,9 @@ npx skills remove ai-review
 | review | [review-response](skills/review/review-response/SKILL.md) | Triages every comment on your own pull request as must-fix, valid-suggestion, opinion, or question, and drafts a substantive reply for each one before anything is posted. |
 | workflow | [conventions-codifier](skills/workflow/conventions-codifier/SKILL.md) | Writes down the conventions a repository actually follows into a generated block in AGENTS.md or CONVENTIONS.md, with at least two file-and-line citations behind every rule. |
 | workflow | [issue-refiner](skills/workflow/issue-refiner/SKILL.md) | Turns a vague ticket into a decision-complete brief — problem, outcome, acceptance criteria, risks, open questions — and writes it back to Linear, Jira, GitHub, or GitLab. |
+| workflow | [research-note](skills/workflow/research-note/SKILL.md) | Answers research questions from the public web and writes one note under `docs/plans/research/`: a short answer per question and a source ledger with each claim's link, read time, version, and whether it was verified. Runs only when asked; never edits code or judges a plan. |
 | workflow | [secret-and-privacy-sweep](skills/workflow/secret-and-privacy-sweep/SKILL.md) | Judges whether a diff or working tree is too sensitive to publish across six categories, masking every value it reports and ending with a single verdict line. |
-| workflow | [create-agent](skills/workflow/create-agent/SKILL.md) | Writes a persona folder under `agents/` for one existing skill, with a Claude Code file, an OpenCode file, and a Cursor file that load that skill. |
+| workflow | [create-agent](skills/workflow/create-agent/SKILL.md) | Writes a persona folder under `agents/` for one existing skill, with a Claude Code file, an OpenCode file, and a Grok Build file that load that skill. |
 | workflow | [skill-writer](skills/workflow/skill-writer/SKILL.md) | Authors and reviews SKILL.md files for this repository: the frontmatter contract, the mandatory section order, the tone rules, a 700-character description budget, version bumps, and the attribution footer. |
 
 ## Guides
@@ -78,7 +79,7 @@ npx skills remove ai-review
 - [Personas and suggested models](docs/personas.md): run a skill on the model it suggests, and choose which agent to start in each tool.
 - [Fix a small bug](docs/fix-bug.md): install and start `fix-bug`, approve the fix, and read the line the run ends with.
 - [Planning flow](docs/planning.md): write, review, build, and check a plan, with the benchmark and the Spec Kit comparison.
-- [Agents in each tool](docs/agents.md): how OpenCode, Claude Code, and Cursor read and launch agents, and the models these skills were designed around.
+- [Agents in each tool](docs/agents.md): how OpenCode, Claude Code, and Grok Build read and launch agents, and the models these skills were designed around.
 - [Releasing](RELEASING.md): how skill versions and repository releases work, and the commands for both.
 - [Security](SECURITY.md): how to report a problem, and the checks every pull request runs.
 

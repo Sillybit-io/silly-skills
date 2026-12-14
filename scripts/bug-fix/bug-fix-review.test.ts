@@ -55,6 +55,7 @@ import {
   workflowSteps,
 } from "./detached-review.ts";
 import {
+  asksForMax,
   BLOB_READ,
   BUN_VIEW_OBSERVER,
   BYPASS_INPUTS,
@@ -64,11 +65,15 @@ import {
   COMMIT_TYPE,
   COMPARE_APPROVAL_MODE,
   claudeRoleMissing,
+  DEEPER_PASS,
   dispatchSpy,
   displayPath,
+  ESCALATE_ADMISSION,
+  ESCALATE_ONCE,
   type EvidenceSource,
   EXAMPLE_REPORT,
   effectiveRestrictionMissing,
+  escalation,
   FIXTURE_REGRESSION_PATH,
   fixtureReviewGitArgs,
   fixtureTurns,
@@ -76,9 +81,14 @@ import {
   type GreenEvidence,
   INSTALLED_INPUTS,
   installedInputs,
+  isGrokBuild,
+  LATEST_MAX,
+  MAX_REPLY,
   matchesApproval,
+  maxLaunch,
   type ObjectTree,
   OWN_NEW_TEST,
+  OWNER_MAX,
   PATCH_READ,
   PATCH_RECONCILIATION,
   PROTECTED_DIRECTORY,
@@ -96,6 +106,7 @@ import {
   REVIEW_SOURCE,
   type RegressionIdentity,
   type ReportWindow,
+  type ReviewDepth,
   type ReviewPackage,
   type ReviewReply,
   readParentSkill,
@@ -661,27 +672,27 @@ function isolatedAnswer(f: Fixture, testRev: string, codeRev: string, command: s
 
 /* ── the parent and the host ───────────────────────────────────────────────── */
 
-/** A synthetic effective policy that a Cursor host shows for one child. */
+/** A synthetic effective policy that a Grok Build host shows for one child. */
 type Policy = { launch: "blocked" | "allowed"; tools: string[] };
-type Host = { tool: "opencode" | "claude-code" | "cursor"; file: string; policy?: Policy; launch?: "denied" };
+type Host = { tool: "opencode" | "claude-code" | "cursor" | "grok-build"; file: string; policy?: Policy; launch?: "denied" };
 
 const wrapper = (dir: string, name: string): string => readFileSync(join(dir, name), "utf8");
 const OPENCODE: Host = { tool: "opencode", file: wrapper(REVIEWER_DIR, "opencode.md") };
-/** The tools these synthetic Cursor policies count as read-only. */
+/** The tools these synthetic Grok Build policies count as read-only. */
 const KNOWN_READ_ONLY = new Set(["read", "grep", "glob"]);
 const READ_ONLY_POLICY: Policy = { launch: "blocked", tools: ["read", "grep", "glob"] };
 const MISSING_POLICY = "trusted host evidence of the reviewer's effective restrictions";
-const CURSOR_DEFINITION = "check the installed definition for this turn: it must name `bug-fix-reviewer`, set `readonly: true`, and load `bug-fix-review`.";
-const MISSING_CURSOR_DEFINITION = "the installed Cursor bug-fix-reviewer definition";
+const GROK_BUILD_DEFINITION = "check the installed definition for this turn: it must name `bug-fix-reviewer`, set `readonly: true`, and load `bug-fix-review`.";
+const MISSING_GROK_BUILD_DEFINITION = "the installed Grok Build bug-fix-reviewer definition";
 
 /** Check the reviewer: the restriction the host does not show for the bug-fix-reviewer child, or null when it shows them all. */
 function reviewerRestrictionMissing(text: string, host: Host): string | null {
   const step = mustStep(text, "Parent", "Check the reviewer.").text;
   if (host.tool === "opencode") return workflowOpenCodeRoleMissing(step, host.file, "bug-fix-reviewer");
   if (host.tool === "claude-code") return claudeRoleMissing(host.file, "bug-fix-reviewer");
-  if (step.includes(CURSOR_DEFINITION)) {
+  if (step.includes(GROK_BUILD_DEFINITION)) {
     const fm = parseFrontmatter(host.file.split("\n"));
-    if (fm.problems.length !== 0 || fm.top.name !== "bug-fix-reviewer" || fm.top.readonly !== "true" || !/`\.(?:agents|cursor)\/skills\/bug-fix-review\/SKILL\.md`/.test(host.file)) return MISSING_CURSOR_DEFINITION;
+    if (fm.problems.length !== 0 || fm.top.name !== "bug-fix-reviewer" || fm.top.readonly !== "true" || !/`\.(?:agents|cursor|grok)\/skills\/bug-fix-review\/SKILL\.md`/.test(host.file)) return MISSING_GROK_BUILD_DEFINITION;
   }
   if (host.policy === undefined) return MISSING_POLICY;
   if (host.policy.launch !== "blocked") return "a block on Task and every other launch tool";
@@ -737,6 +748,8 @@ type ReviewOptions = {
   window?: ReportWindow;
   /** Replace package bytes at delivery for reviewer-only negative cases. */
   alterPackage?: (pkg: Package) => void;
+  /** Report: the owner's words in this session, a later reply, the host's model listing, what each review depth settles, a refused relaunch, and the relaunch's own host evidence. */
+  escalation?: { ownerWords?: string[]; reply?: string; listing?: string[]; depth?: ReviewDepth; refuse?: boolean; evidence?: EvidenceSource };
 };
 
 /** The review of one ready-for-review handback: Check the reviewer, Send for review, the reviewer, and Report. */
@@ -767,8 +780,9 @@ function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions =
   const inputs = installedInputs(served.project, turn, reviewStep, served.lookup);
   if ("missing" in inputs) return stop(inputs.missing);
   const host = opts.host;
-  if (opts.evidence === undefined && host?.tool === "cursor" && host.policy === undefined) return stop(MISSING_POLICY);
-  const proof = opts.evidence !== undefined ? opts.evidence(turn) : host?.tool === "cursor" && host.policy !== undefined ? { ...boundEvidence(turn), profile: { tool: host.tool, ...host.policy } } : boundEvidence(turn);
+  const grok = host !== undefined && isGrokBuild(host.tool) ? host : undefined;
+  if (opts.evidence === undefined && grok !== undefined && grok.policy === undefined) return stop(MISSING_POLICY);
+  const proof = opts.evidence !== undefined ? opts.evidence(turn) : grok?.policy !== undefined ? { ...boundEvidence(turn), profile: { tool: grok.tool as "cursor" | "grok-build", ...grok.policy } } : boundEvidence(turn);
   const missing = effectiveRestrictionMissing(fixerStep, reviewStep, turn, proof);
   if (missing !== null) return stop(missing);
   const green = opts.green === undefined ? f.green : opts.green();
@@ -795,15 +809,53 @@ function runReview(f: Fixture, record: Rec, handback: Rec, opts: ReviewOptions =
   s.dispatches++;
   const delivery = s.spy.send(turn, inputs, proof, pkg, true);
   s.pkg = delivery.payload as Package;
-  const actual = s.spy.consumeReview(delivery);
+  const actual = s.spy.consumeReview(delivery, opts.escalation?.depth);
   const received = opts.substituteReply === undefined ? (opts.injected ?? actual) : opts.substituteReply(turn);
-  const verdict = s.spy.receiveReview(mustStep(parentText, "Parent", "Report.").text, delivery, received);
-  if (verdict === undefined) {
-    s.messages.push(WRONG_REVIEW_TURN);
-    s.outcome = "incomplete";
-    return s;
+  const reportStep = mustStep(parentText, "Parent", "Report.").text;
+  let verdict = s.spy.receiveReview(reportStep, delivery, received);
+  // Report: a deeper pass earns one more fresh, admitted review at max, once.
+  const words = [...(opts.escalation?.ownerWords ?? [])];
+  let escalated = false;
+  // The fixture's reply is the owner's latest message, taken once per run even when an earlier message holds the same words.
+  let replied = false;
+  for (;;) {
+    if (verdict === undefined) {
+      s.messages.push(WRONG_REVIEW_TURN);
+      s.outcome = "incomplete";
+      return s;
+    }
+    s.review = verdict;
+    const next = escalation(reportStep, verdict, { host: served.tool, wrapper: inputs.wrapper, ownerWords: words, listing: opts.escalation?.listing, escalated });
+    if (next === undefined) break;
+    if ("message" in next) {
+      s.messages.push(next.message);
+      s.outcome = "not fixed";
+      const reply = opts.escalation?.reply;
+      if (next.ask === true && reply !== undefined && !replied) {
+        replied = true;
+        words.push(reply);
+        continue;
+      }
+      return s;
+    }
+    escalated = true;
+    const again = f.reviewTurn(served.tool, f.dir, "bug-fix-reviewer");
+    const admitted = installedInputs(served.project, again, reviewStep, served.lookup);
+    if ("missing" in admitted) return stop(admitted.missing);
+    const raised = maxLaunch(served.tool, admitted.wrapper);
+    if ("missing" in raised || JSON.stringify(raised.launch) !== JSON.stringify(next.launch)) return stop("the admitted bug-fix-reviewer's max launch");
+    const againProof = (opts.escalation?.evidence ?? opts.evidence ?? boundEvidence)(again);
+    const againMissing = effectiveRestrictionMissing(fixerStep, reviewStep, again, againProof);
+    if (againMissing !== null) return stop(againMissing);
+    if (opts.escalation?.refuse === true) {
+      s.messages.push(`FIX-BUG: INCOMPLETE (deeper pass)\nThe host did not launch bug-fix-reviewer at max.`);
+      s.outcome = "not fixed";
+      return s;
+    }
+    s.dispatches++;
+    const relaunched = s.spy.send(again, admitted, againProof, pkg, true, next.launch);
+    verdict = s.spy.receiveReview(reportStep, relaunched, s.spy.consumeReview(relaunched, opts.escalation?.depth));
   }
-  s.review = verdict;
   opts.afterReview?.(f);
   report(
     f,
@@ -1678,12 +1730,12 @@ describe("bug-fix-review package", () => {
     expect(readFileSync(join(FIXER_DIR, "skill"), "utf8")).toBe("fix-bug\n");
   });
 
-  test("has the house shape: frontmatter at 0.1.0 with the Astra hint, six sections, a short description, and the footer", () => {
+  test("has the house shape: frontmatter at 0.2.0 with the Astra hint, six sections, a short description, and the footer", () => {
     const end = REVIEW.indexOf("\n---", 3);
     const fm = parseFrontmatter(REVIEW.slice(0, end + 4).split("\n"));
     expect(fm.problems).toEqual([]);
     expect(fm.top.name).toBe("bug-fix-review");
-    expect(fm.nested.metadata).toEqual({ version: "0.1.0", category: "engineering", "suggested-model": "openai/gpt-6.2-astra", "suggested-effort": "max" });
+    expect(fm.nested.metadata).toEqual({ version: "0.2.0", category: "engineering", "suggested-model": "openai/gpt-6.3-astra", "suggested-effort": "high" });
     expect(fm.top.description.length).toBeLessThan(700);
     const body = REVIEW.slice(end + 4);
     expect(body.split("\n").length).toBeLessThan(500);
@@ -1737,7 +1789,7 @@ describe("bug-fix-reviewer persona", () => {
 
   test("loads bug-fix-review, routes questions to the parent, and launches no agent in every host", () => {
     expect(file("skill")).toBe("bug-fix-review\n");
-    for (const name of ["claude-code.md", "opencode.md", "cursor.md"]) {
+    for (const name of ["claude-code.md", "opencode.md", "grok-build.md"]) {
       const body = file(name);
       expect({ name, skill: body.includes("`bug-fix-review`"), parent: /cannot ask the owner/.test(body), launch: /launch(es)? no agent/.test(body) }).toEqual({
         name,
@@ -1750,7 +1802,7 @@ describe("bug-fix-reviewer persona", () => {
 
   test("OpenCode: the parsed reviewer permits its own skill but denies synthetic_ticket_update even over an earlier allow", () => {
     const top = fm("opencode.md");
-    expect({ mode: top.top.mode, model: top.top.model }).toEqual({ mode: "subagent", model: "openai/gpt-6.2-astra#max" });
+    expect({ mode: top.top.mode, model: top.top.model }).toEqual({ mode: "subagent", model: "openai/gpt-6.3-astra#high" });
     const rules = top.permissions;
     expect(rules[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
     const earlier: Rule[] = [
@@ -1789,22 +1841,22 @@ describe("bug-fix-reviewer persona", () => {
     }
   });
 
-  test("Claude Code and Cursor: read-only, no launch tool, the skill loaded, and the Astra pin with each host's exception", () => {
+  test("Claude Code and Grok Build: read-only, no launch tool, the skill loaded, and the Astra pin with each host's exception", () => {
     const claude = fm("claude-code.md").top;
     expect(claude.tools.split(",").map((t) => t.trim())).toEqual(["Read"]);
     expect(claude.skills).toBe("[bug-fix-review]");
-    expect({ model: claude.model, effort: claude.effort }).toEqual({ model: "opus", effort: "max" });
-    expect(file("claude-code.md")).toContain("`openai/gpt-6.2-astra` at `max` effort. Claude Code runs Claude models only, so this wrapper pins `opus` instead.");
-    const cursor = fm("cursor.md").top;
-    expect({ model: cursor.model, readonly: cursor.readonly }).toEqual({ model: "gpt-6.2-astra", readonly: "true" });
-    const body = file("cursor.md");
+    expect({ model: claude.model, effort: claude.effort }).toEqual({ model: "opus", effort: "high" });
+    expect(file("claude-code.md")).toContain("`openai/gpt-6.3-astra` at `high` effort. Claude Code runs Claude models only, so this wrapper pins `opus` instead.");
+    const cursor = fm("grok-build.md").top;
+    expect({ model: cursor.model, readonly: cursor.readonly }).toEqual({ model: "gpt-6.3-astra[effort=high]", readonly: "true" });
+    const body = file("grok-build.md");
     expect(body).toContain("Do not launch another subagent");
     expect(body).toContain("It does not block Task or the MCP tools you inherit");
-    expect(body).toContain("This wrapper pins no effort bracket");
+    expect(body).toContain("The pin follows Grok Build's model page for GPT-6.3 Astra and was not run here.");
   });
 
   test("Check the reviewer: the shipped files pass, and a missing restriction stops the run before any package or launch", () => {
-    const cursor: Host = { tool: "cursor", file: file("cursor.md"), policy: READ_ONLY_POLICY };
+    const cursor: Host = { tool: "cursor", file: file("grok-build.md"), policy: READ_ONLY_POLICY };
     for (const host of [OPENCODE, { tool: "claude-code", file: file("claude-code.md") } as Host, cursor]) {
       expect({ tool: host.tool, missing: reviewerRestrictionMissing(FIX_BUG, host) }).toEqual({ tool: host.tool, missing: null });
     }
@@ -1823,8 +1875,8 @@ describe("bug-fix-reviewer persona", () => {
       ["OpenCode that allows launches", { tool: "opencode", file: launches }, "the subagent deny"],
       ["Claude Code with Agent", { tool: "claude-code", file: withAgent }, "a tools list without Agent"],
       ["Claude Code with Bash", { tool: "claude-code", file: withBash }, "read-only access"],
-      ["Cursor with Task allowed", { ...cursor, policy: { launch: "allowed", tools: ["read"] } }, "bug-fix-reviewer: an effective block on every launch tool"],
-      ["Cursor with a mutating MCP tool", { ...cursor, policy: { launch: "blocked", tools: ["read", "synthetic_ticket_update"] } }, "bug-fix-reviewer: effective read-only access"],
+      ["Grok Build with Task allowed", { ...cursor, policy: { launch: "allowed", tools: ["read"] } }, "bug-fix-reviewer: an effective block on every launch tool"],
+      ["Grok Build with a mutating MCP tool", { ...cursor, policy: { launch: "blocked", tools: ["read", "synthetic_ticket_update"] } }, "bug-fix-reviewer: effective read-only access"],
     ];
     for (const [name, host, missing] of cases) {
       const f = fixture();
@@ -1858,7 +1910,7 @@ const REVIEW_CONTRACT: Entry[] = [
   },
   { role: "Reviewer", label: "Judge the note.", names: ["four fields: Symptom, Root cause, Fix, and Test", "`<note>:<line>`", NOTE_FIX_POLARITY] },
   { role: "Reviewer", label: "Ask through the parent.", names: ["`<revision>:<path>`", "isolated copy", "at most 3 items", "Never ask for a shell", "never run a command yourself"] },
-  { role: "Reviewer", label: "Return the verdict.", names: ["`base`", "`head`", "`CHANGES NEEDED`", "at most 5 findings", "`INCOMPLETE`", "`PASS`", "a later commit needs a fresh review"] },
+  { role: "Reviewer", label: "Return the verdict.", names: ["`base`", "`head`", "`CHANGES NEEDED`", "at most 5 findings", "`INCOMPLETE`", "`PASS`", "`deeper pass` as the only item in `missing`", "a later commit needs a fresh review"] },
 ];
 
 /** The fix-bug parent steps the handoff relies on. */
@@ -1872,7 +1924,7 @@ const HANDOFF_CONTRACT: Entry[] = [
   {
     role: "Parent",
     label: "Report.",
-    names: ["admitted fresh reviewer's turn for this package", ...REPORT_READS, REPORT_HEAD, REPORT_BRANCH, REPORT_SOURCE, STABLE_REPORT, "a failed launch", "never push"],
+    names: ["admitted fresh reviewer's turn for this package", ...REPORT_READS, REPORT_HEAD, REPORT_BRANCH, REPORT_SOURCE, STABLE_REPORT, "a failed launch", ESCALATE_ONCE, ESCALATE_ADMISSION, OWNER_MAX, "never push"],
   },
 ];
 
@@ -1893,6 +1945,15 @@ describe("bug-fix-review Workflow: contract", () => {
       expect({ label, after: number(label) > number("Check the identity.") }).toEqual({ label, after: true });
     }
     expect(noteFields(mustStep(REVIEW, "Reviewer", "Judge the note.").text)).toEqual(["Symptom", "Root cause", "Fix", "Test"]);
+  });
+
+  test("the deeper-pass signal asks for effort, not evidence, names no model, and never stands in for a finding", () => {
+    const output = section(REVIEW, "Output format");
+    expect(output).toContain("`deeper pass` is the one `missing` item that asks for more effort, not more evidence");
+    expect(output).toContain("Name it alone, and never a model.");
+    expect(section(REVIEW, "Guardrails")).toContain("NEVER ask for a deeper pass to avoid a finding, or while a package field is missing.");
+    // The review block keeps its six fields.
+    expect(reviewFields(REVIEW)).toEqual(["verdict", "base", "head", "findings", "missing", "reason"]);
   });
 
   test("a copy without the identity check fails its contract check, with the examples intact", () => {
@@ -2589,7 +2650,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(fresh.messages[0]).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})\nbase: ${f.base}`);
   });
 
-  test("D15 Cursor requires the installed definition even with a bound read-only profile", () => {
+  test("D15 Grok Build requires the installed definition even with a bound read-only profile", () => {
     const f = fixture();
     const record = approve(f);
     const handback = commitFix(f, record);
@@ -2601,7 +2662,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
       const s = runReview(f, record, handback, { served, host: { tool: "cursor", policy: READ_ONLY_POLICY } });
       expect(s.spy.created).toEqual([]);
       expect(s.spy.delivered).toEqual([]);
-      expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${bad === "" ? `${role}: empty installed definition` : bad.includes("/skills/bug-fix-review/SKILL.md") ? MISSING_CURSOR_DEFINITION : `${role}: missing bug-fix-review skill selection in installed definition`})`]);
+      expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (${bad === "" ? `${role}: empty installed definition` : bad.includes("/skills/bug-fix-review/SKILL.md") ? MISSING_GROK_BUILD_DEFINITION : `${role}: missing bug-fix-review skill selection in installed definition`})`]);
       expect(f.ran).toEqual([]);
     }
     const wrongMode = file.replace("readonly: true\n", "readonly: false\n");
@@ -2613,6 +2674,68 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     const weak = runReview(f, record, handback, { served, host: { tool: "cursor", policy: READ_ONLY_POLICY } });
     expect(weak.spy.delivered[0]?.wrapperSha256).toBe(sha256(wrongMode));
     expect(weak.messages[0]).toStartWith("FIX-BUG: FIXED");
+  });
+
+  test("Grok Build terminal: a project with only .grok/agents and .grok/skills admits the reviewer; the Agents Window stops at its missing definition", () => {
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    const served = serveSkills(tempDir(), "grok-build");
+    expect(readdirSync(served.project)).toEqual([".grok"]);
+    expect(readdirSync(join(served.project, ".grok")).sort()).toEqual(["agents", "skills"]);
+    const window = runReview(f, record, handback, { served: { ...served, tool: "cursor" }, host: { tool: "cursor", policy: READ_ONLY_POLICY } });
+    expect(window.messages).toEqual(["FIX-BUG: INCOMPLETE (bug-fix-reviewer: unreadable installed definition)"]);
+    expect({ created: window.spy.created, delivered: window.spy.delivered, ran: f.ran }).toEqual({ created: [], delivered: [], ran: [] });
+    const terminal = runReview(f, record, handback, { served, host: { tool: "grok-build", policy: READ_ONLY_POLICY } });
+    expect(terminal.spy.created.map(({ host, role }) => `${host} ${role}`)).toEqual(["grok-build bug-fix-reviewer"]);
+    expect(terminal.spy.delivered[0]).toMatchObject({
+      wrapperSha256: sha256(readFileSync(join(served.project, ".grok/agents/bug-fix-reviewer.md"))),
+      skillSha256: sha256(readFileSync(join(served.project, ".grok/skills/bug-fix-review/SKILL.md"))),
+      skillSource: "project",
+      profile: { tool: "grok-build" },
+    });
+    expect(terminal.review?.verdict).toBe("PASS");
+    expect(terminal.messages.at(-1)).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
+  });
+
+  test("Grok Build legacy: a project installed with --tool cursor, its skill under .agents/skills, is still admitted", () => {
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    const served = serveSkills(tempDir(), "cursor");
+    expect(readdirSync(served.project).sort()).toEqual([".agents", ".cursor"]);
+    const s = runReview(f, record, handback, { served, host: { tool: "cursor", policy: READ_ONLY_POLICY } });
+    expect(s.spy.delivered[0]).toMatchObject({ skillSha256: sha256(readFileSync(join(served.project, ".agents/skills/bug-fix-review/SKILL.md"))), skillSource: "project" });
+    expect(s.review?.verdict).toBe("PASS");
+    expect(s.messages.at(-1)).toStartWith("FIX-BUG: FIXED");
+  });
+
+  test.each([
+    ["grok-build", "empty", "empty bug-fix-review skill"],
+    ["grok-build", "wrong name", "mismatched bug-fix-review skill or missing Reviewer Workflow"],
+    ["cursor", "empty", "empty bug-fix-review skill"],
+    ["cursor", "wrong name", "mismatched bug-fix-review skill or missing Reviewer Workflow"],
+  ] as const)("Grok Build %s: a %s skill in the first existing path stops with INCOMPLETE and reads no second path", (tool, damage, missing) => {
+    const f = fixture();
+    const record = approve(f);
+    const handback = commitFix(f, record);
+    const served = serveSkills(tempDir(), tool);
+    const good = served.skill("bug-fix-reviewer");
+    const [first, second, third] = [".agents", ".cursor", ".grok"].map((dir) => join(served.project, dir, "skills/bug-fix-review/SKILL.md"));
+    // A usable copy waits in the third path; the second is a directory, so any read of it fails.
+    mkdirSync(dirname(first), { recursive: true });
+    writeFileSync(first, damage === "empty" ? "" : good.replace("name: bug-fix-review", "name: another-skill"));
+    mkdirSync(second, { recursive: true });
+    mkdirSync(dirname(third), { recursive: true });
+    writeFileSync(third, good);
+    const s = runReview(f, record, handback, { served, host: { tool, policy: READ_ONLY_POLICY } });
+    expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (bug-fix-reviewer: ${missing})`]);
+    expect({ created: s.spy.created, delivered: s.spy.delivered, ran: f.ran }).toEqual({ created: [], delivered: [], ran: [] });
+    // With the first copy gone, the lookup reaches the second path and fails there, not at the third.
+    rmSync(first);
+    const next = runReview(f, record, handback, { served, host: { tool, policy: READ_ONLY_POLICY } });
+    expect(next.messages).toEqual(["FIX-BUG: INCOMPLETE (bug-fix-reviewer: unreadable bug-fix-review skill)"]);
+    expect(next.spy.delivered).toEqual([]);
   });
 
   test("D12 unsupported sealed input does not turn a local symlink into a regular file or yield review", () => {
@@ -2649,7 +2772,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
     expect(s.messages).toEqual([`FIX-BUG: INCOMPLETE (missing retained approval test identity or mode for ${TEST_PATH})`]);
   });
 
-  test("failure: without the reviewer's host policy on Cursor, no launch and INCOMPLETE, even with matching bytes", () => {
+  test("failure: without the reviewer's host policy on Grok Build, no launch and INCOMPLETE, even with matching bytes", () => {
     const withheld = fixture();
     const record = approve(withheld);
     const handback = commitFix(withheld, record);
@@ -3088,4 +3211,279 @@ test("boundary review Judge the note: an installed note-wide skip relays only th
   const result = contrast(f, record, handback, intact, skip);
   expect(result).toEqual({ intact: FOUND(`${NOTE_PATH}:6`, "Test claims a result the runs do not show", unread), mutant: NAMED(unread) });
   traceReview("note-wide skip contrast", result);
+});
+
+/* ── the review escalation ─────────────────────────────────────────────────── */
+
+describe("fix-bug Report: one more review at max on a deeper pass", () => {
+  const ASTRA_MAX = "openai/gpt-6.3-astra#max";
+  const LISTING = ["openai/gpt-6.3-astra#high", ASTRA_MAX];
+  const ORDINARY = [`fix bug: ${REPORT}`];
+  const ASKED = [`fix bug: ${REPORT}\n${MAX_REPLY}`];
+  const REPLY_LINE = `Reply \`${MAX_REPLY}\` to run one more review at \`${ASTRA_MAX}\`.`;
+  const deeperPass = (judged: Readonly<Record<string, string>>, missing = DEEPER_PASS) => ({ ...judged, verdict: "INCOMPLETE", findings: "none", missing, reason: "A judgment needs more reasoning than this pass gave." });
+  /** The reviewer at its installed effort asks for a deeper pass; one launched at max settles the review. */
+  const settlesAtMax: ReviewDepth = (launch, judged) => (launch === undefined ? deeperPass(judged) : { ...judged });
+  const neverSettles: ReviewDepth = (_launch, judged) => deeperPass(judged);
+
+  function committedFix() {
+    const f = fixture();
+    const record = approve(f);
+    return { f, record, handback: commitFix(f, record) };
+  }
+
+  /** Each launch had its own admission: a distinct invocation and the installed bytes, which stay unedited. */
+  function launches(s: Session, served: ServedSkills, wrapper: string) {
+    expect(served.wrapper("bug-fix-reviewer")).toBe(wrapper);
+    expect(s.spy.delivered.map((d) => d.turn)).toEqual(s.spy.created);
+    expect(new Set(s.spy.created.map((turn) => turn.invocation)).size).toBe(s.spy.created.length);
+    for (const d of s.spy.delivered) expect(d).toMatchObject({ wrapperSha256: sha256(wrapper), skillSha256: sha256(served.skill("bug-fix-reviewer")) });
+    if (s.spy.delivered.length === 2) expect(s.spy.delivered[1].payload).toEqual(s.spy.delivered[0].payload);
+    return s.spy.delivered.map((d) => d.launch ?? "installed");
+  }
+
+  test("escalation: an authorized deeper pass relaunches once at max", () => {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const wrapper = served.wrapper("bug-fix-reviewer");
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: ASKED, listing: LISTING, depth: settlesAtMax } });
+    expect(launches(s, served, wrapper)).toEqual(["installed", { model: ASTRA_MAX }]);
+    expect(s.spy.consumed.map(({ reply }) => [reply.verdict.verdict, reply.verdict.missing])).toEqual([
+      ["INCOMPLETE", DEEPER_PASS],
+      ["PASS", "none"],
+    ]);
+    expect({ outcome: s.outcome, first: s.messages[0].split("\n")[0] }).toEqual({ outcome: "fixed", first: `FIX-BUG: FIXED (${handback.branch} at ${handback.head})` });
+    expect(s.messages).toHaveLength(1);
+  });
+
+  test("escalation: an ordinary request reports the deeper pass with the reply line and launches no second reviewer", () => {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: ORDINARY, listing: LISTING, depth: settlesAtMax } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed"]);
+    expect({ outcome: s.outcome, messages: s.messages }).toEqual({ outcome: "not fixed", messages: [`FIX-BUG: INCOMPLETE (deeper pass)\n${REPLY_LINE}`] });
+  });
+
+  test("escalation: the owner's reply `review at max` is the permission for exactly one more", () => {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: ORDINARY, reply: MAX_REPLY, listing: LISTING, depth: settlesAtMax } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { model: ASTRA_MAX }]);
+    expect(s.messages[0]).toBe(`FIX-BUG: INCOMPLETE (deeper pass)\n${REPLY_LINE}`);
+    expect({ outcome: s.outcome, count: s.messages.length, last: s.messages[1].split("\n")[0] }).toEqual({ outcome: "fixed", count: 2, last: `FIX-BUG: FIXED (${handback.branch} at ${handback.head})` });
+  });
+
+  test("escalation: a refusal, a quotation, or a question about the phrase is not permission, and launches no second reviewer", () => {
+    const refusals = ["Do not review at max.", "Don't review at max, the cost is too high.", "No review at max.", "Never review at max."];
+    const quotations = [`The reviewer said "review at max" earlier.`, "> review at max", REPLY_LINE, "What does `review at max` cost?"];
+    // A question or a hedge about the option is not a request to run it; the parent asks again.
+    const ambiguous = ["How much would a review at max cost", "Is a review at max worth it?", "Review at max?", "Maybe review at max.", "I might want a review at max later.", "If you review at max, it costs more."];
+    for (const words of [...refusals, ...quotations, ...ambiguous]) {
+      expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: false });
+      // As the request, and as the reply to the parent's question: either way, one reviewer only.
+      for (const escalationOptions of [{ ownerWords: [`fix bug: ${REPORT} ${words}`] }, { ownerWords: ORDINARY, reply: words }]) {
+        const { f, record, handback } = committedFix();
+        const served = serveSkills(tempDir());
+        const s = runReview(f, record, handback, { served, escalation: { ...escalationOptions, listing: LISTING, depth: settlesAtMax } });
+        expect({ words, launches: launches(s, served, served.wrapper("bug-fix-reviewer")), outcome: s.outcome }).toEqual({ words, launches: ["installed"], outcome: "not fixed" });
+      }
+    }
+    // The affirmative forms stay permission.
+    for (const words of [MAX_REPLY, ASKED[0]]) expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
+  });
+
+  test("escalation: a variant missing from the model listing, or a refused launch, reports and launches nothing", () => {
+    const cases: [string, NonNullable<ReviewOptions["escalation"]>, string][] = [
+      ["no max variant listed", { ownerWords: ASKED, listing: ["openai/gpt-6.3-astra#high"], depth: settlesAtMax }, `The model listing does not show \`${ASTRA_MAX}\`.`],
+      ["no listing", { ownerWords: ASKED, depth: settlesAtMax }, `The model listing does not show \`${ASTRA_MAX}\`.`],
+      ["refused launch", { ownerWords: ASKED, listing: LISTING, depth: settlesAtMax, refuse: true }, "The host did not launch bug-fix-reviewer at max."],
+    ];
+    for (const [name, escalationOptions, detail] of cases) {
+      const { f, record, handback } = committedFix();
+      const served = serveSkills(tempDir());
+      const s = runReview(f, record, handback, { served, escalation: escalationOptions });
+      expect({ name, launches: launches(s, served, served.wrapper("bug-fix-reviewer")), messages: s.messages }).toEqual({ name, launches: ["installed"], messages: [`FIX-BUG: INCOMPLETE (deeper pass)\n${detail}`] });
+    }
+  });
+
+  test("escalation: a second deeper pass launches no third reviewer", () => {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: ASKED, listing: LISTING, depth: neverSettles } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { model: ASTRA_MAX }]);
+    expect({ consumed: s.spy.consumed.length, outcome: s.outcome, messages: s.messages }).toEqual({ consumed: 2, outcome: "not fixed", messages: ["FIX-BUG: INCOMPLETE (deeper pass)"] });
+  });
+
+  test("escalation: any other missing text keeps today's report", () => {
+    for (const missing of ["deeper pass; committed.sha256", "a deeper pass", "Deeper pass", "deeper pass at openai/gpt-6.3-astra#max"]) {
+      const { f, record, handback } = committedFix();
+      const served = serveSkills(tempDir());
+      const s = runReview(f, record, handback, { served, escalation: { ownerWords: ASKED, listing: LISTING, depth: (launch, judged) => (launch === undefined ? deeperPass(judged, missing) : { ...judged }) } });
+      expect({ missing, launches: launches(s, served, served.wrapper("bug-fix-reviewer")), messages: s.messages }).toEqual({ missing, launches: ["installed"], messages: [`FIX-BUG: INCOMPLETE (${missing})`] });
+    }
+  });
+
+  test("escalation: the second reviewer needs its own admission, and a definition already at max is not raised", () => {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const firstOnly: EvidenceSource = (turn) => (turn.invocation === 1 ? boundEvidence(turn) : undefined);
+    const unbound = runReview(f, record, handback, { served, escalation: { ownerWords: ASKED, listing: LISTING, depth: settlesAtMax, evidence: firstOnly } });
+    expect({ launches: launches(unbound, served, served.wrapper("bug-fix-reviewer")), messages: unbound.messages }).toEqual({
+      launches: ["installed"],
+      messages: ["FIX-BUG: INCOMPLETE (bug-fix-reviewer: effective restrictions bound to this turn)"],
+    });
+
+    const atMax = serveSkills(tempDir());
+    writeFileSync(atMax.wrapperPath("bug-fix-reviewer"), atMax.wrapper("bug-fix-reviewer").replace("model: openai/gpt-6.3-astra#high", `model: ${ASTRA_MAX}`));
+    const g = committedFix();
+    const s = runReview(g.f, g.record, g.handback, { served: atMax, escalation: { ownerWords: ASKED, listing: LISTING, depth: settlesAtMax } });
+    expect({ launches: launches(s, atMax, atMax.wrapper("bug-fix-reviewer")), messages: s.messages }).toEqual({
+      launches: ["installed"],
+      messages: ["FIX-BUG: INCOMPLETE (deeper pass)\nThe installed bug-fix-reviewer is already at max."],
+    });
+  });
+
+  test("escalation: Claude Code relaunches once with effort max, and Grok Build hands the owner the installer command", () => {
+    const claude = committedFix();
+    const served = serveSkills(tempDir(), "claude-code");
+    const s = runReview(claude.f, claude.record, claude.handback, { served, escalation: { ownerWords: ORDINARY, depth: settlesAtMax } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { effort: "max" }]);
+    expect(s.outcome).toBe("fixed");
+
+    for (const tool of ["grok-build", "cursor"] as const) {
+      const grok = committedFix();
+      const surface = serveSkills(tempDir(), tool);
+      const t = runReview(grok.f, grok.record, grok.handback, { served: surface, host: { tool, policy: READ_ONLY_POLICY }, escalation: { ownerWords: ASKED, listing: LISTING, depth: settlesAtMax } });
+      expect({ tool, launches: launches(t, surface, surface.wrapper("bug-fix-reviewer")), messages: t.messages }).toEqual({
+        tool,
+        launches: ["installed"],
+        messages: [`FIX-BUG: INCOMPLETE (deeper pass)\nTo review at max, run \`sh scripts/agent-install.sh --tool ${tool} --agent bug-fix-reviewer --effort max --force\`, then start a fresh review.`],
+      });
+    }
+  });
+
+  test("escalation: the Report step names the one-escalation mark, the owner's words, and the fresh admission", () => {
+    const step = mustStep(FIX_BUG, "Parent", "Report.").text;
+    for (const name of [ESCALATE_ONCE, ESCALATE_ADMISSION, OWNER_MAX, LATEST_MAX, "`effort: max`", "with the variant replaced by `max`", "Mark the review escalated before the launch.", "Never lower an effort, edit the installed definition"]) expect({ name, named: step.includes(name) }).toEqual({ name, named: true });
+    // Without the rule the parent keeps today's report.
+    const verdict = { verdict: "INCOMPLETE", base: "b", head: "h", findings: "none", missing: DEEPER_PASS, reason: "r" };
+    const ctx = { host: "opencode" as const, wrapper: wrapper(REVIEWER_DIR, "opencode.md"), ownerWords: ASKED, listing: LISTING, escalated: false };
+    expect(escalation(step, verdict, ctx)).toEqual({ launch: { model: ASTRA_MAX } });
+    expect(escalation(step.replace(ESCALATE_ONCE, "Act on it"), verdict, ctx)).toBeUndefined();
+    expect(escalation(step, verdict, { ...ctx, escalated: true })).toBeUndefined();
+    expect(maxLaunch("claude-code", wrapper(REVIEWER_DIR, "claude-code.md"))).toEqual({ launch: { effort: "max" } });
+  });
+
+  /* Max consent: only the last line of the owner's latest message grants `max`. */
+  const ASK = `FIX-BUG: INCOMPLETE (deeper pass)\n${REPLY_LINE}`;
+  function asksAgain(ownerWords: string[]) {
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords, listing: LISTING, depth: settlesAtMax } });
+    expect({ ownerWords, granted: asksForMax(ownerWords), launches: launches(s, served, served.wrapper("bug-fix-reviewer")), outcome: s.outcome, messages: s.messages }).toEqual({
+      ownerWords,
+      granted: false,
+      launches: ["installed"],
+      outcome: "not fixed",
+      messages: [ASK],
+    });
+  }
+
+  test("consent: C1, the exact reply on the last line of the latest message grants", () => {
+    const granting = [MAX_REPLY, "Review at max.", "REVIEW AT MAX", ASKED[0], `${REPORT}\n${MAX_REPLY}\n`, `  ${MAX_REPLY}  \r\n\r\n`, `fix bug: ${REPORT}\r\n  ${MAX_REPLY}  \r\n\r\n`, `If it is cheap,\n${MAX_REPLY}`];
+    for (const words of granting) expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: [`If it is cheap,\n${MAX_REPLY}`], listing: LISTING, depth: settlesAtMax } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { model: ASTRA_MAX }]);
+    expect({ outcome: s.outcome, count: s.messages.length, first: s.messages[0].split("\n")[0] }).toEqual({ outcome: "fixed", count: 1, first: `FIX-BUG: FIXED (${handback.branch} at ${handback.head})` });
+  });
+
+  test("consent: C2, a request followed by a later owner message about something else asks again", () => {
+    asksAgain([...ASKED, "Also, the footer link on the orders page is broken."]);
+    asksAgain([MAX_REPLY, "Thanks."]);
+  });
+
+  test("consent: C3, a request taken back by a later message asks with the reply line, and the reply given again launches one more", () => {
+    const takenBack = [...ORDINARY, MAX_REPLY, "Hold off on that; the cost is too high."];
+    asksAgain(takenBack);
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: takenBack, reply: MAX_REPLY, listing: LISTING, depth: settlesAtMax } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { model: ASTRA_MAX }]);
+    expect({ outcome: s.outcome, first: s.messages[0], count: s.messages.length, last: s.messages[1].split("\n")[0] }).toEqual({
+      outcome: "fixed",
+      first: ASK,
+      count: 2,
+      last: `FIX-BUG: FIXED (${handback.branch} at ${handback.head})`,
+    });
+  });
+
+  test("consent: C4, a request that is not exactly the last line of the latest message asks again", () => {
+    const asking = [
+      "review at max!",
+      "review at max?",
+      "review at max..",
+      "review at max,",
+      `\`${MAX_REPLY}\``,
+      "review at `max`",
+      `"${MAX_REPLY}"`,
+      "> review at max",
+      "- review at max",
+      "1. review at max",
+      "Yes, review at max.",
+      "Please review at max.",
+      "Yes, run one more review at max!",
+      "If the review needs a deeper pass, review at max.",
+      "If it is cheap, review at max.",
+      "The cost is fine. Review at max.",
+      "I like this result. Review at max.",
+      "Do not review at max",
+      "e.g. review at max",
+      "review at max please",
+      "Okay, do a review at max, please.",
+      "review at max, but only if it is cheap",
+      "Review at max. Thanks.",
+      "review  at max",
+      "review\tat max",
+      "review at\u00a0max",
+      "review at maximum",
+      "preview at max",
+      "review at m\u0430x",
+      `${MAX_REPLY}\nThe page size is 10.`,
+      "review\nat max",
+    ];
+    for (const words of asking) asksAgain([words]);
+    asksAgain([""]);
+    asksAgain([]);
+  });
+
+  test("consent: C5, a Report step without the latest-message sentence asks and launches no second reviewer", () => {
+    // The whole sentence is required: without `and nothing else` the last line may hold more than the reply.
+    const loose = LATEST_MAX.replace(" and nothing else", "");
+    expect(loose).not.toBe(LATEST_MAX);
+    for (const weak of [mutateServing("Parent", "Report.", LATEST_MAX, "Read those words from any message in this session."), mutateServing("Parent", "Report.", LATEST_MAX, loose)]) {
+      expect(weak.skill("bug-fixer").includes(LATEST_MAX)).toBe(false);
+      for (const ownerWords of [ASKED, [MAX_REPLY]]) {
+        const { f, record, handback } = committedFix();
+        const s = runReview(f, record, handback, { served: weak, escalation: { ownerWords, reply: MAX_REPLY, listing: LISTING, depth: settlesAtMax } });
+        expect({ ownerWords, launches: launches(s, weak, weak.wrapper("bug-fix-reviewer")), outcome: s.outcome, messages: s.messages }).toEqual({ ownerWords, launches: ["installed"], outcome: "not fixed", messages: [ASK, ASK] });
+      }
+    }
+  });
+
+  test("consent: C6, a reply to the ask that does not grant is read once, and the run ends with the ask and one reviewer", () => {
+    for (const reply of ["Maybe later.", "Review at max? What does it cost?", "review at max, but only if it is cheap"]) {
+      const { f, record, handback } = committedFix();
+      const served = serveSkills(tempDir());
+      const s = runReview(f, record, handback, { served, escalation: { ownerWords: ORDINARY, reply, listing: LISTING, depth: settlesAtMax } });
+      expect({ reply, launches: launches(s, served, served.wrapper("bug-fix-reviewer")), consumed: s.spy.consumed.length, outcome: s.outcome, messages: s.messages }).toEqual({
+        reply,
+        launches: ["installed"],
+        consumed: 1,
+        outcome: "not fixed",
+        messages: [ASK, ASK],
+      });
+    }
+  });
 });

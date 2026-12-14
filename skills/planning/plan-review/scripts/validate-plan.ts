@@ -208,6 +208,16 @@ export type ValidationResult = {
   sliceReview?: string;
   /** Only in resume mode, when the receipt command would refuse an amend receipt now: the first reason that applies. */
   amendRefusal?: string;
+  /** Only in resume mode: two or three todos of nextTodo's wave that may build together, each in its own slot. */
+  parallel?: string[];
+  /** Only in resume mode: the finished, unmerged slot commit the wave state holds for nextTodo. */
+  ready?: string;
+  /** Only in resume mode: that commit when nextTodo has a required recheck, so the coordinator stops instead of building the todo again. */
+  kept?: string;
+  /** Only in resume mode: the todo whose commit the wave state holds as landed at HEAD without its receipt. */
+  receipt?: string;
+  /** Only in resume mode: the unfinished todos of nextTodo's wave, or nextTodo alone in a serial wave, so the coordinator merges them before any child starts. */
+  launched?: string[];
   exitCode: 0 | 1 | 2;
 };
 
@@ -461,6 +471,8 @@ export type Todo = {
   strict: string[];
   /** Behavior ids from `Serves`; empty for `Serves: none` or no field. */
   serves: string[];
+  /** The backticked entries of the optional `Owns` field: paths, directories ending in `/`, or globs; empty without the field. */
+  owns: string[];
 };
 
 /** A Behavior line: `- B<n> (<case>): Given ..., when ..., then ...`. `text` is the part after the colon. */
@@ -496,6 +508,93 @@ export type ParsedPlan = {
   evidenceIndex: { value: unknown; no: number } | { error: string; no: number } | null;
   citations: { path: string; start: number; end: number; line: number }[];
 };
+
+/** Two `Owns` entries overlap when equal, when a directory holds the other, or when a glob's text before `*` and the other's start one another. */
+export function ownsEntriesOverlap(a: string, b: string): boolean {
+  const x = a.replace(/^(\.\/)+/, "");
+  const y = b.replace(/^(\.\/)+/, "");
+  if (x.includes("*") || y.includes("*")) {
+    const px = x.split("*")[0];
+    const py = y.split("*")[0];
+    return px.startsWith(py) || py.startsWith(px);
+  }
+  if (x.replace(/\/+$/, "") === y.replace(/\/+$/, "")) return true;
+  return (x.endsWith("/") && y.startsWith(x)) || (y.endsWith("/") && x.startsWith(y));
+}
+
+/** The first pair of entries, one from each `Owns` list, that overlap, or null when the lists are disjoint. */
+export function ownsOverlap(a: readonly string[], b: readonly string[]): [string, string] | null {
+  for (const x of a) {
+    for (const y of b) if (ownsEntriesOverlap(x, y)) return [x, y];
+  }
+  return null;
+}
+
+/** One advisory line per wave whose todos overlap in `Owns`, naming each pair and its entries. */
+export function ownsOverlapLines(plan: ParsedPlan): string[] {
+  const out: string[] = [];
+  for (const wave of plan.waves) {
+    const todos = wave.todos.map((id) => plan.todos.find((t) => t.id === id)).filter((t): t is Todo => t !== undefined && t.owns.length > 0);
+    const pairs: string[] = [];
+    for (let i = 0; i < todos.length; i++) {
+      for (let j = i + 1; j < todos.length; j++) {
+        const hit = ownsOverlap(todos[i].owns, todos[j].owns);
+        if (hit) pairs.push(ownsPair(todos[i].id, todos[j].id, hit));
+      }
+    }
+    if (pairs.length > 0) out.push(`Owns overlap in wave ${wave.wave}: ${pairs.join("; ")}`);
+  }
+  return out;
+}
+
+/** `T<a> and T<b> at <entry>`, naming both entries when they differ. */
+function ownsPair(a: string, b: string, hit: [string, string]): string {
+  return `${a} and ${b} at \`${hit[0]}\`${hit[0] === hit[1] ? "" : ` and \`${hit[1]}\``}`;
+}
+
+/**
+ * The plan mode wave hint: how many todos the waves hold, how many waves, and
+ * the widest one. Each pair of todos in consecutive waves with no dependency
+ * between them whose `Owns` overlap is added with its shared entry, since that
+ * file is what keeps them apart. It is advice and never changes a verdict.
+ */
+export function waveHint(plan: ParsedPlan): string {
+  const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const todos = plan.todos.filter((t) => t.id !== "T0");
+  let line = `Wave hint: ${count(todos.length, "todo")} in ${count(plan.waves.length, "wave")}`;
+  const widest = plan.waves.reduce<(typeof plan.waves)[number] | null>((w, x) => (w === null || x.todos.length > w.todos.length ? x : w), null);
+  if (widest) line += `, the widest wave ${widest.wave} with ${count(widest.todos.length, "todo")}`;
+  const byId = new Map(plan.todos.map((t) => [t.id, t]));
+  // A todo reaches every todo it depends on, directly or through others.
+  const reaches = (from: string, to: string): boolean => {
+    const seen = new Set<string>();
+    const stack = [from];
+    while (stack.length > 0) {
+      const id = stack.pop() as string;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      for (const dep of byId.get(id)?.dependsOn ?? []) {
+        if (dep === to) return true;
+        stack.push(dep);
+      }
+    }
+    return false;
+  };
+  const pairs: string[] = [];
+  for (let i = 0; i + 1 < plan.waves.length; i++) {
+    for (const a of plan.waves[i].todos) {
+      for (const b of plan.waves[i + 1].todos) {
+        const ta = byId.get(a);
+        const tb = byId.get(b);
+        if (!ta || !tb || ta.owns.length === 0 || tb.owns.length === 0 || reaches(b, a) || reaches(a, b)) continue;
+        const hit = ownsOverlap(ta.owns, tb.owns);
+        if (hit) pairs.push(ownsPair(a, b, hit));
+      }
+    }
+  }
+  if (pairs.length > 0) line += `. Shared Owns keep apart ${pairs.join("; ")}`;
+  return `${line}.`;
+}
 
 /** Merged fenced json blocks of a whole sibling file, such as the evidence index or the build file. */
 export function jsonBlocksOf(text: string): { value: unknown; no: number } | { error: string; no: number } | null {
@@ -640,6 +739,7 @@ export function parsePlan(text: string, evidenceText?: string): ParsedPlan {
         commit: false,
         strict: [],
         serves: [],
+        owns: [],
       };
       let first = true;
       for (let i = sub.start; i < sub.end; i++) {
@@ -657,6 +757,8 @@ export function parsePlan(text: string, evidenceText?: string): ParsedPlan {
         if (f && (TODO_FIELDS as readonly string[]).includes(f[1])) todo.fields[f[1]] = f[2].trim();
         // `Serves` counts only after `Closes gap`, where a plan with Behavior lines puts it.
         else if (f && f[1] === "Serves" && "Closes gap" in todo.fields) todo.fields.Serves = f[2].trim();
+        // `Owns` is optional and counts only after `References`, so a plan without it keeps its todo digests.
+        else if (f && f[1] === "Owns" && "References" in todo.fields) todo.fields.Owns = f[2].trim();
       }
       const closes = todo.fields["Closes gap"] ?? "";
       todo.closes = /^none\.?$/i.test(closes) ? [] : (closes.match(/\bG\d+\b/g) ?? []);
@@ -668,6 +770,7 @@ export function parsePlan(text: string, evidenceText?: string): ParsedPlan {
       todo.strict = /^no$/i.test(strict) ? [] : strict.split(/\s*,\s*/).filter(Boolean);
       const serves = todo.fields.Serves ?? "";
       todo.serves = /^none\.?$/i.test(serves) ? [] : (serves.match(/\bB\d+\b/g) ?? []);
+      todo.owns = [...(todo.fields.Owns ?? "").matchAll(/`([^`]+)`/g)].map((r) => r[1].trim()).filter(Boolean);
       plan.todos.push(todo);
     }
   }
@@ -843,6 +946,59 @@ function checkoutGit(dir: string, args: string[]): { code: number; out: Buffer }
   for (const name of REPOSITORY_ENV) delete env[name];
   const p = spawnSync("git", args, { cwd: dir, env, maxBuffer: 1024 * 1024 * 1024 });
   return { code: p.status ?? 1, out: p.stdout ?? Buffer.alloc(0) };
+}
+
+/** Git for the conversion check: the inherited configuration, system file included, as a wave script reads it, and the file system monitor off. */
+function conversionGit(root: string, args: string[]): { code: number; out: Buffer } {
+  const env: Record<string, string | undefined> = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  for (const name of REPOSITORY_ENV) delete env[name];
+  const p = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: root, env, maxBuffer: 1024 * 1024 * 1024 });
+  return { code: p.status ?? 1, out: p.stdout ?? Buffer.alloc(0) };
+}
+
+const FALSE_VALUES = new Set(["false", "no", "off", "0"]);
+
+/**
+ * The conversion check: a reason to refuse a parallel wave in the checkout at
+ * `root`, or null. It refuses when the git configuration holds a filter driver
+ * command, a conditional include, or per-worktree configuration, when HEAD's
+ * tree or the index holds a submodule, when the untracked list holds a nested
+ * repository, and when a git call it needs fails. It reads no attribute, and
+ * its git calls read the configuration, the index, HEAD's tree, and the
+ * directory listing, never a working file's content.
+ */
+export function conversionRefusal(root: string): string | null {
+  const config = conversionGit(root, ["config", "--list", "-z"]);
+  if (config.code !== 0) return "git could not list its configuration";
+  for (const entry of splitNul(config.out).map((e) => e.toString("utf8"))) {
+    const cut = entry.indexOf("\n");
+    const key = cut === -1 ? entry : entry.slice(0, cut);
+    const value = cut === -1 ? "true" : entry.slice(cut + 1);
+    const lower = key.toLowerCase();
+    if (/^filter\..+\.(clean|smudge|process)$/.test(lower)) return `the git configuration holds a filter driver command, ${key}`;
+    if (lower.startsWith("includeif.")) return `the git configuration holds a conditional include, ${key}`;
+    if (lower === "extensions.worktreeconfig" && !FALSE_VALUES.has(value.trim().toLowerCase())) return "the git configuration turns on per-worktree configuration, extensions.worktreeConfig";
+  }
+  const gitlink = (out: Buffer, where: string): string | null => {
+    for (const entry of splitNul(out).map((e) => e.toString("utf8"))) {
+      if (entry.startsWith("160000 ")) return `${where} holds a submodule, ${entry.slice(entry.indexOf("\t") + 1)}`;
+    }
+    return null;
+  };
+  const tree = conversionGit(root, ["ls-tree", "-r", "-z", "--full-tree", "HEAD"]);
+  if (tree.code !== 0) return "git could not list HEAD's tree";
+  const index = conversionGit(root, ["ls-files", "--stage", "-z"]);
+  if (index.code !== 0) return "git could not list the index";
+  const inTree = gitlink(tree.out, "HEAD's tree") ?? gitlink(index.out, "the index");
+  if (inTree) return inTree;
+  const untracked = conversionGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  if (untracked.code !== 0) return "git could not list the untracked paths";
+  // Git lists a nested repository as its directory, with a trailing slash, and never a plain file that way.
+  const nested = splitNul(untracked.out)
+    .map((e) => e.toString("utf8"))
+    .find((p) => p.endsWith("/"));
+  if (nested) return `the untracked list holds a nested repository, ${nested.slice(0, -1)}`;
+  return null;
 }
 
 /** True when the directory holds a `.git` entry, as a submodule checkout or a nested repository does. */
@@ -2541,6 +2697,10 @@ type ResumeOutcome = {
   reconcileBoxes: string[];
   drift: string[];
   exit2: boolean;
+  /** The todos with a passed receipt, for the wave keys. */
+  passed: string[];
+  /** The build's run directory as an absolute path, or null when the record names none. */
+  runDir: string | null;
 };
 
 function executionOrder(plan: ParsedPlan): string[] {
@@ -2567,6 +2727,8 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     reconcileBoxes: [],
     drift: [],
     exit2: false,
+    passed: [],
+    runDir: null,
   };
   const record = buildRecord(buildText);
   if (!record) {
@@ -2591,6 +2753,7 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
   const approval = isObject(b.approval) ? b.approval : {};
   const baselineRef = isObject(b.baseline) ? b.baseline : {};
   const receipts = (Array.isArray(b.receipts) ? b.receipts : []) as Receipt[];
+  out.runDir = runDirOf(ctx.root, b, inGit);
   // The approval in force: the last amend receipt's, or the record's when there is none.
   const lastAmend = lastAmendIndex(receipts);
   const amendApproval = lastAmend === -1 ? null : receipts[lastAmend].approval;
@@ -2914,7 +3077,160 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     blocked = true;
     out.unresolvedAction = out.unresolvedAction ?? `the last receipt is blocked: ${lastNote || "no note"}`;
   }
+  out.passed = [...passed.keys()];
   out.eligible = !blocked && ctx.errors.length === 0;
+  return out;
+}
+
+/** The run directory, absolute: the record's runDir, or else the baseline's parent; null when it names neither. */
+function runDirOf(root: string, record: Record<string, unknown>, inGit: boolean): string | null {
+  const named = str(record.runDir);
+  if (named) return resolveSnapshot(root, named, inGit);
+  const baseline = isObject(record.baseline) ? str(record.baseline.snapshot) : "";
+  return baseline ? dirname(resolveSnapshot(root, baseline, inGit)) : null;
+}
+
+/* ── parallel waves ────────────────────────────────────────────────────────── */
+
+/** The statuses a todo can have in the wave state. */
+export const WAVE_STATUSES = ["running", "ready", "blocked", "failed", "committed", "merged"] as const;
+
+/** One todo in the wave state; `commit` is the slot commit and `landed` the main checkout's. */
+export type WaveTodo = { slot: number | null; status: (typeof WAVE_STATUSES)[number]; commit: string | null; landed: string | null };
+
+/** `<run directory>/wave/state.json`: the wave it describes, whether that wave builds one todo at a time, and its todos. */
+export type WaveState = { wave: number; serial: boolean; todos: Record<string, WaveTodo> };
+
+/** The wave state file of a run directory. */
+export function waveStatePath(runDir: string): string {
+  return join(runDir, "wave", "state.json");
+}
+
+/** The wave state of a run directory: null when no wave has started, "invalid" when the file is not one. */
+export function readWaveState(runDir: string): WaveState | null | "invalid" {
+  const abs = waveStatePath(runDir);
+  if (!entryExists(abs)) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(abs, "utf8"));
+  } catch {
+    return "invalid";
+  }
+  if (!isObject(value) || !Number.isInteger(value.wave) || typeof value.serial !== "boolean" || !isObject(value.todos)) return "invalid";
+  const todos: Record<string, WaveTodo> = {};
+  const commitLike = (x: unknown): boolean => x === undefined || x === null || (typeof x === "string" && /^[0-9a-f]{7,64}$/.test(x));
+  for (const [id, entry] of Object.entries(value.todos)) {
+    if (!/^T\d+$/.test(id) || !isObject(entry)) return "invalid";
+    if (!(WAVE_STATUSES as readonly string[]).includes(str(entry.status))) return "invalid";
+    if (!(entry.slot === undefined || entry.slot === null || Number.isInteger(entry.slot))) return "invalid";
+    if (!commitLike(entry.commit) || !commitLike(entry.landed)) return "invalid";
+    todos[id] = { slot: (entry.slot as number | undefined) ?? null, status: entry.status as WaveTodo["status"], commit: (entry.commit as string | undefined) ?? null, landed: (entry.landed as string | undefined) ?? null };
+  }
+  return { wave: value.wave as number, serial: value.serial, todos };
+}
+
+/** A path or `Owns` entry meets another when they overlap as `Owns` entries do, or when one, written without a final `/`, is a directory that holds the other. */
+function pathsMeet(a: string, b: string): boolean {
+  if (ownsEntriesOverlap(a, b)) return true;
+  const x = a.replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+  const y = b.replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+  return x !== "" && y !== "" && (y.startsWith(`${x}/`) || x.startsWith(`${y}/`));
+}
+
+/** The paths that differ from HEAD in the checkout at `root`: staged, changed, deleted, or untracked. Null when git cannot say. */
+function changedPaths(root: string): string[] | null {
+  const status = git(root, ["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
+  if (status.code !== 0) return null;
+  return status.out
+    .toString("utf8")
+    .split("\0")
+    .filter((e) => e.length > 3 && /^[ MADRCTU?]{2} /.test(e))
+    .map((e) => e.slice(3));
+}
+
+/** A todo's referenced paths, without line ranges and without `this file`. */
+function referencedPaths(todo: Todo): string[] {
+  return todo.references.map((r) => r.replace(/:\d+(-\d+)?$/, "")).filter((p) => p !== "this file");
+}
+
+type WaveKeys = { parallel?: string[]; ready?: string; kept?: string; receipt?: string; launched?: string[]; gaps: string[] };
+
+/** The resume keys parallel, ready, kept, and receipt, by the contract's Parallel waves rules. Read-only. */
+function waveKeys(plan: ParsedPlan, resume: ResumeOutcome, root: string, inGit: boolean, eligible: boolean): WaveKeys {
+  const out: WaveKeys = { gaps: [] };
+  const read = resume.runDir === null ? null : readWaveState(resume.runDir);
+  if (read === "invalid") {
+    // A doubt counts as serial: nothing is read from a state the scripts did not write.
+    out.gaps.push("The wave state in the run directory is not a valid wave state, so the wave builds one todo at a time");
+    return out;
+  }
+  const state = read;
+  const passed = new Set(resume.passed);
+  const rechecked = new Set(resume.requiredRechecks.map((r) => r.todo));
+  const order = executionOrder(plan);
+
+  // A commit that landed without its receipt: the merge made it, and HEAD is still it.
+  if (state && inGit) {
+    const head = git(root, ["rev-parse", "HEAD"]);
+    const headSha = head.code === 0 ? head.out.toString().trim() : "";
+    const ids = Object.keys(state.todos).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    const landed = ids.find((id) => state.todos[id].status === "committed" && headSha !== "" && state.todos[id].landed === headSha && !passed.has(id));
+    if (landed) out.receipt = landed;
+  }
+
+  const next = resume.nextTodo;
+  const wave = next === null ? undefined : plan.waves.find((w) => w.todos.includes(next));
+  if (!wave || next === null) return out;
+  const ofWave = state !== null && state.wave === wave.wave ? state : null;
+
+  const entry = ofWave?.todos[next];
+  // A finished commit with a required recheck is still reported, so the coordinator never builds the todo again.
+  if (entry && entry.status === "ready" && entry.commit && !passed.has(next)) {
+    if (rechecked.has(next)) out.kept = entry.commit;
+    else out.ready = entry.commit;
+  }
+
+  // Unfinished wave work is merged before any child starts, recovery included; a serial wave names nextTodo alone, unless ready.
+  // A failed todo is not unfinished: its work, if any, is in the main checkout, and a recovery or an ordinary child finishes it.
+  const unfinished = (id: string): boolean => !passed.has(id) && id !== out.receipt && ["running", "ready", "blocked", "committed", "merged"].includes(ofWave?.todos[id]?.status ?? "");
+  let launched: string[] = [];
+  if (ofWave && !ofWave.serial) launched = wave.todos.filter(unfinished);
+  else if (ofWave?.serial && unfinished(next) && ofWave.todos[next]?.status !== "ready") launched = [next];
+  if (launched.length > 0) {
+    out.launched = order.filter((id) => launched.includes(id));
+    return out;
+  }
+
+  if (!eligible || !inGit || resume.activeTodo !== null || resume.recoveryRequired) return out;
+  if (ofWave?.serial) return out;
+  const todoById = new Map(plan.todos.map((t) => [t.id, t]));
+  const ids = order.filter((id) => wave.todos.includes(id));
+  // A todo of this wave that passed outside a batch means the wave began serially, and stays so.
+  if (ids.some((id) => passed.has(id) && ofWave?.todos[id]?.status !== "merged")) return out;
+  const pending = ids.filter((id) => !passed.has(id) && sliceEndingAt(plan, id) === undefined).map((id) => todoById.get(id));
+  if (pending.length < 2 || pending.some((t) => t === undefined)) return out;
+  const todos = pending as Todo[];
+  for (const t of todos) {
+    if (t.owns.length === 0 || !t.commit || rechecked.has(t.id) || qaLabels(t).includes("owner")) return out;
+  }
+  for (let i = 0; i < todos.length; i++) {
+    for (let j = 0; j < todos.length; j++) {
+      if (i === j) continue;
+      if (i < j && ownsOverlap(todos[i].owns, todos[j].owns)) return out;
+      // A todo that reads what a sibling writes would see a different file in its slot.
+      if (referencedPaths(todos[i]).some((p) => todos[j].owns.some((o) => pathsMeet(o, p)))) return out;
+    }
+  }
+  // A git setup that can run a project command on a working file builds the wave serially, before the status below reads any file.
+  const refusal = conversionRefusal(root);
+  if (refusal !== null) {
+    out.gaps.push(`The git setup can run a project command on a working file, so the wave builds one todo at a time: ${refusal}`);
+    return out;
+  }
+  const changed = changedPaths(root);
+  if (changed === null) return out;
+  if (todos.some((t) => referencedPaths(t).some((p) => changed.some((c) => pathsMeet(p, c))))) return out;
+  out.parallel = todos.slice(0, 3).map((t) => t.id);
   return out;
 }
 
@@ -3026,6 +3342,24 @@ export function todoBrief(plan: ParsedPlan, id: string, options: { planIgnored?:
   const must = [...plan.mustHave, ...plan.mustNotHave].map((r) => plan.lines[r.line - 1].text);
   if (must.length > 0) out.push("", "Must have and must not have (whole plan):", "", ...must);
   return `${out.join("\n")}\n`;
+}
+
+/** The slot rules that `--todo <id> --slot <path>` prints under the brief. */
+export function slotRules(todo: Todo, slot: string, runDir: string): string {
+  const folder = join(runDir, "wave", todo.id);
+  const owns = todo.owns.map((o) => `\`${o}\``).join(", ");
+  return [
+    `Slot rules for ${todo.id}. They override the ordinary todo child rules:`,
+    "",
+    `- Make every edit and run every check in the slot, \`${slot}\`, never in the main checkout.`,
+    `- Commit there only the owned paths, ${owns}, with the todo's commit subject. Never commit the plan directory.`,
+    `- Write each check to \`${folder}/checks/<check id>\`, with \`.\` for \`:\`, as in \`checks/qa.happy\`. Each file holds the JSON object a receipt takes: \`id\`, \`command\`, \`exit\`, and \`observed\`, plus \`expectedExit\` when it is not 0.`,
+    `- Write the commit id to \`${folder}/commit\`, and this todo digest to \`${folder}/digest\`: \`${todoDigest(todo)}\`.`,
+    `- When you keep a slop hit, write the reason to \`${folder}/note\`.`,
+    "- Record no receipt, not a block receipt either.",
+    `- Reply \`TODO-RESULT: READY ${todo.id} (<sha>)\`.`,
+    `- When you cannot finish, write the reason to \`${folder}/blocked\` and reply \`TODO-RESULT: BLOCKED ${todo.id} (<reason>)\`. Leave your edits to the owned paths in the slot. Commit all of them in one commit, or none, and write the commit id to \`${folder}/commit\` when you committed them: the merge script hands them to the main checkout.`,
+  ].join("\n");
 }
 
 /**
@@ -3408,6 +3742,8 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
   // Only a plan with slices gets the slice keys, so the output of any other plan stays as it was.
   if (plan.slices.length > 0) result.slices = plan.slices.map(({ id, name, branch, todos }) => ({ id, name, branch, todos }));
   validateStructure(ctx, plan);
+  // An overlap in `Owns` is advice: like a soft cap, it never decides a verdict.
+  ctx.capGaps.push(...ownsOverlapLines(plan));
   // A running build keeps the plan it was approved with, so resume mode does not weigh it.
   if (mode !== "resume") {
     const size = bytes.length + (evidenceText === null ? 0 : Buffer.byteLength(evidenceText, "utf8"));
@@ -3487,6 +3823,14 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
       result.exitCode = 2;
       return result;
     }
+    // Only a build whose wave state or next wave calls for one gets each wave key.
+    const wave = waveKeys(plan, resume, root, inGit, result.resumeEligible && result.errors.length === 0);
+    if (wave.parallel) result.parallel = wave.parallel;
+    if (wave.ready) result.ready = wave.ready;
+    if (wave.kept) result.kept = wave.kept;
+    if (wave.receipt) result.receipt = wave.receipt;
+    if (wave.launched) result.launched = wave.launched;
+    ctx.capGaps.push(...wave.gaps);
   }
   // Soft caps and vague words never decide a verdict, so they join the gaps list only now.
   result.gaps.push(...ctx.capGaps);
@@ -3652,7 +3996,7 @@ export function priorChanges(root: string, planPath: string): PriorOutcome {
 }
 
 export const USAGE = `Usage: validate-plan <plan> [--review [--resume]] [--root <project>] [--json]
-       validate-plan <plan> --todo <T<n>|F<n>> [--root <project>]
+       validate-plan <plan> --todo <T<n>|F<n>> [--slot <path>] [--root <project>]
        validate-plan <plan> --gate-skeleton [--root <project>]
        validate-plan <plan> (--keep-prior | --changes) [--root <project>]
        validate-plan --init --title <title> --slug <slug> --request <text>
@@ -3675,6 +4019,11 @@ docs/plans/<stem>/<stem>.md; the four sibling files are found beside it.
                   closes, the Behavior lines it serves, its dependencies, its
                   strict areas, the check ids its pass receipt must record,
                   and the Design subsections it names. Does not validate.
+  --slot <path>   With --todo T<n>: also print the slot rules for a child
+                  that builds the todo in the slot at <path>: where it
+                  commits, where it writes its checks and commit id, and the
+                  todo digest. Needs the build file's run directory and the
+                  todo's Owns.
   --gate-skeleton Print a gate record for the next round with every required
                   target in an obligation and every status unverified, for the
                   reviewer to fill in. Does not validate.
@@ -3717,6 +4066,7 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
   let resume = false;
   let json = false;
   let todo: string | null = null;
+  let slot: string | null = null;
   let skeleton = false;
   let init = false;
   let grammar = false;
@@ -3755,6 +4105,12 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
         write("error: --todo needs a todo or gate id such as T3 or F2");
         return 2;
       }
+    } else if (arg === "--slot") {
+      slot = argv[++i] ?? null;
+      if (!slot) {
+        write("error: --slot needs a directory");
+        return 2;
+      }
     } else if (arg === "--root") {
       root = argv[++i];
       if (!root) {
@@ -3771,6 +4127,10 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
       write(`error: unexpected argument '${arg}'`);
       return 2;
     }
+  }
+  if (slot !== null && (todo === null || !/^T\d+$/.test(todo))) {
+    write("error: --slot needs --todo with a todo id such as T3");
+    return 2;
   }
   if (init) {
     const other = (
@@ -3887,7 +4247,27 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
       write(`error: the plan has no ${todo}`);
       return 2;
     }
-    write(brief.trimEnd());
+    if (slot === null) {
+      write(brief.trimEnd());
+      return 0;
+    }
+    const slotTodo = parsed.todos.find((t) => t.id === todo) as Todo;
+    if (slotTodo.owns.length === 0) {
+      write(`error: --slot needs a todo with Owns; ${todo} has none`);
+      return 2;
+    }
+    const slotAbs = resolve(base, slot);
+    if (!statSync(slotAbs, { throwIfNoEntry: false })?.isDirectory()) {
+      write(`error: the slot ${slot} is not a directory`);
+      return 2;
+    }
+    const record = buildRecord(readBytes(files.build)?.toString("utf8") ?? null);
+    const runDir = record !== null && !("error" in record) && isObject(record.value) ? runDirOf(base, record.value, isGitRoot(base)) : null;
+    if (runDir === null) {
+      write(`error: --slot needs the run directory of the build file ${files.build}`);
+      return 2;
+    }
+    write(`${brief.trimEnd()}\n\n${slotRules(slotTodo, slotAbs, runDir)}`);
     return 0;
   }
   let result: ValidationResult;
@@ -3905,6 +4285,13 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
     if (result.validationMode !== "plan") parts.push(`expected verdict ${result.expectedVerdict ?? "none"}`, `gateEligible ${result.gateEligible}`);
     if (result.validationMode === "resume") parts.push(`resumeEligible ${result.resumeEligible}`, `next ${result.nextTodo ?? "none"}`);
     write(parts.join("; "));
+    // The wave hint is advice for the writer: plan mode only, and it never changes the exit code.
+    if (result.validationMode === "plan" && result.exitCode !== 2) {
+      const base = resolve(root ?? process.cwd());
+      const absPlan = resolve(base, plan);
+      const text = readBytes(absPlan)?.toString("utf8");
+      if (text !== undefined) write(waveHint(parsePlan(text, readBytes(planFiles(absPlan).evidenceIndex)?.toString("utf8"))));
+    }
   }
   return result.exitCode;
 }

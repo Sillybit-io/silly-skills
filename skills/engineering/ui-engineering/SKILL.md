@@ -3,10 +3,10 @@ name: ui-engineering
 description: Builds and changes UI code design-system first. Finds the design-system section in the project instructions file, reads existing components before writing one, extends tokens instead of hardcoding values, covers every interaction state, checks WCAG 2.2 contrast, focus, and keyboard access, and renders or screenshots the result before calling it done. Use when you build this component, implement this screen, style this page, make this responsive, or match the design system.
 license: CC-BY-ND-4.0
 metadata:
-  version: "0.1.0"
+  version: "0.1.1"
   category: engineering
   suggested-model: anthropic/claude-opus-5-5
-  suggested-effort: max
+  suggested-effort: high
 ---
 
 # ui-engineering

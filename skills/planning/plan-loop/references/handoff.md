@@ -34,6 +34,16 @@ loop — the user's own session, or a further parent orchestrator — decides
 what happens next: relay the question, supply the missing input, grant
 consent, or launch the named next child itself.
 
+## Any other message
+
+This loop takes two inputs: a plan path or a planning request. A message
+that is neither a plan path nor a planning request, such as a question or a
+research task, goes to a `plan-writer` child word for word, as step 2 sends
+a request. Add no summary, framing, or findings of your own. This loop never
+researches, browses, or answers it; the writer decides what it needs. On
+OpenCode, the first permission rule denies every tool, so web, MCP, and Code
+Mode tools are refused to this loop anyway.
+
 ## Depth and nested spawn
 
 A host may cap how many levels of child a session may launch. When this

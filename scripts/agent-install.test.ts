@@ -6,7 +6,7 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFrontmatter } from "./validate.ts";
@@ -26,25 +26,34 @@ afterEach(() => {
   }
 });
 
-type Tool = "claude-code" | "opencode" | "cursor";
+type Tool = "claude-code" | "opencode" | "grok-build" | "cursor";
+
+const GROK_BUILD_BODY = ["---", "name: plan-review", "description: Reviews a plan.", "model: gpt-6-astra[effort=max]", "readonly: false", "---", "", "Body.", ""].join("\n");
 
 const WRAPPER_BODY: Record<Tool, string> = {
   "claude-code": ["---", "name: plan-review", "description: Reviews a plan.", "model: opus", "effort: max", "skills: [plan-review]", "---", "", "Body.", ""].join("\n"),
   opencode: ["---", "description: Reviews a plan.", "mode: subagent", "model: openai/gpt-6-astra", "reasoningEffort: max", "---", "", "Body.", ""].join("\n"),
-  cursor: ["---", "name: plan-review", "description: Reviews a plan.", "model: gpt-6-astra[effort=max]", "readonly: false", "---", "", "Body.", ""].join("\n"),
+  "grok-build": GROK_BUILD_BODY,
+  cursor: GROK_BUILD_BODY,
 };
 
-/** Writes agentsDir/<persona>/<tool>.md for the given tools. */
+/** The wrapper file each tool reads from a persona folder. cursor is the deprecated name for grok-build. */
+const SOURCE_FILE: Record<Tool, string> = { "claude-code": "claude-code.md", opencode: "opencode.md", "grok-build": "grok-build.md", cursor: "grok-build.md" };
+
+/** The one stderr line the deprecated tool name prints. */
+const CURSOR_NOTE = "note: --tool cursor is deprecated; use --tool grok-build (Grok Build's terminal app reads .grok/agents)\n";
+
+/** Writes agentsDir/<persona>/<source file> for the given tools. */
 function writeWrapper(agentsDir: string, persona: string, tools: Tool[]): void {
   const personaDir = join(agentsDir, persona);
   mkdirSync(personaDir, { recursive: true });
   for (const tool of tools) {
-    writeFileSync(join(personaDir, `${tool}.md`), WRAPPER_BODY[tool], "utf8");
+    writeFileSync(join(personaDir, SOURCE_FILE[tool]), WRAPPER_BODY[tool], "utf8");
   }
 }
 
-function run(args: string[]): { code: number; stdout: string; stderr: string } {
-  const proc = Bun.spawnSync(["sh", script, ...args]);
+function run(args: string[], options: { cwd?: string; env?: Record<string, string> } = {}): { code: number; stdout: string; stderr: string } {
+  const proc = Bun.spawnSync(["sh", script, ...args], { cwd: options.cwd, env: options.env ? { ...process.env, ...options.env } : undefined });
   return {
     code: proc.exitCode,
     stdout: new TextDecoder().decode(proc.stdout),
@@ -269,7 +278,7 @@ describe("agent-install.sh model variants and overrides", () => {
     const agentsDir = newDir();
     const dest = newDir();
     mkdirSync(join(agentsDir, "p"), { recursive: true });
-    writeFileSync(join(agentsDir, "p", `${tool}.md`), body, "utf8");
+    writeFileSync(join(agentsDir, "p", SOURCE_FILE[tool]), body, "utf8");
     const result = run(["--tool", tool, "--agent", "p", "--agents-dir", agentsDir, "--dest", dest, ...extra]);
     const path = join(dest, "p.md");
     let text = "";
@@ -362,6 +371,20 @@ describe("agent-install.sh model variants and overrides", () => {
     expect(text).toContain("model: not frontmatter");
   });
 
+  test("grok-build: --model and --effort rewrite the bracket suffix", () => {
+    const cases: [string[], string][] = [
+      [["--effort", "high"], "model: gpt-6-astra[effort=high]"],
+      [["--model", "claude-opus-5-5"], "model: claude-opus-5-5[effort=max]"],
+      [["--model", "claude-opus-5-5", "--effort", "low"], "model: claude-opus-5-5[effort=low]"],
+    ];
+    for (const [args, line] of cases) {
+      const { result, text } = install(GROK_BUILD_BODY, args, "grok-build");
+      expect({ args, code: result.code, stderr: result.stderr }).toEqual({ args, code: 0, stderr: "" });
+      expect(text.match(/^model: .*$/m)?.[0]).toBe(line);
+      expect(withoutModelLines(text)).toBe(withoutModelLines(GROK_BUILD_BODY));
+    }
+  });
+
   test("a rerun without --force refuses and leaves the installed bytes unchanged", () => {
     const first = install(V2, ["--effort", "low"]);
     const before = readFileSync(first.path);
@@ -369,5 +392,74 @@ describe("agent-install.sh model variants and overrides", () => {
     expect(again.code).toBe(1);
     expect(again.stderr).toContain("already exists");
     expect(readFileSync(first.path)).toEqual(before);
+  });
+});
+
+describe("agent-install.sh grok-build and the deprecated cursor name", () => {
+  /** Installs persona p with no --dest, from a fresh project directory and a fresh HOME. */
+  function installDefault(tool: Tool, extra: string[] = []) {
+    const agentsDir = newDir();
+    const project = newDir();
+    const home = newDir();
+    writeWrapper(agentsDir, "p", [tool]);
+    const result = run(["--tool", tool, "--agent", "p", "--agents-dir", agentsDir, ...extra], { cwd: project, env: { HOME: home } });
+    return { result, project, home };
+  }
+
+  test("both names install byte-identical files, each into its own folder", () => {
+    const grok = installDefault("grok-build");
+    const cursor = installDefault("cursor");
+    expect(grok.result.code).toBe(0);
+    expect(cursor.result.code).toBe(0);
+    expect(readdirSync(grok.project)).toEqual([".grok"]);
+    expect(readdirSync(cursor.project)).toEqual([".cursor"]);
+    const grokFile = readFileSync(join(grok.project, ".grok/agents/p.md"));
+    const cursorFile = readFileSync(join(cursor.project, ".cursor/agents/p.md"));
+    expect(grokFile.equals(cursorFile)).toBe(true);
+    expect(grokFile.toString()).toBe(GROK_BUILD_BODY);
+  });
+
+  test("--global writes to ~/.grok/agents for grok-build and ~/.cursor/agents for cursor", () => {
+    const grok = installDefault("grok-build", ["--global"]);
+    const cursor = installDefault("cursor", ["--global"]);
+    expect(grok.result.code).toBe(0);
+    expect(cursor.result.code).toBe(0);
+    expect(readFileSync(join(grok.home, ".grok/agents/p.md"), "utf8")).toBe(GROK_BUILD_BODY);
+    expect(readFileSync(join(cursor.home, ".cursor/agents/p.md"), "utf8")).toBe(GROK_BUILD_BODY);
+    expect(readdirSync(grok.project)).toEqual([]);
+    expect(readdirSync(cursor.project)).toEqual([]);
+  });
+
+  test("the deprecation note appears once on stderr for cursor only, never on stdout, and the exit stays 0", () => {
+    for (const tool of ["claude-code", "opencode", "grok-build", "cursor"] as Tool[]) {
+      for (const extra of [[], ["--dry-run"]]) {
+        const { result } = installDefault(tool, extra);
+        expect({ tool, extra, code: result.code, stderr: result.stderr }).toEqual({ tool, extra, code: 0, stderr: tool === "cursor" ? CURSOR_NOTE : "" });
+        expect(result.stdout).not.toContain("deprecated");
+      }
+    }
+  });
+
+  test("every shipped grok-build.md reads the first of its three skill paths that exists and stops on a malformed copy", () => {
+    const agents = join(import.meta.dir, "..", "agents");
+    const personas = readdirSync(agents).sort();
+    expect(personas).toHaveLength(12);
+    for (const persona of personas) {
+      const skill = readFileSync(join(agents, persona, "skill"), "utf8").trim();
+      const body = readFileSync(join(agents, persona, "grok-build.md"), "utf8");
+      const reads = body.split("\n").filter((line) => line.startsWith("Read "));
+      const paths = [".agents", ".cursor", ".grok"].map((dir) => `\`${dir}/skills/${skill}/SKILL.md\``);
+      expect({ persona, reads: reads.length }).toEqual({ persona, reads: 1 });
+      expect({ persona, start: reads[0].startsWith(`Read the first of ${paths[0]}, ${paths[1]}, and ${paths[2]} that exists`) }).toEqual({ persona, start: true });
+      expect({ persona, stop: reads[0].includes("When that copy is empty or malformed, stop and say so, and read no other copy.") }).toEqual({ persona, stop: true });
+      expect({ persona, named: [...body.matchAll(/`[^`\s]*skills\/[a-z0-9-]+\/SKILL\.md`/g)].map((m) => m[0]) }).toEqual({ persona, named: paths });
+    }
+  });
+
+  test("an unknown tool names grok-build among the expected tools", () => {
+    const result = run(["--tool", "grok", "--agent", "plan-scout", "--dry-run"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("unknown tool 'grok'");
+    expect(result.stderr).toContain("grok-build");
   });
 });

@@ -73,8 +73,8 @@
  *   AGENT_WRAPPERS      A skill that declares `metadata.suggested-model` is not
  *                       named by exactly one agents/<persona>/skill sidecar, a
  *                       persona folder is missing one of claude-code.md,
- *                       opencode.md, or cursor.md, a wrapper is blank or has
- *                       malformed frontmatter, claude-code.md / cursor.md
+ *                       opencode.md, or grok-build.md, a wrapper is blank or has
+ *                       malformed frontmatter, claude-code.md / grok-build.md
  *                       `name` is not the persona folder name, or a skill that
  *                       pins a model has a persona file with no `model` line.
  *                       A persona for a skill with no hint may omit `model`.
@@ -112,7 +112,7 @@ const AGENT_BADGE_SOURCE = "https://img\\.shields\\.io/badge/agents-(\\d+)-blue"
 
 export const SUGGESTED_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 const SUGGESTED_MODEL_RE = /^[a-z0-9-]+\/[a-z0-9.-]+$/;
-export const AGENT_WRAPPERS = ["claude-code.md", "opencode.md", "cursor.md"] as const;
+export const AGENT_WRAPPERS = ["claude-code.md", "opencode.md", "grok-build.md"] as const;
 
 /**
  * Secret / privacy patterns. Every pattern is written with character classes so
@@ -874,7 +874,7 @@ function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { n
           code: "AGENT_WRAPPERS",
           file: rel,
           line: 1,
-          message: `${wrapper} is missing or blank; a persona ships claude-code.md, opencode.md, and cursor.md`,
+          message: `${wrapper} is missing or blank; a persona ships claude-code.md, opencode.md, and grok-build.md`,
         });
         continue;
       }
@@ -946,12 +946,12 @@ function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { n
           message: "claude-code.md must set a tools allowlist",
         });
       }
-      if (wrapper === "cursor.md" && wrapperFm.top.readonly !== "true" && wrapperFm.top.readonly !== "false") {
+      if (wrapper === "grok-build.md" && wrapperFm.top.readonly !== "true" && wrapperFm.top.readonly !== "false") {
         errors.push({
           code: "AGENT_WRAPPERS",
           file: rel,
           line: wrapperFm.lineOf.readonly ?? 1,
-          message: "cursor.md 'readonly' must be true or false",
+          message: "grok-build.md 'readonly' must be true or false",
         });
       }
       if (skillName !== "" && skillDirs.has(skillName) && !containsToken(frontmatterBody(text), skillName)) {

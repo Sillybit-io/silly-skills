@@ -9,6 +9,9 @@
  * skill-count test are updated, without hiding a real catalogue failure: the
  * full `bun run validate` still checks those.
  *
+ * The `scout fan-out` tests check that plan-writer's Delegating discovery
+ * paragraph caps parallel scouts at three and forbids a repeated search.
+ *
  * The `suggested effort` test checks each planning skill's suggested effort
  * against its docs/personas.md row and its persona's OpenCode model variant.
  *
@@ -37,6 +40,10 @@
  * The `slop flow` tests hold plan-builder's SKILL.md and receipts reference to
  * their byte budget, and check the slop reference, the todo child's scan, the
  * order of step 3, and the NEVER line on hooks, each against a broken copy.
+ *
+ * The `parallel waves` tests check that step 3 of plan-builder points to its
+ * parallel reference ahead of recovery, and that the reference's slot child
+ * task holds the `--slot` command and the override sentence.
  *
  * The `quality config` tests check that plan-result-review weighs a weakened
  * lint, hook, or CI check as blocking and names those files as strict, and
@@ -148,6 +155,69 @@ const BODY_BYTE_CAPS: Record<string, number> = {
   "plan-result-review": 14682 + 13, // budget: 13 bytes
   "plan-scout": 8284 + 0, // budget: none
 };
+
+/**
+ * Returns what the `## Delegating discovery` section of a coverage reference
+ * lacks: the scout cap or the no-repeat rule. An empty list means both are there.
+ */
+function scoutRuleGaps(coverage: string): string[] {
+  const start = coverage.indexOf("## Delegating discovery");
+  if (start < 0) return ["section"];
+  const end = coverage.indexOf("\n## ", start + 1);
+  const section = coverage.slice(start, end < 0 ? undefined : end);
+  const gaps: string[] = [];
+  if (!/at most three scouts run at once/.test(section)) gaps.push("cap");
+  if (!/Never send a scout a search you already ran/.test(section)) gaps.push("no-repeat");
+  return gaps;
+}
+
+describe("plan-writer: scout fan-out", () => {
+  const coverage = readFileSync(join(repo, "skills/planning/plan-writer/references/coverage.md"), "utf8");
+
+  test("the Delegating discovery paragraph names the cap and the no-repeat rule", () => {
+    expect(scoutRuleGaps(coverage)).toEqual([]);
+  });
+
+  test("a copy without the cap or the no-repeat rule is reported", () => {
+    const broken = coverage.replace("at most three scouts run at once", "scouts run at once").replace("Never send a scout a search you already ran", "Send a scout any search");
+    expect(scoutRuleGaps(broken)).toEqual(["cap", "no-repeat"]);
+  });
+});
+
+/** Each rule the `## A research note` section must hold, with the text that states it. */
+const RESEARCH_NOTE_RULES: [string, RegExp][] = [
+  ["no-note", /Without a note, the rest of this file applies as written/],
+  ["verified-cited", /`verified` and its handle names the version the project uses\. Cite a matching row as an `external` citation with the ledger's link, read time, and quote/],
+  ["no-second-fetch", /A matching row that no todo's Acceptance depends on needs no second fetch/],
+  ["version-unverified", /handle names no version, such as `rolling <date>`, or a version other than the one the project uses, as `unverified`/],
+  ["reopen", /Open a source again only for a claim that a todo's Acceptance depends on, and for every `unverified` row/],
+  ["no-search-rerun", /Never rerun a search the note lists/],
+  ["named", /Name the note under `## Research`/],
+  ["code-citation", /A ledger row never stands in for a code citation/],
+];
+
+/** Returns the rules the `## A research note` section of an external-research reference lacks. */
+function researchNoteGaps(reference: string): string[] {
+  const start = reference.indexOf("## A research note");
+  if (start < 0) return ["section"];
+  const end = reference.indexOf("\n## ", start + 1);
+  const section = reference.slice(start, end < 0 ? undefined : end);
+  return RESEARCH_NOTE_RULES.filter(([, rule]) => !rule.test(section)).map(([id]) => id);
+}
+
+describe("plan-writer: research note", () => {
+  const reference = readFileSync(join(repo, "skills/planning/plan-writer/references/external-research.md"), "utf8");
+
+  test("the section holds every rule: a matching verified row needs no second fetch, and a row with a missing or other version is opened again", () => {
+    expect(researchNoteGaps(reference)).toEqual([]);
+  });
+
+  test("a copy that refetches a matching row or trusts a row with a missing or other version is reported", () => {
+    const broken = reference.replace("that no todo's Acceptance depends on needs no second fetch", "is fetched again").replace("names no version, such as `rolling <date>`, or a version other than the one the project uses, as `unverified`", "names any version as `verified`");
+    expect(researchNoteGaps(broken)).toEqual(["no-second-fetch", "version-unverified"]);
+    expect(researchNoteGaps(reference.replace("## A research note", "## Notes"))).toEqual(["section"]);
+  });
+});
 
 describe("SKILL.md byte budget", () => {
   for (const [skill, cap] of Object.entries(BODY_BYTE_CAPS)) {
@@ -664,6 +734,75 @@ function hookSkipGaps(text: string): string[] {
   const never = text.split("\n").filter((l) => l.startsWith("- NEVER "));
   return HOOK_SKIP_FORMS.filter((form) => !never.some((l) => l.includes(`\`${form}\``))).map((form) => `the NEVER list does not name \`${form}\``);
 }
+
+/** The step 3 bullet that sends the wave keys to the parallel reference. */
+const PARALLEL_POINTER = "- `receipt`, `kept`, `launched`, `ready`, or `parallel`: follow [references/parallel.md](references/parallel.md).";
+
+/** Whether step 3 holds the parallel pointer ahead of its `recoveryRequired` bullet. */
+function parallelPointerGaps(text: string): string[] {
+  const step = workflowSteps(text).find((s) => s.number === 3);
+  if (!step) return ["no step 3"];
+  const lines = step.text.split("\n").map((l) => l.trim());
+  const pointer = lines.indexOf(PARALLEL_POINTER);
+  const recovery = lines.findIndex((l) => l.startsWith("- `recoveryRequired`"));
+  if (pointer < 0) return ["step 3 has no pointer to references/parallel.md"];
+  return recovery >= 0 && pointer > recovery ? ["step 3 lists the parallel pointer after the `recoveryRequired` bullet"] : [];
+}
+
+/** What the slot child's task text in the parallel reference lacks: the `--slot` command or the override sentence. */
+function slotTaskGaps(reference: string): string[] {
+  const start = reference.indexOf("## Slot child task");
+  if (start < 0) return ["no Slot child task section"];
+  const end = reference.indexOf("\n## ", start + 1);
+  const block = /```text\n([\s\S]*?)```/.exec(reference.slice(start, end < 0 ? undefined : end))?.[1];
+  if (block === undefined) return ["no task text"];
+  const gaps: string[] = [];
+  if (!block.includes("scripts/validate-plan.ts <plan> --todo T<n> --root <project> --slot <slot path>")) gaps.push("the task text has no --slot command");
+  if (!block.includes("What that command prints overrides the ordinary child rules.")) gaps.push("the task text has no override sentence");
+  return gaps;
+}
+
+/** What the `kept` section of the parallel reference lacks: no child, nothing run, and a CHECKPOINT that names the commit. */
+function keptGaps(reference: string): string[] {
+  const start = reference.indexOf("## `kept`");
+  if (start < 0) return ["no kept section"];
+  const end = reference.indexOf("\n## ", start + 1);
+  const section = reference.slice(start, end < 0 ? undefined : end);
+  const gaps: string[] = [];
+  if (!section.includes("Launch no child and run nothing.")) gaps.push("the kept section does not say to launch no child and run nothing");
+  if (!section.includes("`PLAN-BUILD: CHECKPOINT (T<n>; kept slot commit <sha> needs a recheck)`")) gaps.push("the kept section does not stop with a CHECKPOINT that names the commit");
+  return gaps;
+}
+
+describe("plan-builder: parallel waves", () => {
+  test("kept launches no child and stops with a CHECKPOINT that names the commit; a copy that launches a child is reported", () => {
+    const reference = builderFile("references/parallel.md");
+    expect(keptGaps(reference)).toEqual([]);
+    expect(keptGaps(reference.replace("Launch no child and run nothing.", "Launch a todo child for `nextTodo`."))).toEqual(["the kept section does not say to launch no child and run nothing"]);
+    expect(keptGaps(reference.replace("## `kept`", "## Kept"))).toEqual(["no kept section"]);
+  });
+
+  test("step 3 points to references/parallel.md ahead of recovery", () => {
+    expect(parallelPointerGaps(builderFile("SKILL.md"))).toEqual([]);
+  });
+
+  test("a copy without the pointer, or with it below recovery, is reported", () => {
+    const lines = builderFile("SKILL.md").split("\n");
+    const pointer = lines.findIndex((l) => l.trim() === PARALLEL_POINTER);
+    expect(pointer).toBeGreaterThan(-1);
+    const without = [...lines.slice(0, pointer), ...lines.slice(pointer + 1)];
+    expect(parallelPointerGaps(without.join("\n"))).toEqual(["step 3 has no pointer to references/parallel.md"]);
+    const moved = [...without.slice(0, pointer + 1), lines[pointer], ...without.slice(pointer + 1)];
+    expect(parallelPointerGaps(moved.join("\n"))).toEqual(["step 3 lists the parallel pointer after the `recoveryRequired` bullet"]);
+  });
+
+  test("the slot child's task text holds the --slot command and the override sentence", () => {
+    const reference = builderFile("references/parallel.md");
+    expect(slotTaskGaps(reference)).toEqual([]);
+    const broken = reference.replace(" --slot <slot path>", "").replace("What that command prints overrides the ordinary child rules.", "Follow the ordinary child rules.");
+    expect(slotTaskGaps(broken)).toEqual(["the task text has no --slot command", "the task text has no override sentence"]);
+  });
+});
 
 /** The links of a reference that point at a file of its own folder. */
 function ownFolderLinks(text: string, dir: string): string[] {

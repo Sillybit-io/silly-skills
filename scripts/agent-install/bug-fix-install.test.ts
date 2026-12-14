@@ -1,6 +1,6 @@
 /**
  * The bug-fixer and bug-fix-reviewer personas, installed by the real
- * installer into fresh projects for Claude Code, OpenCode, and Cursor, then
+ * installer into fresh projects for Claude Code, OpenCode, and Grok Build, then
  * read back from those projects alone.
  *
  * - Install: the installer runs with no --agents-dir, --source, --dest, or
@@ -12,15 +12,15 @@
  *   wrappers, and the two skill packages copied where the wrappers look for
  *   them. OpenCode's rules are evaluated with ../agent-permissions/effect.ts
  *   over the base policy and an earlier synthetic grant. Claude Code's
- *   allowlists and preloads, and Cursor's readonly values and prompts, are
+ *   allowlists and preloads, and Grok Build's readonly values and prompts, are
  *   package content.
- * - Cursor launch: no Cursor file can show that a child cannot launch or
+ * - Grok Build launch: no Grok Build file can show that a child cannot launch or
  *   write, so the installed fix-bug Workflow tells the parent to require
  *   trusted host evidence. The test plays that host with synthetic effective
  *   policies, holds the installed wrappers byte for byte, and counts launches
  *   with a dispatch spy. A Workflow copy without that check must fail.
  *
- * No Cursor host runs and no model is called. The planning personas keep
+ * No Grok Build host runs and no model is called. The planning personas keep
  * their own fixtures in planning-install.test.ts.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -46,7 +46,7 @@ type Frontmatter = ReturnType<typeof parseFrontmatter>;
 /** The skill each persona loads, as its `skill` sidecar names it. */
 const OWN_SKILL = Object.fromEntries(PERSONAS.map((p) => [p, readFileSync(join(repo, "agents", p, "skill"), "utf8").trim()])) as Record<Persona, string>;
 /** The wrapper each host installs. */
-const SOURCE_FILE: Record<Host, string> = { "claude-code": "claude-code.md", opencode: "opencode.md", cursor: "cursor.md" };
+const SOURCE_FILE: Record<Host, string> = { "claude-code": "claude-code.md", opencode: "opencode.md", cursor: "grok-build.md" };
 /** Where the installer writes a persona by default, inside the project it runs from. */
 const AGENTS_DIR: Record<Host, string> = { "claude-code": ".claude/agents", opencode: ".opencode/agents", cursor: ".cursor/agents" };
 /** Where these projects keep the skill packages: the first project path each host's wrappers name. */
@@ -80,12 +80,20 @@ function sandbox(): Sandbox {
   return s;
 }
 
-function run(s: Sandbox, argv: string[]): { code: number; out: string } {
+type Run = { code: number; stdout: string; stderr: string; out: string };
+
+/** Keeps the two streams apart: paths and `wrote` lines come on stdout, notes and errors on stderr. `out` joins them for a failure message only. */
+function run(s: Sandbox, argv: string[]): Run {
   const env: Record<string, string> = { PATH: `${s.bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: s.home, TMPDIR: join(s.root, "tmp"), FETCH_LOG: s.log };
   for (const name of ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) env[name] = CLOSED_PROXY;
   const p = Bun.spawnSync(argv, { cwd: s.project, env, stdout: "pipe", stderr: "pipe" });
-  return { code: p.exitCode, out: p.stdout.toString() + p.stderr.toString() };
+  const stdout = p.stdout.toString();
+  const stderr = p.stderr.toString();
+  return { code: p.exitCode, stdout, stderr, out: stdout + stderr };
 }
+
+/** What a successful install prints on stderr: one deprecation note for the old cursor name, nothing for another tool. */
+const expectedStderr = (host: Host): string => (host === "cursor" ? "note: --tool cursor is deprecated; use --tool grok-build (Grok Build's terminal app reads .grok/agents)\n" : "");
 
 /** Every fetch the stand-ins were asked for. */
 function fetches(s: Sandbox): string[] {
@@ -97,7 +105,7 @@ function fetches(s: Sandbox): string[] {
 }
 
 /** Both personas for one host, with no --agents-dir, --source, --dest, or --global: the installer's clone check picks the source, and the host's default directory in the project is the destination. */
-function install(s: Sandbox, host: Host, installer = INSTALLER, extra: string[] = []): { code: number; out: string } {
+function install(s: Sandbox, host: Host, installer = INSTALLER, extra: string[] = []): Run {
   return run(s, ["sh", installer, "--tool", host, "--agent", PERSONAS.join(","), ...extra]);
 }
 
@@ -191,7 +199,7 @@ function claudeBreaks(fm: Frontmatter, persona: Persona, wrapper: string): strin
   return out;
 }
 
-/** The sentence each Cursor prompt holds, since a Cursor file has no launch field. */
+/** The sentence each Grok Build prompt holds, since a Grok Build file has no launch field. */
 const CURSOR_NO_LAUNCH = "Do not launch another subagent, and use no tool that launches one";
 
 function cursorBreaks(fm: Frontmatter, body: string, persona: Persona): string[] {
@@ -207,7 +215,7 @@ function cursorBreaks(fm: Frontmatter, body: string, persona: Persona): string[]
   return out;
 }
 
-/** The model each host's wrapper must pin for its skill's hint, by the create-agent rules. Claude Code pins `opus` for another provider and names the model it stands in for; Cursor may leave out an effort its model does not offer, when the file says so. */
+/** The model each host's wrapper must pin for its skill's hint, by the create-agent rules. Claude Code pins `opus` for another provider and names the model it stands in for; Grok Build may leave out an effort its model does not offer, when the file says so. */
 function modelBreaks(host: Host, top: Record<string, string>, body: string, hint: string, effort: string): string[] {
   if (host === "opencode") return top.model === `${hint}#${effort}` ? [] : [`model ${top.model}, not ${hint}#${effort}`];
   if (host === "claude-code") {
@@ -265,9 +273,9 @@ function packageBreaks(project: string, host: Host, persona: Persona): string[] 
   return [...new Set(out)];
 }
 
-/* ── the parent's launch check on Cursor ───────────────────────────────────── */
+/* ── the parent's launch check on Grok Build ───────────────────────────────────── */
 
-/** What a trusted Cursor host shows for one child in the current mode: whether Task and every other launch tool are blocked, and the tools the child holds, inherited MCP tools included. The test supplies it; no installer output and no wrapper does. */
+/** What a trusted Grok Build host shows for one child in the current mode: whether Task and every other launch tool are blocked, and the tools the child holds, inherited MCP tools included. The test supplies it; no installer output and no wrapper does. */
 type EffectivePolicy = { task: "blocked" | "allowed"; tools: string[] };
 type CursorProof = { binding: Turn; throughCompletion: boolean; coversQueuedWork: boolean; policy: EffectivePolicy };
 type CursorPolicy = (turn: Turn) => CursorProof | undefined;
@@ -310,7 +318,7 @@ function parentSteps(workflow: string): Map<string, string> {
 
 /**
  * The restrictions the Workflow's check step tells the parent to require of a
- * Cursor host for this child, in the Workflow's own words. They come from its
+ * Grok Build host for this child, in the Workflow's own words. They come from its
  * "require trusted host evidence that …" sentence: the items after a colon,
  * then the clause before it, or the whole clause. The reviewer's step then
  * adds the fixer's, since it checks the reviewer "as in Check the fixer".
@@ -352,7 +360,7 @@ const cursorProposals = new WeakMap<Spy, ReturnType<typeof fixtureTurns>>();
 const workflowPath = (project: string): string => join(project, SKILLS_DIR.cursor, OWN_SKILL["bug-fixer"], "SKILL.md");
 
 /**
- * Check the fixer or Check the reviewer on Cursor, as the fix-bug Workflow
+ * Check the fixer or Check the reviewer on Grok Build, as the fix-bug Workflow
  * installed in the project says, then the launch, which the spy records.
  * Returns the parent's `FIX-BUG: INCOMPLETE` line, or null after a launch.
  * The wrapper is only what would be launched, never evidence.
@@ -423,14 +431,14 @@ function launchDifferences(project: string): string[] {
   return out;
 }
 
-/** A copy of the Workflow whose named check steps lose their Cursor sentence, the one that requires trusted host evidence. Every other word stays. */
+/** A copy of the Workflow whose named check steps lose their Grok Build sentence, the one that requires trusted host evidence. Every other word stays. */
 function withoutCursorEvidence(workflow: string, labels: readonly string[]): string {
   let copy = workflow;
   for (const label of labels) {
     const step = parentSteps(copy).get(label);
     if (step === undefined) throw new Error(`the Workflow has no Parent step **${label}**`);
-    const changed = step.replace(/In Cursor, [^.]*require trusted host evidence that [^.]+\. /, "");
-    if (changed === step) throw new Error(`**${label}** has no Cursor evidence sentence`);
+    const changed = step.replace(/In Grok Build, [^.]*require trusted host evidence that [^.]+\. /, "");
+    if (changed === step) throw new Error(`**${label}** has no Grok Build evidence sentence`);
     copy = copy.replace(step, changed);
   }
   return copy;
@@ -454,10 +462,10 @@ describe("bug-fix install: both personas, from this clone, with no fetch", () =>
     test(`happy: ${host} gets both wrappers in a fresh project, byte for byte, with no fetch and nothing global`, () => {
       const s = sandbox();
       const r = install(s, host);
-      expect({ exit: r.code, fetches: fetches(s), out: r.out }).toEqual({ exit: 0, fetches: [], out: r.out });
+      expect({ exit: r.code, fetches: fetches(s), stderr: r.stderr, out: r.out }).toEqual({ exit: 0, fetches: [], stderr: expectedStderr(host), out: r.out });
       expect(readdirSync(join(s.project, AGENTS_DIR[host])).sort()).toEqual(PERSONAS.map((p) => `${p}.md`).sort());
       for (const persona of PERSONAS) {
-        expect(r.out).toContain(`wrote ${AGENTS_DIR[host]}/${persona}.md`);
+        expect(r.stdout).toContain(`wrote ${AGENTS_DIR[host]}/${persona}.md`);
         expect({ persona, same: readFileSync(wrapperPath(s.project, host, persona)).equals(source(host, persona)) }).toEqual({ persona, same: true });
       }
       // Nothing global: HOME stays empty, and the project holds only the host's own directory.
@@ -470,8 +478,8 @@ describe("bug-fix install: both personas, from this clone, with no fetch", () =>
     for (const host of HOSTS) {
       const s = sandbox();
       const r = install(s, host, INSTALLER, ["--dry-run"]);
-      const printed = r.out.trim().split("\n");
-      expect({ host, exit: r.code, local: printed.every((line) => line.startsWith("/")) }).toEqual({ host, exit: 0, local: true });
+      const printed = r.stdout.trim().split("\n");
+      expect({ host, exit: r.code, stderr: r.stderr, local: printed.every((line) => line.startsWith("/")) }).toEqual({ host, exit: 0, stderr: expectedStderr(host), local: true });
       expect(printed.map((line) => realpathSync(line))).toEqual(PERSONAS.map((p) => realpathSync(join(repo, "agents", p, SOURCE_FILE[host]))));
       expect(fetches(s)).toEqual([]);
     }
@@ -481,7 +489,7 @@ describe("bug-fix install: both personas, from this clone, with no fetch", () =>
     for (const marker of [true, false]) {
       const s = sandbox();
       // The stand-in, not a real curl, answers in this environment, so the fetch below cannot leave the machine.
-      expect(run(s, ["sh", "-c", "command -v curl"]).out.trim()).toBe(join(s.bin, "curl"));
+      expect(run(s, ["sh", "-c", "command -v curl"]).stdout.trim()).toBe(join(s.bin, "curl"));
       const clone = join(s.root, "clone");
       mkdirSync(join(clone, "scripts"), { recursive: true });
       cpSync(INSTALLER, join(clone, "scripts/agent-install.sh"));
@@ -503,7 +511,7 @@ describe("bug-fix install: both personas, from this clone, with no fetch", () =>
 /* ── the detached packages ─────────────────────────────────────────────────── */
 
 describe("bug-fix install: the detached packages", () => {
-  test("happy: in every host each wrapper loads its own skill from the detached project, routes questions to the parent, and pins its skill's model, with Claude Code's fallback and Cursor's pin without effort", () => {
+  test("happy: in every host each wrapper loads its own skill from the detached project, routes questions to the parent, and pins its skill's model, with Claude Code's fallback", () => {
     // Two distinct pairs: each persona loads its own skill.
     expect(OWN_SKILL).toEqual({ "bug-fixer": "fix-bug", "bug-fix-reviewer": "bug-fix-review" });
     const pins: { host: Host; persona: Persona; model: string; effort: string | null }[] = [];
@@ -519,12 +527,11 @@ describe("bug-fix install: the detached packages", () => {
     expect(pins).toEqual([
       { host: "claude-code", persona: "bug-fixer", model: "sonnet", effort: "high" },
       // Claude Code runs Claude models only: opus stands in for the suggested Astra.
-      { host: "claude-code", persona: "bug-fix-reviewer", model: "opus", effort: "max" },
+      { host: "claude-code", persona: "bug-fix-reviewer", model: "opus", effort: "high" },
       { host: "opencode", persona: "bug-fixer", model: "anthropic/claude-sonnet-5-5#high", effort: null },
-      { host: "opencode", persona: "bug-fix-reviewer", model: "openai/gpt-6.2-astra#max", effort: null },
+      { host: "opencode", persona: "bug-fix-reviewer", model: "openai/gpt-6.3-astra#high", effort: null },
       { host: "cursor", persona: "bug-fixer", model: "claude-sonnet-5-5[effort=high]", effort: null },
-      // Cursor pins Astra without an effort bracket.
-      { host: "cursor", persona: "bug-fix-reviewer", model: "gpt-6.2-astra", effort: null },
+      { host: "cursor", persona: "bug-fix-reviewer", model: "gpt-6.3-astra[effort=high]", effort: null },
     ]);
   });
 
@@ -579,7 +586,7 @@ describe("bug-fix install: the detached packages", () => {
     for (const persona of PERSONAS) expect(installedTop(s.project, "claude-code", persona).skills).toBe(`[${OWN_SKILL[persona]}]`);
   });
 
-  test("Cursor: readonly false for the fixer and true for the reviewer, and prompts that forbid launches, read as package content only", () => {
+  test("Grok Build: readonly false for the fixer and true for the reviewer, and prompts that forbid launches, read as package content only", () => {
     const s = detachedProject("cursor");
     expect(PERSONAS.map((p) => installedTop(s.project, "cursor", p).readonly)).toEqual(["false", "true"]);
     for (const persona of PERSONAS) expect(readFileSync(wrapperPath(s.project, "cursor", persona), "utf8")).toContain(CURSOR_NO_LAUNCH);
@@ -628,9 +635,9 @@ describe("bug-fix install: the detached packages", () => {
       change: (t) => t.replace('  - action: skill\n    resource: "bug-fix-review"\n    effect: allow\n', ""),
       names: "skill bug-fix-review is deny, not allow",
     },
-    { name: "Cursor fixer without its no-launch instruction", host: "cursor", persona: "bug-fixer", change: (t) => t.replace(NO_LAUNCH_SENTENCE, ""), names: "the no-launch instruction" },
-    { name: "Cursor reviewer without its no-launch instruction", host: "cursor", persona: "bug-fix-reviewer", change: (t) => t.replace(NO_LAUNCH_SENTENCE, ""), names: "the no-launch instruction" },
-    { name: "Cursor reviewer marked readonly: false", host: "cursor", persona: "bug-fix-reviewer", change: (t) => t.replace("readonly: true\n", "readonly: false\n"), names: "readonly true, not false" },
+    { name: "Grok Build fixer without its no-launch instruction", host: "cursor", persona: "bug-fixer", change: (t) => t.replace(NO_LAUNCH_SENTENCE, ""), names: "the no-launch instruction" },
+    { name: "Grok Build reviewer without its no-launch instruction", host: "cursor", persona: "bug-fix-reviewer", change: (t) => t.replace(NO_LAUNCH_SENTENCE, ""), names: "the no-launch instruction" },
+    { name: "Grok Build reviewer marked readonly: false", host: "cursor", persona: "bug-fix-reviewer", change: (t) => t.replace("readonly: true\n", "readonly: false\n"), names: "readonly true, not false" },
     { name: "Claude Code fixer with Agent", host: "claude-code", persona: "bug-fixer", change: (t) => t.replace(", Skill\n", ", Skill, Agent\n"), names: "a tools list without Agent" },
     { name: "Claude Code reviewer with Bash", host: "claude-code", persona: "bug-fix-reviewer", change: (t) => t.replace("tools: Read\n", "tools: Read, Bash\n"), names: "read-only tools, not Read, Bash" },
     { name: "Claude Code reviewer without its review skill preload", host: "claude-code", persona: "bug-fix-reviewer", change: (t) => t.replace("skills: [bug-fix-review]\n", ""), names: "the bug-fix-review preload" },
@@ -661,10 +668,10 @@ describe("bug-fix install: the detached packages", () => {
   });
 });
 
-/* ── the parent's launch check on Cursor ───────────────────────────────────── */
+/* ── the parent's launch check on Grok Build ───────────────────────────────────── */
 
-describe("fix-bug parent on Cursor: the launch check in the installed Workflow", () => {
-  test("boundary admission Cursor reviewer uses one binding per proposal, including after refusal", () => {
+describe("fix-bug parent on Grok Build: the launch check in the installed Workflow", () => {
+  test("boundary admission Grok Build reviewer uses one binding per proposal, including after refusal", () => {
     const { project } = detachedProject("cursor");
     const spy: Spy = { launched: [] };
     const checked: { binding: Turn; source: string; skillSha256: string }[] = [];
@@ -700,7 +707,7 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     if (process.env.BUG_FIX_ADMISSION_TRACE === "1") {
       const safeTurn = (turn: Turn) => ({ ...turn, project: turn.project === project ? "detached project" : "unexpected" });
       console.log(
-        "Cursor reviewer:",
+        "Grok Build reviewer:",
         JSON.stringify({
           inputs: checked.map(({ binding, source }) => ({ binding: safeTurn(binding), source })),
           policy: policy.map(safeTurn),
@@ -711,7 +718,7 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     }
   });
 
-  test.each(PERSONAS)("boundary admission Cursor %s refuses policy from a proposal that never launched", (role) => {
+  test.each(PERSONAS)("boundary admission Grok Build %s refuses policy from a proposal that never launched", (role) => {
     const { project } = detachedProject("cursor");
     const spy: Spy = { launched: [] };
     let prior: CursorProof | undefined;
@@ -728,10 +735,10 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     const replay = cursorLaunch(project, role, () => prior, spy);
     expect(replay).toBe(`FIX-BUG: INCOMPLETE (${role}: effective restrictions bound to this turn)`);
     expect(spy.launched).toEqual([]);
-    if (process.env.BUG_FIX_ADMISSION_TRACE === "1") console.log("Cursor replay:", JSON.stringify({ role, replay, launches: spy.launched.length }));
+    if (process.env.BUG_FIX_ADMISSION_TRACE === "1") console.log("Grok Build replay:", JSON.stringify({ role, replay, launches: spy.launched.length }));
   });
 
-  test.each(PERSONAS)("closure D19 Cursor %s empty definition", (persona) => {
+  test.each(PERSONAS)("closure D19 Grok Build %s empty definition", (persona) => {
     const s = detachedProject("cursor");
     writeFileSync(wrapperPath(s.project, "cursor", persona), "");
     const spy: Spy = { launched: [] };
@@ -742,7 +749,7 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     });
   });
 
-  test("closure D19 Cursor valid package cannot reuse a previous launch policy", () => {
+  test("closure D19 Grok Build valid package cannot reuse a previous launch policy", () => {
     const s = detachedProject("cursor");
     const spy: Spy = { launched: [] };
     let proof: CursorProof | undefined;
@@ -760,7 +767,7 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     expect(cursorRequirements(workflow, "bug-fix-reviewer")).toEqual(["Task blocked", "no mutating MCP tool", "no unrestricted shell", "the child holds only known read-only capabilities", FIXER_TASK]);
   });
 
-  test("happy: with Task blocked for each Cursor child and read-only reviewer tools, the parent launches each role once, with the installed wrapper", () => {
+  test("happy: with Task blocked for each Grok Build child and read-only reviewer tools, the parent launches each role once, with the installed wrapper", () => {
     const s = detachedProject("cursor");
     const spy: Spy = { launched: [] };
     expect(cursorLaunch(s.project, "bug-fixer", boundCursor(FIXER_POLICY), spy)).toBeNull();
@@ -775,7 +782,7 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     expect(fetches(s)).toEqual([]);
   });
 
-  test("failure: Task allowed for either Cursor child, a reviewer MCP tool, shell, or edit, or no policy: INCOMPLETE names the restriction, and no child launches", () => {
+  test("failure: Task allowed for either Grok Build child, a reviewer MCP tool, shell, or edit, or no policy: INCOMPLETE names the restriction, and no child launches", () => {
     const s = detachedProject("cursor");
     const digests = (): string[] => PERSONAS.map((p) => sha256(readFileSync(wrapperPath(s.project, "cursor", p))));
     const before = digests();
@@ -799,7 +806,7 @@ describe("fix-bug parent on Cursor: the launch check in the installed Workflow",
     expect(launchDifferences(shipped.project)).toEqual([]);
     const labels = Object.values(CHECK_STEP);
     const copies: [string, string][] = [
-      ["the Cursor evidence sentence removed from both check steps", withoutCursorEvidence(workflow, labels)],
+      ["the Grok Build evidence sentence removed from both check steps", withoutCursorEvidence(workflow, labels)],
       ["both check steps removed", withoutSteps(workflow, labels)],
     ];
     // The first copy keeps every step, and the OpenCode and Claude Code checks in both check steps.

@@ -1,7 +1,7 @@
 ---
 description: Reviews an implementation plan file by following the plan-review skill. Switch to this agent and give it a plan path, or launch it as a child with a plan path and "one review round".
 mode: all
-model: openai/gpt-6.2-astra#high
+model: openai/gpt-6.3-astra#high
 permissions:
   - action: read
     resource: "*"
@@ -80,7 +80,7 @@ Load the skill first: call the `skill` tool with the name `plan-review`. If it i
 
 Follow the skill's Workflow from step 1. Do one review round. As the user's own session, ask the yes/no question and wait on a rejection; enter loop mode only after a yes, or when the request says to review and fix until it passes. Loop mode may load `plan-writer` for the fix step only, in this same session — that fallback is explicitly disclosed, not an independent second opinion. As a child, run exactly one round and return; you do not run a loop.
 
-For discovery beyond the writer's citations you may launch the `plan-scout` subagent with one bounded question, and re-read what it returns before citing it. If it is unavailable, search yourself. Shell commands other than the read-only ones listed above ask first; use them for probes in a disposable fixture, never on live data. These rules are not a filesystem sandbox: never write outside `docs/plans/` through the shell.
+For discovery beyond the writer's citations you may launch the `plan-scout` subagent with one bounded question per launch, up to three independent ones in one turn, never with a search you already ran, and re-read what it returns before citing it. If it is unavailable, search yourself. Shell commands other than the read-only ones listed above ask first; use them for probes in a disposable fixture, never on live data. These rules are not a filesystem sandbox: never write outside `docs/plans/` through the shell.
 
 Reply with only the verdict block the skill's Output format names. Never restate the whole plan file.
 

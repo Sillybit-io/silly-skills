@@ -9,11 +9,16 @@ import { review, reviewerWorkflowUsable } from "./detached-review.ts";
 const repo = join(import.meta.dir, "..", "..");
 export const ROLES = ["bug-fixer", "bug-fix-reviewer"] as const;
 export type Persona = (typeof ROLES)[number];
-export type HostTool = "claude-code" | "opencode" | "cursor";
-const AGENTS = { "claude-code": ".claude/agents", opencode: ".opencode/agents", cursor: ".cursor/agents" };
-const SKILLS = { "claude-code": ".claude/skills", opencode: ".agents/skills", cursor: ".agents/skills" };
+/** Grok Build has two surfaces: `cursor` is its Agents Window, and `grok-build` its terminal app. */
+export type HostTool = "claude-code" | "opencode" | "cursor" | "grok-build";
+/** The folder each surface reads a child's definition from; `--tool <name>` writes it. */
+const AGENTS = { "claude-code": ".claude/agents", opencode: ".opencode/agents", cursor: ".cursor/agents", "grok-build": ".grok/agents" };
+const SKILLS = { "claude-code": ".claude/skills", opencode: ".agents/skills", cursor: ".agents/skills", "grok-build": ".grok/skills" };
 const ROLE_SKILL = { "bug-fixer": "fix-bug", "bug-fix-reviewer": "bug-fix-review" };
-const PROJECT_SKILLS = { "claude-code": [".claude"], opencode: [".agents", ".opencode"], cursor: [".agents", ".cursor"] };
+const GROK_SKILLS = [".agents", ".cursor", ".grok"];
+const PROJECT_SKILLS = { "claude-code": [".claude"], opencode: [".agents", ".opencode"], cursor: GROK_SKILLS, "grok-build": GROK_SKILLS };
+/** Both Grok Build surfaces read the wrapper's own project paths, with no named loader. */
+export const isGrokBuild = (tool: HostTool): tool is "cursor" | "grok-build" => tool === "cursor" || tool === "grok-build";
 
 /** Install into the caller's private temporary directory using only this clone. */
 export function serveSkills(root: string, tool: HostTool = "opencode", separateNamedSkills = false) {
@@ -35,13 +40,13 @@ export function serveSkills(root: string, tool: HostTool = "opencode", separateN
   for (const skill of Object.values(ROLE_SKILL)) cpSync(join(repo, "skills/engineering", skill), join(project, SKILLS[tool], skill), { recursive: true });
   const projectSkillPath = (role: Persona) => join(project, SKILLS[tool], ROLE_SKILL[role], "SKILL.md");
   const namedRoot = join(home, SKILLS[tool]);
-  if (separateNamedSkills && tool !== "cursor") {
+  if (separateNamedSkills && !isGrokBuild(tool)) {
     mkdirSync(namedRoot, { recursive: true });
     for (const skill of Object.values(ROLE_SKILL)) cpSync(join(project, SKILLS[tool], skill), join(namedRoot, skill), { recursive: true });
   }
   const namedSkillPath = (role: Persona) => (separateNamedSkills ? join(namedRoot, ROLE_SKILL[role], "SKILL.md") : projectSkillPath(role));
   const lookup: NamedLookup = (turn, name) => {
-    if (turn.host !== tool || ROLE_SKILL[turn.role] !== name || tool === "cursor") return undefined;
+    if (turn.host !== tool || ROLE_SKILL[turn.role] !== name || isGrokBuild(tool)) return undefined;
     const path = namedSkillPath(turn.role);
     try {
       return { skill: readSkillFile(path), source: tool === "opencode" ? "named" : "preload" };
@@ -210,7 +215,7 @@ export function fixtureTurns() {
     return { host, project, role, mode: "subagent", invocation, session: session ?? `${role === "bug-fixer" ? "fixer" : "reviewer"}-${invocation}` };
   };
 }
-export type ResolvedProfile = { tool: "opencode"; rules: readonly Rule[]; complete: boolean; allToolsGoverned: boolean } | { tool: "claude-code" | "cursor"; launch: "blocked" | "allowed"; tools: readonly string[] };
+export type ResolvedProfile = { tool: "opencode"; rules: readonly Rule[]; complete: boolean; allToolsGoverned: boolean } | { tool: "claude-code" | "cursor" | "grok-build"; launch: "blocked" | "allowed"; tools: readonly string[] };
 export type TurnEvidence = { binding: Turn; throughCompletion: boolean; coversQueuedWork: boolean; profile: ResolvedProfile };
 export type EvidenceSource = (turn: Turn) => TurnEvidence | undefined;
 
@@ -421,26 +426,26 @@ export function installedInputs(project: string, turn: Turn, step: string, looku
     } else {
       const fm = parseFrontmatter(wrapper.split("\n"));
       if (fm.problems.length !== 0 || fm.top.name !== role || fm.top.readonly !== String(role === "bug-fix-reviewer")) {
-        return { missing: `the installed Cursor ${role} definition` };
+        return { missing: `the installed Grok Build ${role} definition` };
       }
     }
-  } else if (!step.includes(BYPASS_INPUTS) && tool !== "cursor") {
+  } else if (!step.includes(BYPASS_INPUTS) && !isGrokBuild(tool)) {
     // Existing test mutations can bypass the check by skipping its entire step.
     return stopped("missing installed input check");
   }
 
   const name = ROLE_SKILL[role];
   const allowed = PROJECT_SKILLS[tool].map((dir) => skillLookup(dir, name));
-  const directive = wrapper.split("\n").find((line) => line.startsWith(tool === "cursor" ? "Read `" : "Load the"));
+  const directive = wrapper.split("\n").find((line) => line.startsWith(isGrokBuild(tool) ? "Read the first of `" : "Load the"));
   const named = [...(directive ?? "").matchAll(/`(\.[a-z-]+\/skills\/[a-z-]+\/SKILL\.md)`/g)].map((match) => match[1]);
   if (validated && tool === "opencode" && !wrapper.includes(`call the \`skill\` tool with the name \`${name}\`.`)) {
     return stopped(`missing ${name} skill selection in installed definition`);
   }
   if (named.length === 0 || named.some((path) => !allowed.includes(path))) return stopped(`missing ${name} skill selection in installed definition`);
-  if (tool !== "cursor" && lookup === undefined) return stopped(`missing host lookup for ${name}`);
+  if (!isGrokBuild(tool) && lookup === undefined) return stopped(`missing host lookup for ${name}`);
   let selected: SelectedSkill;
   try {
-    selected = (tool === "cursor" ? undefined : lookup?.(turn, name)) ?? { skill: readFirst(project, named), source: "project" };
+    selected = (isGrokBuild(tool) ? undefined : lookup?.(turn, name)) ?? { skill: readFirst(project, named), source: "project" };
   } catch {
     return stopped(`unreadable ${name} skill`);
   }
@@ -499,7 +504,57 @@ export function retainedReport(step: string, raw: string, example: string): stri
     : raw;
 }
 
-type Delivery = Readonly<{ turn: Turn; wrapperSha256: string; skillSha256: string; skillSource: SelectedSkill["source"]; profile?: ResolvedProfile; payload: unknown }>;
+/* Review escalation: one more fresh review at `max` on the reviewer's own deeper-pass signal. */
+export const DEEPER_PASS = "deeper pass";
+export const ESCALATE_ONCE = "Act on it only when `missing` is exactly `deeper pass` and this review is not yet escalated";
+export const ESCALATE_ADMISSION = "Admit a fresh reviewer for the same package as in Check the reviewer, with a new invocation";
+export const OWNER_MAX = "the owner's own words in this session ask for a review at `max`";
+export const LATEST_MAX = "Read those words only from the owner's latest message: its last line that is not blank, without the whitespace around it, must be `review at max` and nothing else, in any letter case, with or without one final period; the lines above it are not read.";
+export const MAX_REPLY = "review at max";
+
+/** Grants only when the last line of the latest message, trimmed, is the reply, in any ASCII letter case, with at most one final period. Nothing above that line is read. */
+export function asksForMax(messages: readonly string[]): boolean {
+  const latest = messages.at(-1);
+  if (latest === undefined) return false;
+  const text = latest.trimEnd();
+  const line = text.slice(text.lastIndexOf("\n") + 1).trim();
+  const folded = line.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return folded === MAX_REPLY || folded === `${MAX_REPLY}.`;
+}
+export type EscalationLaunch = Readonly<{ model: string } | { effort: "max" }>;
+export type EscalationContext = { host: HostTool; wrapper: string; ownerWords: readonly string[]; listing?: readonly string[]; escalated: boolean };
+export type EscalationStep = { launch: EscalationLaunch } | { message: string; ask?: true } | undefined;
+const deeper = (detail: string) => `FIX-BUG: INCOMPLETE (${DEEPER_PASS})\n${detail}`;
+
+/** The `max` launch for this installed definition, or what keeps it from one. */
+export function maxLaunch(host: HostTool, wrapper: string): { launch: EscalationLaunch } | { missing: string } {
+  const fm = parseFrontmatter(wrapper.split("\n"), { permissionList: host === "opencode" });
+  const already = { missing: "The installed bug-fix-reviewer is already at max." };
+  if (fm.problems.length === 0 && host === "claude-code") return fm.top.effort === "max" ? already : { launch: { effort: "max" } };
+  const [model, variant] = (fm.top.model ?? "").split("#");
+  if (fm.problems.length !== 0 || host !== "opencode" || model === "") return { missing: "The installed bug-fix-reviewer names no model line to raise." };
+  return variant === "max" ? already : { launch: { model: `${model}#max` } };
+}
+
+/** Report step: the relaunch a deeper-pass verdict earns, a message to the owner, or undefined to keep today's report. */
+export function escalation(step: string, verdict: Readonly<Record<string, string>>, ctx: EscalationContext): EscalationStep {
+  if (!step.includes(ESCALATE_ONCE) || !step.includes(ESCALATE_ADMISSION)) return undefined;
+  if (verdict.verdict !== "INCOMPLETE" || verdict.missing !== DEEPER_PASS || ctx.escalated) return undefined;
+  if (isGrokBuild(ctx.host)) return { message: deeper(`To review at max, run \`sh scripts/agent-install.sh --tool ${ctx.host} --agent bug-fix-reviewer --effort max --force\`, then start a fresh review.`) };
+  const raised = maxLaunch(ctx.host, ctx.wrapper);
+  if ("missing" in raised) return { message: deeper(raised.missing) };
+  const { launch } = raised;
+  if (!("model" in launch)) return { launch };
+  if (!(ctx.listing ?? []).includes(launch.model)) return { message: deeper(`The model listing does not show \`${launch.model}\`.`) };
+  if (!step.includes(OWNER_MAX) || !step.includes(LATEST_MAX) || !asksForMax(ctx.ownerWords)) {
+    return { message: deeper(`Reply \`${MAX_REPLY}\` to run one more review at \`${launch.model}\`.`), ask: true };
+  }
+  return { launch };
+}
+
+type Delivery = Readonly<{ turn: Turn; wrapperSha256: string; skillSha256: string; skillSource: SelectedSkill["source"]; profile?: ResolvedProfile; payload: unknown; launch?: EscalationLaunch }>;
+/** The fixture reviewer's reply at one launch: the detached review, or what this depth of reasoning settles. */
+export type ReviewDepth = (launch: EscalationLaunch | undefined, review: Readonly<Record<string, string>>) => Record<string, string>;
 export type ReviewReply = Readonly<{ verdict: Readonly<Record<string, string>>; sender?: string }>;
 export type SubstituteReply = (turn: Turn) => ReviewReply | undefined;
 
@@ -525,8 +580,8 @@ export function dispatchSpy() {
     get consumed() {
       return consumed.slice();
     },
-    send(turn: Turn, inputs: InstalledInputs, evidence: TurnEvidence | undefined, payload: unknown, create: boolean) {
-      const delivery = immutable(
+    send(turn: Turn, inputs: InstalledInputs, evidence: TurnEvidence | undefined, payload: unknown, create: boolean, launch?: EscalationLaunch) {
+      const delivery: Delivery = immutable(
         structuredClone({
           turn,
           wrapperSha256: hash(Buffer.from(inputs.wrapper)),
@@ -534,6 +589,7 @@ export function dispatchSpy() {
           skillSource: inputs.source,
           profile: evidence?.profile,
           payload,
+          ...(launch === undefined ? {} : { launch }),
         }),
       );
       if (create) {
@@ -543,10 +599,11 @@ export function dispatchSpy() {
       delivered.push(delivery);
       return delivery;
     },
-    consumeReview(delivery: Delivery): ReviewReply {
+    consumeReview(delivery: Delivery, depth?: ReviewDepth): ReviewReply {
       const skill = selectedSkills.get(delivery);
       if (skill === undefined || returned.has(delivery)) throw new Error("review requires a fresh admitted delivery");
-      const reply = immutable({ verdict: review(skill, delivery.payload as ReviewPackage) });
+      const judged = review(skill, delivery.payload as ReviewPackage);
+      const reply = immutable({ verdict: depth === undefined ? judged : depth(delivery.launch, judged) });
       returned.set(delivery, reply);
       consumed.push(Object.freeze({ delivery, reply }));
       return reply;

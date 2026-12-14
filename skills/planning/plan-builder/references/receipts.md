@@ -11,9 +11,7 @@ disagrees with that contract is wrong, whichever file you copied it from.
 
 The build record's `skill` field is `{"name": "plan-builder", "version":
 "<this skill's metadata.version>", "sha256": "<SHA-256 of this skill's
-SKILL.md bytes>"}`. It identifies which build of this skill produced the
-record; nothing else checks it, so record it honestly rather than
-approximately.
+SKILL.md bytes>"}`. Nothing else checks it, so record it exactly.
 
 ## Snapshots
 
@@ -151,9 +149,8 @@ edit this build did not intend, do not whole-file stage it and do not attempt
 to split its hunks automatically. Record a `block` receipt describing the
 collision — which path, whose changes are mixed, and why — and leave the
 todo open until the collision is resolved, by the owner's explicit direction
-or by separating the edits by hand. Snapshotting, no-commit work, resume, and
-attribution all still work on a same-file mixed-owner path; only the
-automatic commit-only staging does not, by design.
+or by separating the edits by hand. Everything else still works on such a path; only the automatic
+commit-only staging does not, by design.
 
 A commit that fails partway, or a hook that rewrites files during commit, is
 reconciled from the actual HEAD, index, and worktree before any retry. Never

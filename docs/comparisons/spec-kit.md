@@ -14,6 +14,6 @@
 | Slicing | One phase per user story, each testable alone, with a suggested first story | Todos in ordered waves; a large plan groups its waves into slices that each ship alone, each with an independent test, and suggests a first slice |
 | Project rules | A constitution file that every plan is checked against | No file of their own; the plan records the project's own checks as a baseline |
 | Files per change | `spec.md`, `plan.md`, `research.md`, `data-model.md`, `contracts/`, `quickstart.md`, and `tasks.md` in one directory | The spec, its evidence index, the reviews, the gate record, and the build record in one directory |
-| Runs in | Dozens of coding agents through integrations, with presets and extensions on top | Claude Code, Cursor, and OpenCode |
+| Runs in | Dozens of coding agents through integrations, with presets and extensions on top | Claude Code, Grok Build, and OpenCode |
 
 Pick Spec Kit when the hard part is deciding what to build: a new product or feature, work that starts from user stories, or a team that wants one workflow across many agents. Pick the plan skills when the hard part is changing code that already exists without breaking it, and you want a script and a second session to check the plan and the result, not the agent that wrote them.

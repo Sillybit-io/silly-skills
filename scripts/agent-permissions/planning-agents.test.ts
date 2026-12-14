@@ -3,7 +3,7 @@
  * goes beyond `validate.ts`'s generic AGENT_WRAPPERS shape check: it asserts
  * the actual semantics each host needs — OpenCode mode and effective
  * delegation, Claude Code's question-routing and subagent-restriction text,
- * and Cursor's readonly flag and depth-limit fallback. The last describe
+ * and Grok Build's readonly flag and depth-limit fallback. The last describe
  * checks every directory under `agents/`, planning or not, against the Launch
  * table: its OpenCode mode and the exact set of agents it may launch. It also
  * checks the copy of that table in `docs/personas.md` against the same rows.
@@ -47,7 +47,8 @@ const EXPECTED_DELEGATES: Record<Persona, Persona[]> = {
 // The Launch table: for each directory under agents/, its OpenCode mode and
 // the exact set of agents it may launch. The six planning rows are the
 // fixtures above; bug-fixer, bug-fix-reviewer, quality-engineer, tech-writer,
-// and ui-engineer launch no agent.
+// ui-engineer, and plan-researcher launch no agent, and no row launches
+// plan-researcher.
 type LaunchRow = { mode: string; launches: readonly string[] };
 
 const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>([
@@ -57,6 +58,7 @@ const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>(
   ["quality-engineer", { mode: "all", launches: [] }],
   ["tech-writer", { mode: "subagent", launches: [] }],
   ["ui-engineer", { mode: "subagent", launches: [] }],
+  ["plan-researcher", { mode: "all", launches: [] }],
 ]);
 
 function readWrapper(persona: string, file: string): string {
@@ -281,11 +283,34 @@ describe("planning agents: OpenCode mode and delegation", () => {
     expect(effect(fm.permissions, "edit", "*")).toBe("allow");
   });
 
-  test("plan-builder may run record-receipt.ts, and its Claude Code and Cursor personas name it", () => {
+  test("plan-builder may run record-receipt.ts, and its Claude Code and Grok Build personas name it", () => {
     const fm = frontmatterOf("plan-builder", "opencode.md");
     expect(effect(fm.permissions, "shell", "bun */record-receipt.ts *")).toBe("allow");
-    for (const file of ["claude-code.md", "cursor.md"]) {
+    for (const file of ["claude-code.md", "grok-build.md"]) {
       expect({ file, names: readWrapper("plan-builder", file).includes("`record-receipt.ts`") }).toEqual({ file, names: true });
+    }
+  });
+
+  test("plan-builder's rules leave both wave scripts at ask, and each wrapper body names them", () => {
+    // The slot script can run the project's setup and both write worktrees or
+    // commits, so no shell rule may allow them; the host's ask covers them.
+    const fm = frontmatterOf("plan-builder", "opencode.md");
+    const commands = [
+      "bun .agents/skills/plan-builder/scripts/wave-slots.ts prepare docs/plans/x/x.md --count 2 --root .",
+      "bun .agents/skills/plan-builder/scripts/wave-slots.ts cleanup docs/plans/x/x.md --root .",
+      "bun .agents/skills/plan-builder/scripts/merge-wave.ts docs/plans/x/x.md --todos T1,T2 --root .",
+      "bun .agents/skills/plan-builder/scripts/merge-wave.ts docs/plans/x/x.md --todos T1 --root . --confirmed",
+    ];
+    for (const command of commands) {
+      expect({ command, effect: effect(fm.permissions, "shell", command) }).toEqual({ command, effect: "ask" });
+    }
+    // A rule that allowed them would be found.
+    const widened = [...fm.permissions, { action: "shell", resource: "bun */merge-wave.ts *", effect: "allow" }];
+    expect(effect(widened, "shell", commands[2])).toBe("allow");
+    for (const file of AGENT_WRAPPERS) {
+      const body = readWrapper("plan-builder", file);
+      const names = body.includes("`wave-slots.ts`") && body.includes("`merge-wave.ts`");
+      expect({ file, names }).toEqual({ file, names: true });
     }
   });
 
@@ -332,7 +357,7 @@ describe("planning agents: Claude Code question routing and subagent restriction
 
     test(`${persona} names every agent in its row`, () => {
       const expected = EXPECTED_DELEGATES[persona];
-      // Claude Code and Cursor hold the launch rule in the prompt only, so
+      // Claude Code and Grok Build hold the launch rule in the prompt only, so
       // every file names each agent its OpenCode rules allow.
       for (const file of AGENT_WRAPPERS) {
         const body = readWrapper(persona, file);
@@ -351,7 +376,7 @@ describe("planning agents: Claude Code question routing and subagent restriction
   }
 });
 
-describe("planning agents: Cursor readonly and depth-limit fallback", () => {
+describe("planning agents: Grok Build readonly and depth-limit fallback", () => {
   const EXPECTED_READONLY: Record<Persona, boolean> = {
     "plan-writer": false,
     "plan-reviewer": false,
@@ -362,13 +387,13 @@ describe("planning agents: Cursor readonly and depth-limit fallback", () => {
   };
 
   for (const persona of PERSONAS) {
-    test(`${persona}/cursor.md readonly is ${EXPECTED_READONLY[persona]}`, () => {
-      const fm = frontmatterOf(persona, "cursor.md");
+    test(`${persona}/grok-build.md readonly is ${EXPECTED_READONLY[persona]}`, () => {
+      const fm = frontmatterOf(persona, "grok-build.md");
       expect(fm.top.readonly).toBe(String(EXPECTED_READONLY[persona]));
     });
 
-    test(`${persona}/cursor.md states the depth-limit fallback whenever it delegates`, () => {
-      const body = readWrapper(persona, "cursor.md");
+    test(`${persona}/grok-build.md states the depth-limit fallback whenever it delegates`, () => {
+      const body = readWrapper(persona, "grok-build.md");
       const delegates = EXPECTED_DELEGATES[persona].length > 0;
       expect({ persona, delegates, hasFallback: body.includes("third level") }).toEqual({ persona, delegates, hasFallback: delegates });
     });
@@ -382,39 +407,39 @@ function suggestedEffort(skill: string): string | undefined {
 }
 
 /** Compares the `effort:` line of the Claude Code file and the `[effort=…]`
- * suffix of the Cursor file of one agent directory under `agentsRoot` with
+ * suffix of the Grok Build file of one agent directory under `agentsRoot` with
  * `effort`. Returns one line per difference, naming the file; an empty list
  * means both match. The OpenCode variant is held by the effort test in
  * scripts/planning-contract.test.ts. */
 function wrapperEffortDifferences(agentsRoot: string, persona: string, effort: string): string[] {
   const top = (file: string) => parseFrontmatter(readFileSync(join(agentsRoot, persona, file), "utf8").split(/\r?\n/)).top;
   const claude = top("claude-code.md").effort;
-  const cursor = /\[effort=([a-z]+)\]$/.exec(top("cursor.md").model ?? "")?.[1];
+  const cursor = /\[effort=([a-z]+)\]$/.exec(top("grok-build.md").model ?? "")?.[1];
   const differences: string[] = [];
   if (claude !== effort) differences.push(`${persona}/claude-code.md: effort is ${claude ?? "none"}, not ${effort}`);
-  if (cursor !== effort) differences.push(`${persona}/cursor.md: effort is ${cursor ?? "none"}, not ${effort}`);
+  if (cursor !== effort) differences.push(`${persona}/grok-build.md: effort is ${cursor ?? "none"}, not ${effort}`);
   return differences;
 }
 
-describe("plan-builder: the Claude Code and Cursor effort", () => {
+describe("plan-builder: the Claude Code and Grok Build effort", () => {
   const agentsRoot = join(repo, "agents");
 
-  test("plan-builder's Claude Code and Cursor files carry the skill's suggested effort", () => {
+  test("plan-builder's Claude Code and Grok Build files carry the skill's suggested effort", () => {
     const effort = suggestedEffort("plan-builder");
     expect(effort).toBe("high");
     expect(wrapperEffortDifferences(agentsRoot, "plan-builder", effort ?? "")).toEqual([]);
   });
 
-  test("a Cursor file that still says max is reported by name", () => {
+  test("a Grok Build file that still says max is reported by name", () => {
     const root = mkdtempSync(join(tmpdir(), "planning-agents-effort-"));
     try {
       cpSync(join(agentsRoot, "plan-builder"), join(root, "plan-builder"), { recursive: true });
-      const path = join(root, "plan-builder", "cursor.md");
+      const path = join(root, "plan-builder", "grok-build.md");
       const text = readFileSync(path, "utf8");
       const changed = text.replace("[effort=high]", "[effort=max]");
       expect(changed).not.toBe(text);
       writeFileSync(path, changed);
-      expect(wrapperEffortDifferences(root, "plan-builder", "high")).toEqual(["plan-builder/cursor.md: effort is max, not high"]);
+      expect(wrapperEffortDifferences(root, "plan-builder", "high")).toEqual(["plan-builder/grok-build.md: effort is max, not high"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -474,10 +499,10 @@ describe("planning agents: mutation detection", () => {
   test("a cursor wrapper missing the depth-limit fallback is detected", () => {
     withMutated(
       "plan-loop",
-      "cursor.md",
+      "grok-build.md",
       (t) => t.replace(/ A subagent launched by another subagent cannot launch a third level[^.]*\./, ""),
       (dir) => {
-        const body = readFileSync(join(dir, "cursor.md"), "utf8");
+        const body = readFileSync(join(dir, "grok-build.md"), "utf8");
         expect(body.includes("third level")).toBe(false);
       },
     );
@@ -525,6 +550,89 @@ describe("planning agents: mutation detection", () => {
   });
 });
 
+/** Tools plan-loop's OpenCode file must refuse, each with a sample resource:
+ * the web tools, Code Mode's `execute`, native edits, and one MCP tool. */
+const PLAN_LOOP_DENIED: readonly (readonly [string, string])[] = [
+  ["webfetch", "https://example.com/"],
+  ["websearch", "offset bug"],
+  ["execute", "*"],
+  ["edit", "src/app.ts"],
+  ["camofox_create_tab", "*"],
+];
+
+/** Checks plan-loop's OpenCode rules: the first rule denies every action on
+ * every resource, and each tool of PLAN_LOOP_DENIED resolves to deny, even
+ * after a global grant of that tool. Returns one line per difference; an
+ * empty list means the rules hold. */
+function planLoopDenyDifferences(rules: readonly Rule[]): string[] {
+  const differences: string[] = [];
+  const first = rules[0];
+  if (first?.action !== "*" || first.resource !== "*" || first.effect !== "deny") differences.push("the first rule is not a deny on every action");
+  const grant = PLAN_LOOP_DENIED.map(([action]) => ({ action, resource: "*", effect: "allow" }));
+  for (const [action, resource] of PLAN_LOOP_DENIED) {
+    const actual = effect(rules, action, resource, grant);
+    if (actual !== "deny") differences.push(`${action} is ${actual}, not deny`);
+  }
+  return differences;
+}
+
+/** The rule every plan-loop wrapper body holds for a message that is neither
+ * a plan nor a planning request. */
+const PLAN_LOOP_HANDOFF_RULE = "A message that is neither a plan path nor a planning request goes to a `plan-writer` child word for word; never research, browse, or answer it yourself.";
+
+describe("plan-loop: deny every tool first, and hand any other message to the writer", () => {
+  const permissionsOf = (text: string) => parseFrontmatter(text.split(/\r?\n/), { permissionList: true });
+  const bodyOf = (text: string) => text.slice(text.indexOf("\n---", 3) + 4);
+
+  test("the first rule is the deny-all, and web, Code Mode, edit, and MCP tools resolve to deny", () => {
+    const fm = frontmatterOf("plan-loop", "opencode.md");
+    expect(fm.permissions[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
+    expect(planLoopDenyDifferences(fm.permissions)).toEqual([]);
+    expect(effect(fm.permissions, "camofox_create_tab", "*")).toBe("deny");
+  });
+
+  test("the allows after it still hold, and the launch table is unchanged", () => {
+    const fm = frontmatterOf("plan-loop", "opencode.md");
+    for (const action of ["read", "grep", "glob", "question"]) {
+      expect({ action, effect: effect(fm.permissions, action, "docs/plans/a.md") }).toEqual({ action, effect: "allow" });
+    }
+    expect(effect(fm.permissions, "skill", "plan-loop")).toBe("allow");
+    expect(effect(fm.permissions, "skill", "plan-writer")).toBe("deny");
+    for (const command of ["git status --short", "git log -1", "git rev-parse HEAD", "bun skills/plan-review/scripts/validate-plan.ts docs/plans/a/a.md --review"]) {
+      expect({ command, effect: effect(fm.permissions, "shell", command) }).toEqual({ command, effect: "allow" });
+    }
+    expect(effect(fm.permissions, "shell", "rm -rf docs")).toBe("ask");
+    // The explicit subagent deny on "*" still comes before the two launches.
+    const order = fm.permissions.filter((r) => r.action === "subagent").map((r) => `${r.resource} ${r.effect}`);
+    expect(order).toEqual(["* deny", "plan-writer allow", "plan-reviewer allow"]);
+    expect(effect(fm.permissions, "subagent", "plan-writer")).toBe("allow");
+    expect(effect(fm.permissions, "subagent", "plan-reviewer")).toBe("allow");
+    expect(effect(fm.permissions, "subagent", "general")).toBe("deny");
+    expect(launchTableDifferences(join(repo, "agents"), "plan-loop", "launch")).toEqual([]);
+  });
+
+  test("a copy without the first rule reports that the MCP action is not denied", () => {
+    const text = readWrapper("plan-loop", "opencode.md");
+    const firstRule = '  - action: "*"\n    resource: "*"\n    effect: deny\n';
+    const changed = text.replace(firstRule, "");
+    expect(changed).not.toBe(text);
+    const fm = permissionsOf(changed);
+    expect(fm.problems).toEqual([]);
+    expect(planLoopDenyDifferences(fm.permissions)).toEqual(["the first rule is not a deny on every action", "webfetch is allow, not deny", "websearch is allow, not deny", "execute is allow, not deny", "edit is allow, not deny", "camofox_create_tab is allow, not deny"]);
+  });
+
+  test("the handoff reference and each wrapper body hold the word-for-word rule", () => {
+    const handoff = readFileSync(join(repo, "skills/planning/plan-loop/references/handoff.md"), "utf8").replace(/\s+/g, " ");
+    expect(handoff.includes("neither a plan path nor a planning request")).toBe(true);
+    expect(handoff.includes("goes to a `plan-writer` child word for word")).toBe(true);
+    expect(handoff.includes("never researches, browses, or answers it")).toBe(true);
+    for (const file of AGENT_WRAPPERS) {
+      const holds = bodyOf(readWrapper("plan-loop", file)).includes(PLAN_LOOP_HANDOFF_RULE);
+      expect({ file, holds }).toEqual({ file, holds: true });
+    }
+  });
+});
+
 describe("every persona: mode and launch set", () => {
   const agentsRoot = join(repo, "agents");
 
@@ -567,5 +675,50 @@ describe("every persona: mode and launch set", () => {
     const changed = personas.replace("| ui-engineer | subagent | no | none |", "| ui-engineer | subagent | no | plan-scout |");
     expect(changed).not.toBe(personas);
     expect(docsLaunchTableDifferences(changed)).toEqual(["ui-engineer: docs/personas.md launches plan-scout, not none"]);
+  });
+});
+
+describe("plan-researcher: web reading and one note under docs/plans/research/", () => {
+  const agentsRoot = join(repo, "agents");
+
+  test("the first rule denies every action, and only reading, the web, questions, its skill, and research notes are allowed", () => {
+    const fm = frontmatterOf("plan-researcher", "opencode.md");
+    expect(fm.permissions[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
+    for (const action of ["read", "grep", "glob", "webfetch", "websearch", "question"]) {
+      expect({ action, effect: effect(fm.permissions, action, "*") }).toEqual({ action, effect: "allow" });
+    }
+    expect(effect(fm.permissions, "skill", "research-note")).toBe("allow");
+    expect(effect(fm.permissions, "skill", "plan-writer")).toBe("deny");
+    for (const action of ["shell", "subagent", "execute", "camofox_create_tab"]) {
+      expect({ action, effect: effect(fm.permissions, action, "*") }).toEqual({ action, effect: "deny" });
+    }
+    expect(effect(fm.permissions, "shell", "git status")).toBe("deny");
+  });
+
+  test("an edit resolves to allow under docs/plans/research/ and to deny anywhere else", () => {
+    const fm = frontmatterOf("plan-researcher", "opencode.md");
+    expect(effect(fm.permissions, "edit", "docs/plans/research/2026-12-14-acme-queue-retries.md")).toBe("allow");
+    for (const path of ["docs/plans/x/x.md", "docs/plans/research", "docs/research/note.md", "src/app.ts", "README.md", "*"]) {
+      expect({ path, effect: effect(fm.permissions, "edit", path) }).toEqual({ path, effect: "deny" });
+    }
+  });
+
+  test("a copy where plan-writer may launch plan-researcher is reported by the launch table check", () => {
+    expect(launchTableDifferences(agentsRoot, "plan-writer", "launch")).toEqual([]);
+    const root = mkdtempSync(join(tmpdir(), "planning-agents-researcher-"));
+    try {
+      for (const persona of listAgentDirs(agentsRoot)) {
+        cpSync(join(agentsRoot, persona), join(root, persona), { recursive: true });
+      }
+      const path = join(root, "plan-writer", "opencode.md");
+      const text = readFileSync(path, "utf8");
+      const scoutRule = '  - action: subagent\n    resource: "plan-scout"\n    effect: allow\n';
+      const changed = text.replace(scoutRule, `${scoutRule}  - action: subagent\n    resource: "plan-researcher"\n    effect: allow\n`);
+      expect(changed).not.toBe(text);
+      writeFileSync(path, changed);
+      expect(launchTableDifferences(root, "plan-writer", "launch")).toEqual(["plan-writer: subagent plan-researcher is allow, not deny"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -7,7 +7,7 @@ npx skills add Sillybit-io/silly-skills --skill fix-bug --skill bug-fix-review
 curl -fsSL https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/scripts/agent-install.sh | sh -s -- --tool opencode --agent bug-fixer,bug-fix-reviewer
 ```
 
-Swap `opencode` for `claude-code` or `cursor`. Then say "fix bug" in your main session and give it the report: a description, an issue, a log, a CI failure, a failing test, or a screenshot. In OpenCode, stay in your main session, such as Build: there is no agent to switch to. The main session launches `bug-fixer` to find the cause, and after the fix it launches a fresh `bug-fix-reviewer`. You can also call either child directly, like any subagent, but that does not start a fix: a child started on its own has no parent to check its limits, ask for your approval, or launch the review.
+Swap `opencode` for `claude-code` or `grok-build`. The deprecated `cursor` still works and installs into `.cursor/agents`, the folder Grok Build's Agents Window reads. Then say "fix bug" in your main session and give it the report: a description, an issue, a log, a CI failure, a failing test, or a screenshot. In OpenCode, stay in your main session, such as Build: there is no agent to switch to. The main session launches `bug-fixer` to find the cause, and after the fix it launches a fresh `bug-fix-reviewer`. You can also call either child directly, like any subagent, but that does not start a fix: a child started on its own has no parent to check its limits, ask for your approval, or launch the review.
 
 Before each launch, the main session needs proof from the host that the child cannot launch an agent, and that the reviewer cannot write. Without that proof, it replies `FIX-BUG: INCOMPLETE (<what is missing>)` and launches nothing.
 
@@ -23,6 +23,14 @@ The run ends with one of these lines:
 | `FIX-BUG: CHANGES NEEDED (<location>)` | The first finding gives a file and line, or just the path for a whole-file change such as an empty addition or a mode change. The commit stays local, and the bug is not reported fixed. |
 | `FIX-BUG: INCOMPLETE (<what is missing>)` | A restriction or a piece of evidence could not be shown; the line names it. The run launches nothing more, and the bug is not reported fixed. What the run made before the stop stays as it is: nothing yet, the red test, or the unreviewed local commit. |
 | `FIX-BUG: STOPPED (<kind>; <bugRef>)` | The run stopped. The lines below it give the reason and the next action. |
+
+The reviewer runs at `high` effort. When it needs more reasoning, it returns `INCOMPLETE` with `deeper pass`, and the main session runs one more fresh review at `max`, once:
+
+- Claude Code launches it with `effort: max` right away.
+- OpenCode launches it at the installed model with `#max`, such as `openai/gpt-6.3-astra#max`, when the model list shows that variant and the last line of your latest message that is not blank, without the whitespace around it, is `review at max` and nothing else, in any letter case, with or without one final period. Any other form, such as `Please review at max.`, asks again, and a request in an earlier message does not count. Otherwise the run ends with `FIX-BUG: INCOMPLETE (deeper pass)` and the line "Reply `review at max` to run one more review at `<model>#max`." That reply is your permission.
+- Grok Build ends with `FIX-BUG: INCOMPLETE (deeper pass)` and the installer command that pins the reviewer at `max`.
+
+A second deeper pass goes to you as `FIX-BUG: INCOMPLETE (deeper pass)`. The run never lowers an effort or edits an installed persona.
 
 A verdict covers one commit only: a later commit needs a new review. Nothing is pushed. Saying "fix bug" and your yes never cover a push, a pull request, a tracker update, or a release; those stay your own steps.
 

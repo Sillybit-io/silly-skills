@@ -14,6 +14,19 @@ Research ends when every external contract a todo relies on is verified, not whe
 
 General guidance, analogies, and examples for a different version do not verify a contract. When the documentation cannot be reached, record the access failure and any substitute evidence, such as the installed package's source. Keep the contract on the frontier until something establishes it.
 
+## A research note
+
+Use this section when the request or the owner names a research note, a file under `docs/plans/research/`. Without a note, the rest of this file applies as written.
+
+1. Read the note's ledger before you search. Find the version the project uses for each library or tool its rows cover, as step 1 above says.
+2. A row matches when its status is `verified` and its handle names the version the project uses. Cite a matching row as an `external` citation with the ledger's link, read time, and quote. A matching row that no todo's Acceptance depends on needs no second fetch.
+3. Treat a row whose handle names no version, such as `rolling <date>`, or a version other than the one the project uses, as `unverified`.
+4. Open a source again only for a claim that a todo's Acceptance depends on, and for every `unverified` row. Cite what you read then, not the ledger.
+5. Never rerun a search the note lists: its questions and links are searches already run. Search only for a contract the note does not cover.
+6. Name the note under `## Research`, by its path, beside the sources.
+
+A ledger row never stands in for a code citation: every IS cell still cites `path:line`.
+
 ## Write `## Research`
 
 - Sources. Each is an `http` or `https` URL you opened, with its version.

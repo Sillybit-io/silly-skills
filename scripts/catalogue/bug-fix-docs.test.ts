@@ -27,10 +27,10 @@ const PAIRS = [
   { persona: "bug-fix-reviewer", skill: "bug-fix-review" },
 ] as const;
 
-const HOSTS = ["OpenCode", "Claude Code", "Cursor"] as const;
+const HOSTS = ["OpenCode", "Claude Code", "Grok Build"] as const;
 
 /** The wrapper file the installer copies for each tool. */
-const TOOL_FILES = { "claude-code": "claude-code.md", opencode: "opencode.md", cursor: "cursor.md" } as const;
+const TOOL_FILES = { "claude-code": "claude-code.md", opencode: "opencode.md", "grok-build": "grok-build.md", cursor: "grok-build.md" } as const;
 
 type Table = { header: string[]; rows: string[][] };
 type Pair = { persona: string; skill: string };
@@ -313,8 +313,8 @@ describe("bug-fix docs: the README and guide pages against the shipped files", (
     // reviewer's model is reported against the package.
     const row = "| fix-bug | `anthropic/claude-sonnet-5-5` | high |";
     expect(PERSONAS).toContain(row);
-    const changed = PERSONAS.replace(row, "| fix-bug | `openai/gpt-6.2-astra` | high |");
-    expect(modelRowDifferences(changed)).toEqual(["fix-bug: the docs/personas.md model is openai/gpt-6.2-astra, not anthropic/claude-sonnet-5-5"]);
+    const changed = PERSONAS.replace(row, "| fix-bug | `openai/gpt-6.3-astra` | high |");
+    expect(modelRowDifferences(changed)).toEqual(["fix-bug: the docs/personas.md model is openai/gpt-6.3-astra, not anthropic/claude-sonnet-5-5"]);
   });
 
   test("both Launch rows say subagent, no, none, as the shipped OpenCode files do", () => {
@@ -332,7 +332,9 @@ describe("bug-fix docs: the README and guide pages against the shipped files", (
         stdout: "pipe",
         stderr: "pipe",
       });
-      expect({ tool, exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ tool, exit: 0, stderr: "" });
+      // stderr holds exactly one deprecation note for the old cursor name, and nothing for another tool.
+      const note = "note: --tool cursor is deprecated; use --tool grok-build (Grok Build's terminal app reads .grok/agents)\n";
+      expect({ tool, exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ tool, exit: 0, stderr: tool === "cursor" ? note : "" });
       const printed = run.stdout.toString().trim().split("\n");
       // A local path for each persona, not a download URL: realpathSync
       // throws on anything that is not a file on disk.
