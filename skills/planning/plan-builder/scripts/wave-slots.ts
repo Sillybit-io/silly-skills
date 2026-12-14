@@ -18,35 +18,39 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import type * as Validator from "../../plan-review/scripts/validate-plan.ts";
 
 const VALIDATOR = resolve(dirname(import.meta.path), "../../plan-review/scripts/validate-plan.ts");
 
-export const USAGE = `Usage: wave-slots prepare <plan> --count <n> [--setup-digest <sha256>] [--root <project>]
+export const USAGE = `Usage: wave-slots prepare <plan> --count <n> [--todos <T<n>,...>] [--setup-digest <sha256>] [--root <project>]
        wave-slots cleanup <plan> [--root <project>]
 
 prepare makes or reuses slots 1 to <n>, at most 3, at <run directory>/slots/<k>,
 each a detached worktree at the main checkout's HEAD. A reused slot must be
 clean. A slot without <k>.ok gets the project's setup first: the commands of
 .cursor/worktrees.json, or else the ignored files .worktreeinclude matches.
-Setup commands run only with --setup-digest set to their digest.
+Setup commands run only with --setup-digest set to their digest. --todos names
+the <n> todos of the next wave the slots are for, in order; the wave state then
+records each as running in its slot.
 
 Prints one JSON line, {"slots": [{"slot", "path"}]}, and exits 0. Exit 1: a
 slot could not be prepared; it prints the reason and marks the wave serial in
 <run directory>/wave/state.json. Exit 2: a bad argument or an unreadable
 input. Exit 3: the project has setup commands and --setup-digest is missing or
-wrong; it prints the commands and their digest, and runs nothing.
+wrong; it prints the commands and their digest, and runs nothing. Exit 4: the
+wave state holds a batch of this wave that is not merged yet; it prints
+"LAUNCHED <ids>: <reason>" and changes nothing.
 
 cleanup prints one "git worktree remove <path>" line per slot and removes
 nothing.`;
 
 type V = typeof Validator;
-type Args = { command: "prepare" | "cleanup"; plan: string; root: string; count: number; digest?: string };
-/** The setup a project declares: commands to run, or ignored files to copy. */
-type Setup = { kind: "none" } | { kind: "commands"; source: string; commands: string[]; digest: string } | { kind: "script"; source: string; script: string; digest: string } | { kind: "copy"; files: string[] };
-type Context = { v: V; root: string; runDir: string; head: string; wave: number | null };
+type Args = { command: "prepare" | "cleanup"; plan: string; root: string; count: number; todos?: string[]; digest?: string };
+/** The setup a project declares: commands to run, or ignored files to copy. A script keeps the bytes its digest covers. */
+type Setup = { kind: "none" } | { kind: "commands"; source: string; commands: string[]; digest: string } | { kind: "script"; source: string; script: string; bytes: Buffer; digest: string } | { kind: "copy"; files: string[] };
+type Context = { v: V; root: string; runDir: string; head: string; wave: number | null; waveTodos: string[]; passed: Set<string> };
 
 const MAX_SLOTS = 3;
 /** Git's variables that name one repository; a command in a slot drops them, so it reads the slot's own checkout. */
@@ -56,7 +60,7 @@ const REPOSITORY_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJEC
 class Stop extends Error {
   constructor(
     message: string,
-    readonly code: 1 | 2 | 3,
+    readonly code: 1 | 2 | 3 | 4,
   ) {
     super(message);
   }
@@ -85,7 +89,7 @@ function parseArgs(argv: string[]): Args | "help" | string {
   let plan: string | undefined;
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
-    if (["--count", "--setup-digest", "--root"].includes(arg)) {
+    if (["--count", "--todos", "--setup-digest", "--root"].includes(arg)) {
       const value = rest[++i];
       if (value === undefined || value === "") return `${arg} needs a value`;
       if (arg in given) return `${arg} is given twice`;
@@ -96,12 +100,18 @@ function parseArgs(argv: string[]): Args | "help" | string {
   }
   if (plan === undefined) return "a plan path is required";
   if (command === "cleanup") {
-    if ("--count" in given || "--setup-digest" in given) return "cleanup takes only the plan and --root";
+    if ("--count" in given || "--todos" in given || "--setup-digest" in given) return "cleanup takes only the plan and --root";
     return { command, plan, root: given["--root"] ?? ".", count: 0 };
   }
   const count = Number(given["--count"]);
   if (!/^\d+$/.test(given["--count"] ?? "") || count < 1 || count > MAX_SLOTS) return `--count needs a number from 1 to ${MAX_SLOTS}`;
-  return { command, plan, root: given["--root"] ?? ".", count, digest: given["--setup-digest"] };
+  let todos: string[] | undefined;
+  if ("--todos" in given) {
+    todos = given["--todos"].split(",").map((s) => s.trim());
+    if (todos.some((id) => !/^T\d+$/.test(id)) || new Set(todos).size !== todos.length) return "--todos needs distinct todo ids such as T1,T2";
+    if (todos.length !== count) return `--todos names ${todos.length} todos, but --count is ${count}`;
+  }
+  return { command, plan, root: given["--root"] ?? ".", count, todos, digest: given["--setup-digest"] };
 }
 
 /** The run directory, HEAD, and the wave of the next todo, read from the plan and its build record. */
@@ -126,14 +136,55 @@ function load(v: V, args: Args): Context {
   const merged = v.buildRecord(buildText);
   const record = merged !== null && !("error" in merged) ? merged.value : null;
   if (record === null || typeof record !== "object" || Array.isArray(record)) throw new Stop(`the build record ${files.build} is malformed`, 2);
-  const named = (record as Record<string, unknown>).runDir;
-  if (typeof named !== "string" || named.trim() === "" || named.includes("\0") || named.split(/[\\/]/).includes("..")) throw new Stop("the build record has no usable runDir", 2);
-  const runDir = v.resolveSnapshot(root, named, true);
-  if (!existsSync(runDir)) throw new Stop(`the run directory ${runDir} does not exist`, 2);
+  const run = resolveRunDir(v, root, (record as Record<string, unknown>).runDir);
+  if ("error" in run) throw new Stop(run.error, 2);
   const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
   if (head.code !== 0) throw new Stop("the main checkout has no HEAD commit", 2);
   const receipts = Array.isArray((record as Record<string, unknown>).receipts) ? ((record as Record<string, unknown>).receipts as Record<string, unknown>[]) : [];
-  return { v, root: realpathSync(root), runDir: realpathSync(runDir), head: head.out.trim(), wave: nextWave(v.parsePlan(planText), receipts) };
+  const plan = v.parsePlan(planText);
+  const passed = new Set(receipts.filter((r) => r.event === "pass").map((r) => String(r.todo)));
+  const wave = nextWave(plan, receipts);
+  const waveTodos = plan.waves.find((w) => w.wave === wave)?.todos ?? [];
+  return { v, root: realpathSync(root), runDir: run.dir, head: head.out.trim(), wave, waveTodos, passed };
+}
+
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** The record's run directory, canonical and inside the Git directory, with no symbolic link where the wave scripts write. */
+export function resolveRunDir(v: V, root: string, named: unknown): { dir: string } | { error: string } {
+  if (typeof named !== "string" || named.trim() === "" || named.includes("\0") || named.split(/[\\/]/).includes("..")) return { error: "the build record has no usable runDir" };
+  const dir = v.resolveSnapshot(root, named, true);
+  if (!existsSync(dir)) return { error: `the run directory ${dir} does not exist` };
+  const real = realpathSync(dir);
+  const gitDirs = ["--absolute-git-dir", "--git-common-dir"]
+    .map((flag) => git(root, ["rev-parse", "--path-format=absolute", flag]))
+    .filter((p) => p.code === 0 && existsSync(p.out.trim()))
+    .map((p) => realpathSync(p.out.trim()));
+  if (!gitDirs.some((g) => inside(g, real))) return { error: `the run directory ${dir} resolves outside the project's Git directory` };
+  for (const rel of ["wave", "wave/state.json", "slots"]) {
+    if (isLink(join(real, rel))) return { error: `${join(real, rel)} is a symbolic link; the wave scripts write only inside the run directory` };
+  }
+  return { dir: real };
+}
+
+/** Slot k when it is a real directory right under `slots/` and a worktree of this project; never a link or the main checkout. */
+export function checkedSlot(root: string, runDir: string, k: number): { path: string } | { error: string } {
+  const slots = join(runDir, "slots");
+  const slot = join(slots, String(k));
+  if (isLink(slots) || isLink(slot)) return { error: `slot ${k}: ${slot} is a symbolic link` };
+  if (!existsSync(slot)) return { error: `slot ${k}: ${slot} does not exist` };
+  if (realpathSync(slot) !== join(realpathSync(slots), String(k)) || !inside(runDir, realpathSync(slot))) return { error: `slot ${k}: ${slot} resolves outside ${slots}` };
+  const top = git(slot, ["rev-parse", "--show-toplevel"]);
+  const common = git(slot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  const ours = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (top.code !== 0 || !existsSync(top.out.trim()) || realpathSync(top.out.trim()) !== realpathSync(slot) || common.code !== 0 || common.out.trim() !== ours.out.trim()) return { error: `slot ${k}: ${slot} is not a worktree of this project` };
+  return { path: slot };
 }
 
 /** The wave of the active todo, or else of the first todo without a pass receipt, in T0-then-wave order. */
@@ -150,17 +201,38 @@ function nextWave(plan: Validator.ParsedPlan, receipts: Record<string, unknown>[
   return waves.find((w) => next !== undefined && w.todos.includes(next))?.wave ?? null;
 }
 
+function writeState(ctx: Context, state: Validator.WaveState): void {
+  const path = ctx.v.waveStatePath(ctx.runDir);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
+  renameSync(`${path}.tmp`, path);
+}
+
 /** Marks the next todo's wave serial, keeping its todos. A file that is not a wave state already reads as serial and is left alone. */
 function markSerial(ctx: Context): string {
   if (ctx.wave === null) return "no pending wave to mark serial";
-  const path = ctx.v.waveStatePath(ctx.runDir);
   const state = ctx.v.readWaveState(ctx.runDir);
   if (state === "invalid") return `wave ${ctx.wave} reads as serial`;
-  const next = state !== null && state.wave === ctx.wave ? { ...state, serial: true } : { wave: ctx.wave, serial: true, todos: {} };
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(next, null, 2)}\n`);
-  renameSync(`${path}.tmp`, path);
+  writeState(ctx, state !== null && state.wave === ctx.wave ? { ...state, serial: true } : { wave: ctx.wave, serial: true, todos: {} });
   return `wave ${ctx.wave} marked serial`;
+}
+
+/** The todos of the next wave that a batch launched and no merge took in yet: held as running, ready, or blocked while the wave is not serial. */
+function launched(ctx: Context): string[] {
+  const state = ctx.v.readWaveState(ctx.runDir);
+  if (state === null || state === "invalid" || state.serial || state.wave !== ctx.wave) return [];
+  return ctx.waveTodos.filter((id) => !ctx.passed.has(id) && ["running", "ready", "blocked"].includes(state.todos[id]?.status ?? ""));
+}
+
+/** Records the batch: each listed todo as running in its slot, keeping the wave's other entries. */
+function recordBatch(ctx: Context, todos: string[]): void {
+  const read = ctx.v.readWaveState(ctx.runDir);
+  const base = read !== null && read !== "invalid" && read.wave === ctx.wave ? read : { wave: ctx.wave as number, serial: false, todos: {} };
+  const state: Validator.WaveState = { ...base, todos: { ...base.todos } };
+  todos.forEach((id, i) => {
+    state.todos[id] = { slot: i + 1, status: "running", commit: null, landed: null };
+  });
+  writeState(ctx, state);
 }
 
 /** The setup `.cursor/worktrees.json` declares for this platform, or else the copy list of `.worktreeinclude`. */
@@ -196,7 +268,7 @@ export function readSetup(root: string, platform: NodeJS.Platform = process.plat
       .slice(root.length + 1)
       .split(sep)
       .join("/");
-    return { kind: "script", source, script: rel, digest: digestOf({ key, script: rel, sha256: sha256(bytes) }) };
+    return { kind: "script", source, script: rel, bytes, digest: digestOf({ key, script: rel, sha256: sha256(bytes) }) };
   }
   throw new Stop(`${key} in .cursor/worktrees.json is neither a list of commands nor a script path`, 1);
 }
@@ -230,17 +302,16 @@ function approve(setup: Setup, given: string | undefined): void {
 function placeSlot(ctx: Context, k: number): string {
   const slots = join(ctx.runDir, "slots");
   mkdirSync(slots, { recursive: true });
-  if (!inside(ctx.runDir, realpathSync(slots))) throw new Stop(`${slots} resolves outside the run directory`, 1);
+  if (isLink(slots) || !inside(ctx.runDir, realpathSync(slots))) throw new Stop(`${slots} resolves outside the run directory`, 1);
   const slot = join(slots, String(k));
-  if (!existsSync(slot)) {
+  if (!existsSync(slot) && !isLink(slot)) {
     const add = git(ctx.root, ["worktree", "add", "--detach", slot, ctx.head]);
     if (add.code !== 0) throw new Stop(`slot ${k}: git worktree add refused: ${lastLine(add.err)}`, 1);
     return slot;
   }
-  const top = git(slot, ["rev-parse", "--show-toplevel"]);
-  const common = git(slot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  const ours = git(ctx.root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  if (top.code !== 0 || realpathSync(top.out.trim()) !== realpathSync(slot) || common.code !== 0 || common.out.trim() !== ours.out.trim()) throw new Stop(`slot ${k}: ${slot} is not a worktree of this project`, 1);
+  // Checked before any status or switch, so a slot that resolves elsewhere, such as the main checkout, is never moved.
+  const checked = checkedSlot(ctx.root, ctx.runDir, k);
+  if ("error" in checked) throw new Stop(checked.error, 1);
   const status = git(slot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
   if (status.code !== 0) throw new Stop(`slot ${k}: git status failed: ${lastLine(status.err)}`, 1);
   const dirty = status.out.split("\0").filter(Boolean);
@@ -268,8 +339,19 @@ function isSetUp(slot: string, ok: string): boolean {
   }
 }
 
-/** Runs the setup in the slot; any failure is a Stop with exit 1. */
-function runSetup(ctx: Context, setup: Setup, slot: string, k: number): void {
+/** A copy of the script's approved bytes under the run directory, so what runs is what the owner approved. */
+function approvedCopy(runDir: string, setup: Extract<Setup, { kind: "script" }>): string {
+  const dir = join(runDir, "setup");
+  mkdirSync(dir, { recursive: true });
+  if (isLink(dir) || realpathSync(dir) !== dir) throw new Stop(`${dir} resolves outside the run directory`, 1);
+  const copy = join(dir, `${setup.digest}${extname(setup.script)}`);
+  writeFileSync(`${copy}.tmp`, setup.bytes, { mode: 0o700 });
+  renameSync(`${copy}.tmp`, copy);
+  return copy;
+}
+
+/** Runs the setup in the slot; any failure is a Stop with exit 1. A script runs from its approved copy: through its `#!` line when it has one, else with `sh`. */
+export function runSetup(ctx: Pick<Context, "root" | "runDir">, setup: Setup, slot: string, k: number): void {
   const env = cleanEnv({ ROOT_WORKTREE_PATH: ctx.root });
   const ran = (what: string, p: ReturnType<typeof spawnSync>): void => {
     if (p.error) throw new Stop(`slot ${k}: setup ${what} did not start: ${p.error.message}`, 1);
@@ -280,22 +362,13 @@ function runSetup(ctx: Context, setup: Setup, slot: string, k: number): void {
   if (setup.kind === "commands") {
     for (const command of setup.commands) ran(`command ${JSON.stringify(command)}`, spawnSync(command, { ...options, shell: true }));
   } else if (setup.kind === "script") {
-    const script = join(ctx.root, setup.script);
+    const script = approvedCopy(ctx.runDir, setup);
     const what = `script ${JSON.stringify(setup.script)}`;
     if (process.platform === "win32") ran(what, script.endsWith(".ps1") ? spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], options) : spawnSync("cmd.exe", ["/d", "/c", script], options));
-    else ran(what, executable(script) ? spawnSync(script, [], options) : spawnSync("sh", [script], options));
+    else ran(what, setup.bytes.subarray(0, 2).toString("latin1") === "#!" ? spawnSync(script, [], options) : spawnSync("sh", [script], options));
   } else if (setup.kind === "copy") {
     const real = realpathSync(slot);
     for (const rel of setup.files) copyInto(ctx.root, real, rel, k);
-  }
-}
-
-function executable(path: string): boolean {
-  try {
-    accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -313,30 +386,29 @@ function copyInto(root: string, slot: string, rel: string, k: number): void {
   } else if (kind.isFile()) copyFileSync(source, target);
 }
 
-function isLink(path: string): boolean {
-  try {
-    return lstatSync(path).isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
-
 /** A path as one shell word. */
 const shellWord = (path: string): string => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replace(/'/g, `'\\''`)}'`);
 
 function prepare(ctx: Context, args: Args): number {
+  // A batch whose children ran waits for its merge: preparing again would move their slots and start them over.
+  const waiting = launched(ctx);
+  if (waiting.length > 0) throw new Stop(`LAUNCHED ${waiting.join(",")}: the wave state holds these todos of wave ${ctx.wave} as launched and not merged; merge them before any new launch`, 4);
+  const outside = (args.todos ?? []).filter((id) => !ctx.waveTodos.includes(id) || ctx.passed.has(id));
+  if (outside.length > 0) throw new Stop(`--todos names ${outside.join(", ")}, not a pending todo of the next wave`, 2);
   const setup = readSetup(ctx.root);
   approve(setup, args.digest);
   const slots: { slot: number; path: string }[] = [];
   for (let k = 1; k <= args.count; k++) {
     const slot = placeSlot(ctx, k);
     const ok = join(ctx.runDir, "slots", `${k}.ok`);
+    if (isLink(ok)) throw new Stop(`slot ${k}: ${ok} is a symbolic link`, 1);
     if (!isSetUp(slot, ok)) {
       runSetup(ctx, setup, slot, k);
       writeFileSync(ok, identity(slot));
     }
     slots.push({ slot: k, path: slot });
   }
+  if (args.todos) recordBatch(ctx, args.todos);
   console.log(JSON.stringify({ slots }));
   return 0;
 }

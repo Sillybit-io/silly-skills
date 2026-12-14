@@ -4925,7 +4925,7 @@ describe("parallel waves", () => {
     expect(["ready", "parallel"].some((k) => k in resume(s.root))).toBe(false);
   });
 
-  test("no ready when nextTodo has a required recheck", () => {
+  test("a required recheck on nextTodo turns ready into kept, so no child builds the finished todo again", () => {
     const s = waveBuild([
       { id: "T1", wave: 1, owns: null, refs: ["README.md"] },
       { id: "T2", wave: 2, refs: [fileOf("T1")] },
@@ -4936,7 +4936,18 @@ describe("parallel waves", () => {
     const result = resume(s.root);
     expect(result.nextTodo).toBe("T2");
     expect(result.requiredRechecks.map((r) => r.todo)).toEqual(["T2"]);
-    expect("ready" in result).toBe(false);
+    expect(["ready" in result, "parallel" in result, result.kept]).toEqual([false, false, COMMIT]);
+    expect(compact(s.root)).toContain(`"kept":"${COMMIT}"`);
+    // Without the recheck the same commit is ready, and kept is absent.
+    const plain = waveBuild([
+      { id: "T1", wave: 1, owns: null, refs: ["README.md"] },
+      { id: "T2", wave: 2 },
+      { id: "T3", wave: 2 },
+    ]);
+    passOne(plain, "T1");
+    writeWaveState(plain.root, { wave: 2, serial: false, todos: { T2: { slot: 1, status: "ready", commit: COMMIT } } });
+    const ready = resume(plain.root);
+    expect([ready.ready, "kept" in ready]).toEqual([COMMIT, false]);
   });
 
   test("a committed todo whose commit is HEAD gives receipt, with that commit's paths in drift", () => {

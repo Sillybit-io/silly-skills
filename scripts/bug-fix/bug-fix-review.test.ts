@@ -55,6 +55,7 @@ import {
   workflowSteps,
 } from "./detached-review.ts";
 import {
+  asksForMax,
   BLOB_READ,
   BUN_VIEW_OBSERVER,
   BYPASS_INPUTS,
@@ -3266,6 +3267,23 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
     expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { model: ASTRA_MAX }]);
     expect(s.messages[0]).toBe(`FIX-BUG: INCOMPLETE (deeper pass)\n${REPLY_LINE}`);
     expect({ outcome: s.outcome, count: s.messages.length, last: s.messages[1].split("\n")[0] }).toEqual({ outcome: "fixed", count: 2, last: `FIX-BUG: FIXED (${handback.branch} at ${handback.head})` });
+  });
+
+  test("escalation: a refusal or a quotation of the phrase is not permission, and launches no second reviewer", () => {
+    const refusals = ["Do not review at max.", "Don't review at max, the cost is too high.", "No review at max.", "Never review at max."];
+    const quotations = [`The reviewer said "review at max" earlier.`, "> review at max", REPLY_LINE, "What does `review at max` cost?"];
+    for (const words of [...refusals, ...quotations]) {
+      expect({ words, asks: asksForMax(words) }).toEqual({ words, asks: false });
+      // As the request, and as the reply to the parent's question: either way, one reviewer only.
+      for (const escalationOptions of [{ ownerWords: [`fix bug: ${REPORT} ${words}`] }, { ownerWords: ORDINARY, reply: words }]) {
+        const { f, record, handback } = committedFix();
+        const served = serveSkills(tempDir());
+        const s = runReview(f, record, handback, { served, escalation: { ...escalationOptions, listing: LISTING, depth: settlesAtMax } });
+        expect({ words, launches: launches(s, served, served.wrapper("bug-fix-reviewer")), outcome: s.outcome }).toEqual({ words, launches: ["installed"], outcome: "not fixed" });
+      }
+    }
+    // The affirmative forms stay permission.
+    for (const words of [MAX_REPLY, "Please review at max.", "review at `max`", ASKED[0]]) expect({ words, asks: asksForMax(words) }).toEqual({ words, asks: true });
   });
 
   test("escalation: a variant missing from the model listing, or a refused launch, reports and launches nothing", () => {

@@ -1,6 +1,6 @@
 # Parallel waves
 
-Read this file when the resume JSON holds `receipt`, `ready`, or `parallel`. Handle them in that order, ahead of `recoveryRequired`. Both scripts sit in this skill's `scripts/` and print one line per result: the coordinator reads that line, as it reads a child's reply.
+Read this file when the resume JSON holds `receipt`, `ready`, `kept`, or `parallel`. Handle them in that order, ahead of `recoveryRequired`. Both scripts sit in this skill's `scripts/` and print one line per result: the coordinator reads that line, as it reads a child's reply.
 
 ## Why slots, not one shared checkout
 
@@ -12,8 +12,9 @@ Read this file when the resume JSON holds `receipt`, `ready`, or `parallel`. Han
 
 `parallel` lists two or three todos of `nextTodo`'s wave. Build them at once, each in its own slot:
 
-1. **Prepare.** Run `bun <this-skill-base>/scripts/wave-slots.ts prepare <plan> --count <n> --root <project>`, where `<n>` is the number of listed todos.
-   - Exit 0: it printed `{"slots": [{"slot", "path"}]}`. The first slot is for the first listed todo, and so on.
+1. **Prepare.** Run `bun <this-skill-base>/scripts/wave-slots.ts prepare <plan> --count <n> --todos <the listed ids, comma-separated, in order> --root <project>`, where `<n>` is the number of listed todos.
+   - Exit 0: it printed `{"slots": [{"slot", "path"}]}` and recorded the batch in the wave state. The first slot is for the first listed todo, and so on.
+   - Exit 4: it printed `LAUNCHED <ids>: <reason>`. Slot children of this wave already ran, as after a restart between the launch and the merge. Launch no child: run step 4 with `--todos <ids>`.
    - Exit 3: the project has setup commands. Ask the owner once per build, with the commands and the digest it printed: "These commands run in each new slot. Yes or no?" On a yes, run the same command with `--setup-digest <digest>`, and pass that digest to every later `prepare` of this build. A digest that changes is a new question. On a no, or no answer, launch no slot child: build this wave one todo at a time, as step 3's `nextTodo` bullet says. Once its first todo passes, the wave stays serial. Keep the no for the rest of the build.
    - Exit 1: the script marked the wave serial. Go on with the resume step: it reports no `parallel`, and the wave builds one todo at a time.
    - Exit 2: stop with a CHECKPOINT that names what it printed.
@@ -21,7 +22,7 @@ Read this file when the resume JSON holds `receipt`, `ready`, or `parallel`. Han
 3. **Wait.** Wait for every reply before anything else. Each is `TODO-RESULT: READY T<n> (<sha>)` or `TODO-RESULT: BLOCKED T<n> (<reason>)`.
 4. **Merge.** Run `bun <this-skill-base>/scripts/merge-wave.ts <plan> --todos <the listed ids, comma-separated, in order> --root <project>`. It prints `MERGED T<n> <sha> seq <n>` for each todo it merged.
    - Exit 0: every todo is merged. Go on with the resume step.
-   - Exit 1: it printed `FALLBACK T<n>: <reason>` and marked the wave serial. Go on with the resume step: a recovery child completes that todo, and a later todo's finished commit comes back as `ready`.
+   - Exit 1: it printed `FALLBACK T<n>: <reason>` and marked the wave serial. A blocked child's work, its slot commit or else its uncommitted edits in its slot, is now uncommitted in the main checkout when it stays inside `Owns` and applies cleanly. Go on with the resume step: a recovery child completes that todo, and a later todo's finished commit comes back as `ready`.
    - Exit 2: it printed `CHECKPOINT T<n>: <reason>`. Stop with `PLAN-BUILD: CHECKPOINT (T<n>; <reason>)`. The commit stays in the wave state for the owner.
 
 ## Slot child task
@@ -39,6 +40,10 @@ The slot rules it prints say: edit and run checks in the slot, commit there with
 ## `ready`
 
 `ready` is a finished, unmerged slot commit for `nextTodo`. Launch no child. Run the merge script with `--todos <nextTodo>`, and act on its exit as in step 4. An exit 2 is a CHECKPOINT that names the kept commit.
+
+## `kept`
+
+`kept` is a finished, unmerged slot commit for `nextTodo`, which now has a required recheck: a source it references changed after its child ran. Launch no child and run nothing. Stop with `PLAN-BUILD: CHECKPOINT (T<n>; kept slot commit <sha> needs a recheck)`. The owner decides whether the commit still holds.
 
 ## `receipt`
 

@@ -3,13 +3,16 @@
  * directory, reused at a new HEAD, both setup forms of .cursor/worktrees.json,
  * the .worktreeinclude copy list, a dirty slot, a refused worktree add, the
  * setup digest, a failed setup that runs again, and cleanup that only prints.
+ * Also: the batch that --todos records and the exit 4 that keeps its slots,
+ * a run directory or slot that resolves elsewhere, and a setup script that
+ * runs from its approved bytes.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readSetup } from "../../skills/planning/plan-builder/scripts/wave-slots.ts";
+import { readSetup, runSetup } from "../../skills/planning/plan-builder/scripts/wave-slots.ts";
 import { readWaveState } from "../../skills/planning/plan-review/scripts/validate-plan.ts";
 
 setDefaultTimeout(60_000);
@@ -165,7 +168,7 @@ describe("wave-slots prepare", () => {
 
   test("marking serial keeps the todos of a wave state for the same wave", () => {
     const root = fixture();
-    const state = { wave: 1, serial: false, todos: { T1: { slot: 1, status: "ready", commit: "abcdef1", landed: null } } };
+    const state = { wave: 1, serial: false, todos: { T1: { slot: 1, status: "merged", commit: "abcdef1", landed: "abcdef2" } } };
     write(runDir(root), "wave/state.json", JSON.stringify(state));
     write(join(runDir(root), "slots/1"), "not-a-worktree", "x\n");
     const r = slots(root, "prepare", "--count", "1");
@@ -235,6 +238,86 @@ describe("wave-slots prepare", () => {
     expect(slots(root, "prepare", "--count", "4").code).toBe(2);
     expect(slots(root, "prepare", "--count", "0").code).toBe(2);
     expect(slots(root, "prepare").code).toBe(2);
+  });
+
+  test("--todos must name --count pending todos of the next wave", () => {
+    const root = fixture();
+    for (const args of [
+      ["--count", "2", "--todos", "T1"],
+      ["--count", "1", "--todos", "T3"],
+      ["--count", "2", "--todos", "T1,T1"],
+      ["--count", "1", "--todos", "x"],
+    ]) {
+      expect({ args, code: slots(root, "prepare", ...args).code }).toEqual({ args, code: 2 });
+    }
+    expect(existsSync(join(runDir(root), "slots"))).toBe(false);
+  });
+
+  test("with --todos the batch is recorded, and after its children ran a second prepare exits 4 and moves no slot", () => {
+    const root = fixture();
+    const first = slots(root, "prepare", "--count", "2", "--todos", "T1,T2");
+    expect(first.code).toBe(0);
+    expect(readWaveState(runDir(root))).toEqual({
+      wave: 1,
+      serial: false,
+      todos: { T1: { slot: 1, status: "running", commit: null, landed: null }, T2: { slot: 2, status: "running", commit: null, landed: null } },
+    });
+    // The first child commits in its slot and returns; the coordinator restarts before the merge.
+    const slot = first.json?.slots[0].path as string;
+    write(slot, "t1.txt", "done\n");
+    git(slot, "add", "-A");
+    git(slot, "commit", "-q", "-m", "feat: part T1");
+    const finished = git(slot, "rev-parse", "HEAD");
+    const again = slots(root, "prepare", "--count", "2", "--todos", "T1,T2");
+    expect(again.code).toBe(4);
+    expect(again.out.trim()).toStartWith("LAUNCHED T1,T2:");
+    expect(git(slot, "rev-parse", "HEAD")).toBe(finished);
+    expect(readFileSync(join(slot, "t1.txt"), "utf8")).toBe("done\n");
+    expect(readWaveState(runDir(root))?.serial).toBe(false);
+  });
+
+  test("a run directory outside the Git directory, or a symbolic link for wave, exits 2 and writes nothing there", () => {
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "wave-slots-outside-")));
+    dirs.push(outside);
+    const root = fixture();
+    write(root, "docs/plans/p/p.build.md", `# Build\n\n\`\`\`json\n${JSON.stringify({ schemaVersion: 2, runDir: outside, receipts: [{ todo: "T0", event: "pass" }] })}\n\`\`\`\n`);
+    const away = slots(root, "prepare", "--count", "1");
+    expect(away.code).toBe(2);
+    expect(away.out).toContain("resolves outside the project's Git directory");
+    const linked = fixture();
+    symlinkSync(outside, join(runDir(linked), "wave"));
+    const r = slots(linked, "prepare", "--count", "1", "--todos", "T1");
+    expect(r.code).toBe(2);
+    expect(r.out).toContain("is a symbolic link");
+    expect(readdirSync(outside)).toEqual([]);
+    expect(existsSync(join(runDir(linked), "slots"))).toBe(false);
+  });
+
+  test("a slot that is a symbolic link to the main checkout exits 1 and leaves the owner's checkout and work untouched", () => {
+    const root = fixture();
+    write(root, "app.txt", "the owner's edit\n");
+    mkdirSync(join(runDir(root), "slots"), { recursive: true });
+    symlinkSync(root, join(runDir(root), "slots/1"));
+    const head = git(root, "rev-parse", "HEAD");
+    const r = slots(root, "prepare", "--count", "1");
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("slot 1:");
+    expect(r.out).toContain("is a symbolic link");
+    expect([git(root, "branch", "--show-current").trim(), git(root, "rev-parse", "HEAD"), readFileSync(join(root, "app.txt"), "utf8")]).toEqual(["main", head, "the owner's edit\n"]);
+  });
+
+  test("a setup script runs from a copy of the approved bytes, not from the live file", () => {
+    const approved = 'printf approved > "$ROOT_WORKTREE_PATH/made-by-script"\n';
+    const root = fixture({ ".cursor/worktrees.json": JSON.stringify({ "setup-worktree": "setup.sh" }), ".cursor/setup.sh": approved });
+    const setup = readSetup(root);
+    writeFileSync(join(root, ".cursor/setup.sh"), 'printf swapped > "$ROOT_WORKTREE_PATH/made-by-script"\n');
+    const slot = realpathSync(mkdtempSync(join(tmpdir(), "wave-slots-slot-")));
+    dirs.push(slot);
+    runSetup({ root, runDir: runDir(root) }, setup, slot, 1);
+    expect(readFileSync(join(root, "made-by-script"), "utf8")).toBe("approved");
+    const copies = readdirSync(join(runDir(root), "setup"));
+    expect(copies).toEqual([`${setup.kind === "script" ? setup.digest : ""}.sh`]);
+    expect(readFileSync(join(runDir(root), "setup", copies[0]), "utf8")).toBe(approved);
   });
 });
 

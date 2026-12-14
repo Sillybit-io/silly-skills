@@ -278,17 +278,21 @@ const checkOf = (id: string) => ({ id, command: "bun test", exit: 0, observed: "
 const checkArgs = (ids: string[]): string[] => ids.flatMap((id) => ["--check", JSON.stringify(checkOf(id))]);
 const CHECK_IDS = ["acceptance", "qa:happy", "qa:failure"];
 
-type Child = { files?: Record<string, string>; blocked?: string; digest?: boolean };
+type Child = { files?: Record<string, string>; blocked?: string; digest?: boolean; commit?: boolean };
 
-/** Plays one slot child: a commit in slot `slot`, then the files of the slot rules. Returns the commit. */
+/** Plays one slot child: a commit in slot `slot`, then the files of the slot rules. Returns the commit, or "" when `commit: false` leaves the edits uncommitted. */
 function child(f: Fixture, slot: number, id: string, options: Child = {}): string {
   const path = join(f.runDir, "slots", String(slot));
   git(f.root, "worktree", "add", "-q", "--detach", path, "HEAD");
   for (const [rel, text] of Object.entries(options.files ?? { [`src/${id.toLowerCase()}.ts`]: `export const part = "${id}";\n` })) write(path, rel, text);
+  const folder = join(f.runDir, "wave", id);
+  if (options.commit === false) {
+    write(folder, "blocked", `${options.blocked ?? "blocked"}\n`);
+    return "";
+  }
   git(path, "add", "-A");
   git(path, "commit", "-q", "-m", `feat: part ${id}`);
   const sha = git(path, "rev-parse", "HEAD").trim();
-  const folder = join(f.runDir, "wave", id);
   for (const c of CHECK_IDS) write(folder, `checks/${c.replace(":", ".")}`, `${JSON.stringify(checkOf(c))}\n`);
   write(folder, "commit", `${sha}\n`);
   if (options.digest !== false) write(folder, "digest", `${todoDigest(parsePlan(read(f.root, PLAN)).todos.find((t) => t.id === id) as Todo)}\n`);
@@ -377,6 +381,55 @@ describe("merge-wave", () => {
     const after = resume(f);
     expect([after.errors, after.resumeEligible, after.nextTodo, "ready" in after]).toEqual([[], true, "F1", false]);
     expect(readWaveState(f.runDir)).toMatchObject({ serial: true, todos: { T3: { status: "merged", landed: head(f) } } });
+  });
+
+  /** The wave state that `wave-slots.ts prepare --todos T1,T2,T3` records before the children start. */
+  const launchedBatch = (f: Fixture) => write(f.runDir, "wave/state.json", `${JSON.stringify({ wave: 1, serial: false, todos: Object.fromEntries(["T1", "T2", "T3"].map((id, k) => [id, { slot: k + 1, status: "running", commit: null, landed: null }])) })}\n`);
+
+  test("failure: a blocked child that made no commit hands its uncommitted slot edits to the main checkout; recovery completes it, and the third merges later", () => {
+    const f = fixture();
+    launchedBatch(f);
+    child(f, 1, "T1");
+    const edit = 'export const part = "T2, half done";\n';
+    child(f, 2, "T2", { commit: false, blocked: "a hook refused the slot commit", files: { "src/t2.ts": edit } });
+    const t3 = child(f, 3, "T3");
+    const r = merge(f, "T1,T2,T3");
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/^MERGED T1 [0-9a-f]{40} seq 2\nFALLBACK T2: a hook refused the slot commit; its edits in slot 2 stay in the main checkout, uncommitted$/);
+    expect(git(f.root, "status", "--porcelain", "--", "src")).toBe("A  src/t2.ts\n");
+    expect(read(f.root, "src/t2.ts")).toBe(edit);
+    // The slot keeps its own copy; nothing in it was changed or removed.
+    expect(git(join(f.runDir, "slots/2"), "status", "--porcelain")).toBe("?? src/t2.ts\n");
+    expect(readWaveState(f.runDir)).toMatchObject({ wave: 1, serial: true, todos: { T1: { slot: 1, status: "merged" }, T2: { slot: 2, status: "blocked", commit: null }, T3: { slot: 3, status: "ready", commit: t3 } } });
+    const blocked = resume(f);
+    expect([blocked.nextTodo, blocked.recoveryRequired, "parallel" in blocked, "ready" in blocked]).toEqual(["T2", true, false, false]);
+
+    // The recovery checkout: the child for T2 finds the handed-over edit, finishes it, and passes.
+    expect(bun(f.root, RECORD, PLAN, "--root", f.root, "--todo", "T2", "--event", "recovery", "--note", "T2 edits handed over from its slot").code).toBe(0);
+    write(f.root, "src/t2.ts", 'export const part = "T2";\n');
+    git(f.root, "add", "--", "src/t2.ts");
+    git(f.root, "commit", "-q", "-m", "feat: part T2", "--", "src/t2.ts", DIR);
+    expect(bun(f.root, RECORD, PLAN, "--root", f.root, "--todo", "T2", "--event", "pass", "--commit", "HEAD", ...checkArgs(CHECK_IDS)).code).toBe(0);
+
+    // The later ready sibling merges without a child.
+    expect([resume(f).nextTodo, resume(f).ready]).toEqual(["T3", t3]);
+    const later = merge(f, "T3");
+    expect(later.code).toBe(0);
+    expect(later.out).toMatch(/^MERGED T3 [0-9a-f]{40} seq 5$/);
+    const after = resume(f);
+    expect([after.errors, after.resumeEligible, after.nextTodo]).toEqual([[], true, "F1"]);
+  });
+
+  test("a blocked child's slot edits outside Owns are not taken, and the main checkout stays as it was", () => {
+    const f = fixture();
+    launchedBatch(f);
+    child(f, 1, "T1", { commit: false, blocked: "stuck", files: { "src/t1.ts": "half\n", "src/app.ts": `${APP}// stray\n` } });
+    const before = checkout(f);
+    const r = merge(f, "T1");
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("FALLBACK T1: stuck; it made no commit, and its edits were not taken: src/app.ts outside Owns");
+    expect({ ...checkout(f), build: "" }).toEqual({ ...before, build: "" });
+    expect(read(f.root, "src/app.ts")).toBe(APP);
   });
 
   const stops: [string, (f: Fixture) => void, string][] = [

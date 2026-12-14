@@ -212,6 +212,8 @@ export type ValidationResult = {
   parallel?: string[];
   /** Only in resume mode: the finished, unmerged slot commit the wave state holds for nextTodo. */
   ready?: string;
+  /** Only in resume mode: that commit when nextTodo has a required recheck, so the coordinator stops instead of building the todo again. */
+  kept?: string;
   /** Only in resume mode: the todo whose commit the wave state holds as landed at HEAD without its receipt. */
   receipt?: string;
   exitCode: 0 | 1 | 2;
@@ -3096,9 +3098,9 @@ function referencedPaths(todo: Todo): string[] {
   return todo.references.map((r) => r.replace(/:\d+(-\d+)?$/, "")).filter((p) => p !== "this file");
 }
 
-type WaveKeys = { parallel?: string[]; ready?: string; receipt?: string; gaps: string[] };
+type WaveKeys = { parallel?: string[]; ready?: string; kept?: string; receipt?: string; gaps: string[] };
 
-/** The resume keys parallel, ready, and receipt, by the contract's Parallel waves rules. Read-only. */
+/** The resume keys parallel, ready, kept, and receipt, by the contract's Parallel waves rules. Read-only. */
 function waveKeys(plan: ParsedPlan, resume: ResumeOutcome, root: string, inGit: boolean, eligible: boolean): WaveKeys {
   const out: WaveKeys = { gaps: [] };
   const read = resume.runDir === null ? null : readWaveState(resume.runDir);
@@ -3126,8 +3128,12 @@ function waveKeys(plan: ParsedPlan, resume: ResumeOutcome, root: string, inGit: 
   if (!wave || next === null) return out;
   const ofWave = state !== null && state.wave === wave.wave ? state : null;
 
-  const kept = ofWave?.todos[next];
-  if (kept && kept.status === "ready" && kept.commit && !passed.has(next) && !rechecked.has(next)) out.ready = kept.commit;
+  const entry = ofWave?.todos[next];
+  // A finished commit with a required recheck is still reported, so the coordinator never builds the todo again.
+  if (entry && entry.status === "ready" && entry.commit && !passed.has(next)) {
+    if (rechecked.has(next)) out.kept = entry.commit;
+    else out.ready = entry.commit;
+  }
 
   if (!eligible || !inGit || resume.activeTodo !== null || resume.recoveryRequired) return out;
   if (ofWave?.serial) return out;
@@ -3280,7 +3286,7 @@ export function slotRules(todo: Todo, slot: string, runDir: string): string {
     `- When you keep a slop hit, write the reason to \`${folder}/note\`.`,
     "- Record no receipt, not a block receipt either.",
     `- Reply \`TODO-RESULT: READY ${todo.id} (<sha>)\`.`,
-    `- When you cannot finish, write the reason to \`${folder}/blocked\` and reply \`TODO-RESULT: BLOCKED ${todo.id} (<reason>)\`.`,
+    `- When you cannot finish, write the reason to \`${folder}/blocked\` and reply \`TODO-RESULT: BLOCKED ${todo.id} (<reason>)\`. Leave your edits to the owned paths in the slot, and write the commit id to \`${folder}/commit\` when you committed them: the merge script hands them to the main checkout.`,
   ].join("\n");
 }
 
@@ -3749,6 +3755,7 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
     const wave = waveKeys(plan, resume, root, inGit, result.resumeEligible && result.errors.length === 0);
     if (wave.parallel) result.parallel = wave.parallel;
     if (wave.ready) result.ready = wave.ready;
+    if (wave.kept) result.kept = wave.kept;
     if (wave.receipt) result.receipt = wave.receipt;
     ctx.capGaps.push(...wave.gaps);
   }

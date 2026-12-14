@@ -511,6 +511,16 @@ export const ESCALATE_ADMISSION = "Admit a fresh reviewer for the same package a
 export const OWNER_MAX = "the owner's own words in this session ask for a review at `max`";
 export const MAX_REPLY = "review at max";
 const ASKS_FOR_MAX = /\breview at `?max`?(?![\w#-])/i;
+const REFUSES = /\b(?:no|not|never|nor|without|avoid|skip|cancel|stop|instead|rather)\b|n['’]t\b/i;
+const QUOTES = /["'“”‘’`]\s*review at `?max|review at `?max`?\s*["'“”‘’]|\b(?:reply|replies|replied|says?|said|wrote|writes|quotes?|quoted|asks? (?:me|you) to)\b/i;
+
+/** Permission only from a sentence that asks for the phrase: a refusal, a quotation, or a reported reply is a no, and the parent asks instead. */
+export function asksForMax(words: string): boolean {
+  return words.split(/\r?\n|(?<=[.!?;])\s+/).some((raw) => {
+    const sentence = raw.trim();
+    return ASKS_FOR_MAX.test(sentence) && !sentence.startsWith(">") && !REFUSES.test(sentence) && !QUOTES.test(sentence);
+  });
+}
 export type EscalationLaunch = Readonly<{ model: string } | { effort: "max" }>;
 export type EscalationContext = { host: HostTool; wrapper: string; ownerWords: readonly string[]; listing?: readonly string[]; escalated: boolean };
 export type EscalationStep = { launch: EscalationLaunch } | { message: string; ask?: true } | undefined;
@@ -536,7 +546,7 @@ export function escalation(step: string, verdict: Readonly<Record<string, string
   const { launch } = raised;
   if (!("model" in launch)) return { launch };
   if (!(ctx.listing ?? []).includes(launch.model)) return { message: deeper(`The model listing does not show \`${launch.model}\`.`) };
-  if (!step.includes(OWNER_MAX) || !ctx.ownerWords.some((words) => ASKS_FOR_MAX.test(words))) {
+  if (!step.includes(OWNER_MAX) || !ctx.ownerWords.some(asksForMax)) {
     return { message: deeper(`Reply \`${MAX_REPLY}\` to run one more review at \`${launch.model}\`.`), ask: true };
   }
   return { launch };

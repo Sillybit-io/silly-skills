@@ -736,7 +736,7 @@ function hookSkipGaps(text: string): string[] {
 }
 
 /** The step 3 bullet that sends the wave keys to the parallel reference. */
-const PARALLEL_POINTER = "- `receipt`, `ready`, or `parallel` set: follow [references/parallel.md](references/parallel.md).";
+const PARALLEL_POINTER = "- `receipt`, `ready`, `kept`, or `parallel` set: follow [references/parallel.md](references/parallel.md).";
 
 /** Whether step 3 holds the parallel pointer ahead of its `recoveryRequired` bullet. */
 function parallelPointerGaps(text: string): string[] {
@@ -762,7 +762,26 @@ function slotTaskGaps(reference: string): string[] {
   return gaps;
 }
 
+/** What the `kept` section of the parallel reference lacks: no child, nothing run, and a CHECKPOINT that names the commit. */
+function keptGaps(reference: string): string[] {
+  const start = reference.indexOf("## `kept`");
+  if (start < 0) return ["no kept section"];
+  const end = reference.indexOf("\n## ", start + 1);
+  const section = reference.slice(start, end < 0 ? undefined : end);
+  const gaps: string[] = [];
+  if (!section.includes("Launch no child and run nothing.")) gaps.push("the kept section does not say to launch no child and run nothing");
+  if (!section.includes("`PLAN-BUILD: CHECKPOINT (T<n>; kept slot commit <sha> needs a recheck)`")) gaps.push("the kept section does not stop with a CHECKPOINT that names the commit");
+  return gaps;
+}
+
 describe("plan-builder: parallel waves", () => {
+  test("kept launches no child and stops with a CHECKPOINT that names the commit; a copy that launches a child is reported", () => {
+    const reference = builderFile("references/parallel.md");
+    expect(keptGaps(reference)).toEqual([]);
+    expect(keptGaps(reference.replace("Launch no child and run nothing.", "Launch a todo child for `nextTodo`."))).toEqual(["the kept section does not say to launch no child and run nothing"]);
+    expect(keptGaps(reference.replace("## `kept`", "## Kept"))).toEqual(["no kept section"]);
+  });
+
   test("step 3 points to references/parallel.md ahead of recovery", () => {
     expect(parallelPointerGaps(builderFile("SKILL.md"))).toEqual([]);
   });
