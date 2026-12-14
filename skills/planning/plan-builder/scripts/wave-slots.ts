@@ -1,0 +1,393 @@
+#!/usr/bin/env bun
+/**
+ * wave-slots — makes, reuses, and lists the slot worktrees that hold a
+ * parallel wave's todos. `--help` prints the arguments, the output, and the
+ * exit codes.
+ *
+ * A slot is a detached linked worktree at `<run directory>/slots/<k>`, at the
+ * main checkout's HEAD; the run directory is the build record's `runDir`. A
+ * slot gets its setup until one run succeeds, and then `<k>.ok` beside it
+ * records that. The setup comes from the project: the `setup-worktree` keys
+ * of `.cursor/worktrees.json`, or without that file, the ignored files that a
+ * `.worktreeinclude` list matches, which are copied. Setup commands run only
+ * when `--setup-digest` names their digest, so the owner approves each list
+ * before it runs. The script installs nothing of its own, never removes a
+ * slot or a file in one, and runs git with hooks turned off, so no project
+ * command runs apart from an approved setup. `cleanup` prints the removal
+ * commands and runs none.
+ */
+
+import { spawnSync } from "node:child_process";
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+import type * as Validator from "../../plan-review/scripts/validate-plan.ts";
+
+const VALIDATOR = resolve(dirname(import.meta.path), "../../plan-review/scripts/validate-plan.ts");
+
+export const USAGE = `Usage: wave-slots prepare <plan> --count <n> [--setup-digest <sha256>] [--root <project>]
+       wave-slots cleanup <plan> [--root <project>]
+
+prepare makes or reuses slots 1 to <n>, at most 3, at <run directory>/slots/<k>,
+each a detached worktree at the main checkout's HEAD. A reused slot must be
+clean. A slot without <k>.ok gets the project's setup first: the commands of
+.cursor/worktrees.json, or else the ignored files .worktreeinclude matches.
+Setup commands run only with --setup-digest set to their digest.
+
+Prints one JSON line, {"slots": [{"slot", "path"}]}, and exits 0. Exit 1: a
+slot could not be prepared; it prints the reason and marks the wave serial in
+<run directory>/wave/state.json. Exit 2: a bad argument or an unreadable
+input. Exit 3: the project has setup commands and --setup-digest is missing or
+wrong; it prints the commands and their digest, and runs nothing.
+
+cleanup prints one "git worktree remove <path>" line per slot and removes
+nothing.`;
+
+type V = typeof Validator;
+type Args = { command: "prepare" | "cleanup"; plan: string; root: string; count: number; digest?: string };
+/** The setup a project declares: commands to run, or ignored files to copy. */
+type Setup = { kind: "none" } | { kind: "commands"; source: string; commands: string[]; digest: string } | { kind: "script"; source: string; script: string; digest: string } | { kind: "copy"; files: string[] };
+type Context = { v: V; root: string; runDir: string; head: string; wave: number | null };
+
+const MAX_SLOTS = 3;
+/** Git's variables that name one repository; a command in a slot drops them, so it reads the slot's own checkout. */
+const REPOSITORY_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX"];
+
+/** An expected stop: a message and the exit code it ends with. */
+class Stop extends Error {
+  constructor(
+    message: string,
+    readonly code: 1 | 2 | 3,
+  ) {
+    super(message);
+  }
+}
+
+function cleanEnv(extra: Record<string, string> = {}): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env, ...extra };
+  for (const name of REPOSITORY_ENV) delete env[name];
+  return env;
+}
+
+/** Git in `cwd`, with hooks off, so a checkout runs no project command. */
+function git(cwd: string, args: string[], input?: string): { code: number; out: string; err: string } {
+  const p = spawnSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd, input, env: cleanEnv(), encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  return { code: p.status ?? 1, out: p.stdout ?? "", err: (p.stderr ?? "").trim() };
+}
+
+const lastLine = (text: string): string => text.split("\n").filter(Boolean).pop() ?? "no message";
+const inside = (parent: string, child: string): boolean => child.startsWith(parent + sep);
+
+function parseArgs(argv: string[]): Args | "help" | string {
+  if (argv.includes("--help") || argv.includes("-h")) return "help";
+  const [command, ...rest] = argv;
+  if (command !== "prepare" && command !== "cleanup") return "the first argument must be prepare or cleanup";
+  const given: Record<string, string> = {};
+  let plan: string | undefined;
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (["--count", "--setup-digest", "--root"].includes(arg)) {
+      const value = rest[++i];
+      if (value === undefined || value === "") return `${arg} needs a value`;
+      if (arg in given) return `${arg} is given twice`;
+      given[arg] = value;
+    } else if (arg.startsWith("-")) return `unknown argument ${JSON.stringify(arg)}`;
+    else if (plan === undefined) plan = arg;
+    else return `unexpected argument ${JSON.stringify(arg)}`;
+  }
+  if (plan === undefined) return "a plan path is required";
+  if (command === "cleanup") {
+    if ("--count" in given || "--setup-digest" in given) return "cleanup takes only the plan and --root";
+    return { command, plan, root: given["--root"] ?? ".", count: 0 };
+  }
+  const count = Number(given["--count"]);
+  if (!/^\d+$/.test(given["--count"] ?? "") || count < 1 || count > MAX_SLOTS) return `--count needs a number from 1 to ${MAX_SLOTS}`;
+  return { command, plan, root: given["--root"] ?? ".", count, digest: given["--setup-digest"] };
+}
+
+/** The run directory, HEAD, and the wave of the next todo, read from the plan and its build record. */
+function load(v: V, args: Args): Context {
+  const root = resolve(args.root);
+  if (!v.isGitRoot(root)) throw new Stop(`${root} is not the top of a git checkout; slots need git`, 2);
+  const planAbs = resolve(root, args.plan);
+  if (!inside(root, planAbs)) throw new Stop(`the plan ${JSON.stringify(args.plan)} is outside the root`, 2);
+  const planRel = planAbs
+    .slice(root.length + 1)
+    .split(sep)
+    .join("/");
+  const files = v.planFiles(planRel);
+  let planText: string;
+  let buildText: string;
+  try {
+    planText = readFileSync(planAbs, "utf8");
+    buildText = readFileSync(resolve(root, files.build), "utf8");
+  } catch {
+    throw new Stop(`cannot read the plan ${planRel} or its build record ${files.build}`, 2);
+  }
+  const merged = v.buildRecord(buildText);
+  const record = merged !== null && !("error" in merged) ? merged.value : null;
+  if (record === null || typeof record !== "object" || Array.isArray(record)) throw new Stop(`the build record ${files.build} is malformed`, 2);
+  const named = (record as Record<string, unknown>).runDir;
+  if (typeof named !== "string" || named.trim() === "" || named.includes("\0") || named.split(/[\\/]/).includes("..")) throw new Stop("the build record has no usable runDir", 2);
+  const runDir = v.resolveSnapshot(root, named, true);
+  if (!existsSync(runDir)) throw new Stop(`the run directory ${runDir} does not exist`, 2);
+  const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  if (head.code !== 0) throw new Stop("the main checkout has no HEAD commit", 2);
+  const receipts = Array.isArray((record as Record<string, unknown>).receipts) ? ((record as Record<string, unknown>).receipts as Record<string, unknown>[]) : [];
+  return { v, root: realpathSync(root), runDir: realpathSync(runDir), head: head.out.trim(), wave: nextWave(v.parsePlan(planText), receipts) };
+}
+
+/** The wave of the active todo, or else of the first todo without a pass receipt, in T0-then-wave order. */
+function nextWave(plan: Validator.ParsedPlan, receipts: Record<string, unknown>[]): number | null {
+  const passed = new Set<string>();
+  let active: string | null = null;
+  for (const r of receipts) {
+    if (r.event === "pass") passed.add(String(r.todo));
+    if (r.event === "recovery") active = String(r.todo);
+    if ((r.event === "pass" || r.event === "block") && r.todo === active) active = null;
+  }
+  const waves = [...plan.waves].sort((a, b) => a.wave - b.wave);
+  const next = active ?? waves.flatMap((w) => w.todos).find((id) => !passed.has(id));
+  return waves.find((w) => next !== undefined && w.todos.includes(next))?.wave ?? null;
+}
+
+/** Marks the next todo's wave serial, keeping its todos. A file that is not a wave state already reads as serial and is left alone. */
+function markSerial(ctx: Context): string {
+  if (ctx.wave === null) return "no pending wave to mark serial";
+  const path = ctx.v.waveStatePath(ctx.runDir);
+  const state = ctx.v.readWaveState(ctx.runDir);
+  if (state === "invalid") return `wave ${ctx.wave} reads as serial`;
+  const next = state !== null && state.wave === ctx.wave ? { ...state, serial: true } : { wave: ctx.wave, serial: true, todos: {} };
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(next, null, 2)}\n`);
+  renameSync(`${path}.tmp`, path);
+  return `wave ${ctx.wave} marked serial`;
+}
+
+/** The setup `.cursor/worktrees.json` declares for this platform, or else the copy list of `.worktreeinclude`. */
+export function readSetup(root: string, platform: NodeJS.Platform = process.platform): Setup {
+  const file = join(root, ".cursor", "worktrees.json");
+  if (!existsSync(file)) return copyList(root);
+  let config: unknown;
+  try {
+    config = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw new Stop(".cursor/worktrees.json is not valid JSON", 1);
+  }
+  if (config === null || typeof config !== "object" || Array.isArray(config)) throw new Stop(".cursor/worktrees.json is not a JSON object", 1);
+  const keys = { darwin: "setup-worktree-unix", linux: "setup-worktree-unix", win32: "setup-worktree-windows" } as Record<string, string>;
+  const own = keys[platform];
+  const key = own !== undefined && own in config ? own : "setup-worktree";
+  const value = (config as Record<string, unknown>)[key];
+  if (value === undefined) return { kind: "none" };
+  const source = `.cursor/worktrees.json, ${key}`;
+  if (Array.isArray(value) && value.every((c) => typeof c === "string")) {
+    return { kind: "commands", source, commands: value, digest: digestOf({ key, commands: value }) };
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const script = resolve(dirname(file), value);
+    if (!inside(root, script)) throw new Stop(`the setup script ${JSON.stringify(value)} is outside the project`, 1);
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(script);
+    } catch {
+      throw new Stop(`cannot read the setup script ${JSON.stringify(value)}`, 1);
+    }
+    const rel = script
+      .slice(root.length + 1)
+      .split(sep)
+      .join("/");
+    return { kind: "script", source, script: rel, digest: digestOf({ key, script: rel, sha256: sha256(bytes) }) };
+  }
+  throw new Stop(`${key} in .cursor/worktrees.json is neither a list of commands nor a script path`, 1);
+}
+
+const sha256 = (data: string | Buffer): string => new Bun.CryptoHasher("sha256").update(data).digest("hex");
+const digestOf = (value: unknown): string => sha256(JSON.stringify(value));
+
+/** The untracked files that `.worktreeinclude` matches and that git also ignores; git does the pattern matching. */
+function copyList(root: string): Setup {
+  const list = join(root, ".worktreeinclude");
+  if (!existsSync(list)) return { kind: "none" };
+  const matched = git(root, ["ls-files", "-z", "--others", "--ignored", `--exclude-from=${list}`]);
+  if (matched.code !== 0) throw new Stop(`git cannot read .worktreeinclude: ${lastLine(matched.err)}`, 1);
+  const candidates = matched.out.split("\0").filter(Boolean);
+  if (candidates.length === 0) return { kind: "copy", files: [] };
+  const ignored = git(root, ["check-ignore", "-z", "--stdin"], `${candidates.join("\0")}\0`);
+  if (ignored.code > 1) throw new Stop(`git check-ignore failed: ${lastLine(ignored.err)}`, 1);
+  return { kind: "copy", files: ignored.out.split("\0").filter(Boolean).sort() };
+}
+
+/** Exit 3 unless the given digest matches the setup commands; a copy list or no setup needs none. */
+function approve(setup: Setup, given: string | undefined): void {
+  if (setup.kind !== "commands" && setup.kind !== "script") return;
+  if (given === setup.digest) return;
+  const lines = setup.kind === "commands" ? setup.commands.map((c) => `  ${JSON.stringify(c)}`) : [`  run the script ${JSON.stringify(setup.script)}`];
+  const why = given === undefined ? "needs the owner's approval" : "does not match the given --setup-digest";
+  throw new Stop([`SETUP: the slot setup from ${setup.source} ${why}. It runs in each new slot, with ROOT_WORKTREE_PATH set to the main checkout:`, ...lines, `setup digest: ${setup.digest}`].join("\n"), 3);
+}
+
+/** Makes slot k at HEAD, or checks that the existing one is a clean worktree of this project and moves it to HEAD. */
+function placeSlot(ctx: Context, k: number): string {
+  const slots = join(ctx.runDir, "slots");
+  mkdirSync(slots, { recursive: true });
+  if (!inside(ctx.runDir, realpathSync(slots))) throw new Stop(`${slots} resolves outside the run directory`, 1);
+  const slot = join(slots, String(k));
+  if (!existsSync(slot)) {
+    const add = git(ctx.root, ["worktree", "add", "--detach", slot, ctx.head]);
+    if (add.code !== 0) throw new Stop(`slot ${k}: git worktree add refused: ${lastLine(add.err)}`, 1);
+    return slot;
+  }
+  const top = git(slot, ["rev-parse", "--show-toplevel"]);
+  const common = git(slot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  const ours = git(ctx.root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  if (top.code !== 0 || realpathSync(top.out.trim()) !== realpathSync(slot) || common.code !== 0 || common.out.trim() !== ours.out.trim()) throw new Stop(`slot ${k}: ${slot} is not a worktree of this project`, 1);
+  const status = git(slot, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+  if (status.code !== 0) throw new Stop(`slot ${k}: git status failed: ${lastLine(status.err)}`, 1);
+  const dirty = status.out.split("\0").filter(Boolean);
+  if (dirty.length > 0)
+    throw new Stop(
+      `slot ${k} is dirty: ${dirty
+        .slice(0, 5)
+        .map((e) => e.slice(3))
+        .join(", ")}`,
+      1,
+    );
+  const moved = git(slot, ["switch", "--detach", ctx.head]);
+  if (moved.code !== 0) throw new Stop(`slot ${k}: git switch to HEAD failed: ${lastLine(moved.err)}`, 1);
+  return slot;
+}
+
+/** The slot's identity, so an `.ok` left by a slot the owner removed does not cover a new one at the same path. */
+const identity = (slot: string): string => `${statSync(slot).ino}\n`;
+
+function isSetUp(slot: string, ok: string): boolean {
+  try {
+    return readFileSync(ok, "utf8") === identity(slot);
+  } catch {
+    return false;
+  }
+}
+
+/** Runs the setup in the slot; any failure is a Stop with exit 1. */
+function runSetup(ctx: Context, setup: Setup, slot: string, k: number): void {
+  const env = cleanEnv({ ROOT_WORKTREE_PATH: ctx.root });
+  const ran = (what: string, p: ReturnType<typeof spawnSync>): void => {
+    if (p.error) throw new Stop(`slot ${k}: setup ${what} did not start: ${p.error.message}`, 1);
+    if (p.status !== 0) throw new Stop(`slot ${k}: setup ${what} exited ${p.status ?? `on ${p.signal}`}`, 1);
+  };
+  // Setup output goes to stderr, so stdout stays one JSON line.
+  const options = { cwd: slot, env, stdio: ["ignore", 2, 2] as ("ignore" | number)[] };
+  if (setup.kind === "commands") {
+    for (const command of setup.commands) ran(`command ${JSON.stringify(command)}`, spawnSync(command, { ...options, shell: true }));
+  } else if (setup.kind === "script") {
+    const script = join(ctx.root, setup.script);
+    const what = `script ${JSON.stringify(setup.script)}`;
+    if (process.platform === "win32") ran(what, script.endsWith(".ps1") ? spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], options) : spawnSync("cmd.exe", ["/d", "/c", script], options));
+    else ran(what, executable(script) ? spawnSync(script, [], options) : spawnSync("sh", [script], options));
+  } else if (setup.kind === "copy") {
+    const real = realpathSync(slot);
+    for (const rel of setup.files) copyInto(ctx.root, real, rel, k);
+  }
+}
+
+function executable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Copies one ignored file or symlink into the slot, never through a symlink and never outside the slot. */
+function copyInto(root: string, slot: string, rel: string, k: number): void {
+  const source = join(root, rel);
+  const target = join(slot, rel);
+  mkdirSync(dirname(target), { recursive: true });
+  if (!inside(slot, join(realpathSync(dirname(target)), rel.split("/").pop() as string))) throw new Stop(`slot ${k}: ${rel} would be copied outside the slot`, 1);
+  const kind = lstatSync(source);
+  const there = existsSync(target) || isLink(target) ? lstatSync(target) : null;
+  if (there && !there.isFile()) throw new Stop(`slot ${k}: ${rel} already exists in the slot and is not a regular file`, 1);
+  if (kind.isSymbolicLink()) {
+    if (!there) symlinkSync(readlinkSync(source), target);
+  } else if (kind.isFile()) copyFileSync(source, target);
+}
+
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** A path as one shell word. */
+const shellWord = (path: string): string => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replace(/'/g, `'\\''`)}'`);
+
+function prepare(ctx: Context, args: Args): number {
+  const setup = readSetup(ctx.root);
+  approve(setup, args.digest);
+  const slots: { slot: number; path: string }[] = [];
+  for (let k = 1; k <= args.count; k++) {
+    const slot = placeSlot(ctx, k);
+    const ok = join(ctx.runDir, "slots", `${k}.ok`);
+    if (!isSetUp(slot, ok)) {
+      runSetup(ctx, setup, slot, k);
+      writeFileSync(ok, identity(slot));
+    }
+    slots.push({ slot: k, path: slot });
+  }
+  console.log(JSON.stringify({ slots }));
+  return 0;
+}
+
+function cleanup(ctx: Context): number {
+  for (let k = 1; k <= MAX_SLOTS; k++) {
+    const slot = join(ctx.runDir, "slots", String(k));
+    if (existsSync(slot)) console.log(`git worktree remove ${shellWord(slot)}`);
+  }
+  return 0;
+}
+
+export function main(argv: string[]): number {
+  const args = parseArgs(argv);
+  if (args === "help") {
+    console.log(USAGE);
+    return 0;
+  }
+  if (typeof args === "string") {
+    console.log(`error: ${args}\n${USAGE}`);
+    return 2;
+  }
+  if (!existsSync(VALIDATOR)) {
+    console.log(`error: the plan-review skill is not installed beside this skill (expected ${VALIDATOR})`);
+    return 2;
+  }
+  const v: V = require(VALIDATOR);
+  if (typeof v.readWaveState !== "function") {
+    console.log(`error: the plan-review skill beside this skill is older than 4.4.0 (${VALIDATOR}); update the planning skills together`);
+    return 2;
+  }
+  let ctx: Context;
+  try {
+    ctx = load(v, args);
+  } catch (error) {
+    if (!(error instanceof Stop)) throw error;
+    console.log(`error: ${error.message}`);
+    return 2;
+  }
+  if (args.command === "cleanup") return cleanup(ctx);
+  try {
+    return prepare(ctx, args);
+  } catch (error) {
+    const stop = error instanceof Stop ? error : new Stop(`unexpected error: ${(error as Error).message}`, 1);
+    if (stop.code === 1) {
+      console.log(`SLOTS: SERIAL; ${stop.message}; ${markSerial(ctx)}`);
+      return 1;
+    }
+    console.log(stop.code === 2 ? `error: ${stop.message}` : stop.message);
+    return stop.code;
+  }
+}
+
+if (import.meta.main) process.exit(main(process.argv.slice(2)));
