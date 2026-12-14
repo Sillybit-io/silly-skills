@@ -3,7 +3,7 @@ name: ai-audit
 description: Runs a full read-only health audit of how a project uses AI. It inventories every AI surface, including prompts embedded in code, skill files, agent configuration files, tool and MCP descriptions, and every model ID the project references, judges whether every model the project routes to is current, fit for its task, and the best available choice, using Mastra docs, vendor guidance, and the OpenRouter catalogue it fetches before judging anything, checks each surface against a checklist fetched from upstream, assigns each finding a severity from critical to info, and writes one deep-dive report file. Use when you say audit this project's AI usage, check our prompts and skills for problems, run an AI health check, are our prompts out of date for the current model, review our agent configuration, or find the dead prompt instructions in this repository. It also audits against Mastra guidance when the project depends on Mastra. It reads the audited project and writes nothing there except its own report.
 license: CC-BY-ND-4.0
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
   category: ai-health
 ---
 
