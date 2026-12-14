@@ -887,15 +887,15 @@ describe("merge-wave blocked handoff", () => {
     return f;
   };
   const TWO_FILES = { "src/t1.ts": "export const part = 1;\n", "src/t1/extra.ts": "export const extra = 1;\n" };
-  /** Merges T1 with a `git` first on PATH that runs the real one and, after the handoff's cherry-pick or apply, or after the git call `after` matches, makes the wave folder read-only, so only the last state write fails. */
-  const mergeLockingWave = (f: Fixture, after = `*" cherry-pick "*|*" apply "*`): { code: number; out: string } => {
+  /** Merges `todos` with a `git` first on PATH that runs the real one and, after the handoff's cherry-pick or apply, or after the git call `after` matches, makes the wave folder read-only, so only the last state write fails. */
+  const mergeLockingWave = (f: Fixture, after = `*" cherry-pick "*|*" apply "*`, todos = "T1"): { code: number; out: string } => {
     const real = spawnSync("sh", ["-c", "command -v git"], { env: GIT_ENV, encoding: "utf8" }).stdout.trim();
     const bin = realpathSync(mkdtempSync(join(tmpdir(), "merge-wave-git-")));
     dirs.push(bin);
     const wave = join(f.runDir, "wave");
     locked.push(wave);
     writeFileSync(join(bin, "git"), `#!/bin/sh\n'${real}' "$@"\ncode=$?\ncase " $* " in *" --check "*) ;; ${after}) chmod 555 '${wave}' ;; esac\nexit $code\n`, { mode: 0o755 });
-    const p = spawnSync("bun", [MERGE, PLAN, "--root", f.root, "--todos", "T1"], { cwd: f.root, env: { ...GIT_ENV, PATH: `${bin}:${GIT_ENV.PATH}` }, encoding: "utf8" });
+    const p = spawnSync("bun", [MERGE, PLAN, "--root", f.root, "--todos", todos], { cwd: f.root, env: { ...GIT_ENV, PATH: `${bin}:${GIT_ENV.PATH}` }, encoding: "utf8" });
     return { code: p.status ?? 1, out: `${p.stdout}${p.stderr}`.trim() };
   };
 
@@ -1107,6 +1107,74 @@ describe("merge-wave blocked handoff", () => {
     expect(merge(f, "T1,T2")).toEqual({ code: 2, out: `CHECKPOINT T2: stuck too; its commit ${t2} in slot 2 was not applied: the slot also holds uncommitted edits: src/t2.ts` });
     expect(checkout(f)).toEqual(before);
     expect(stateOf(f)).toMatchObject({ serial: true, todos: { T2: { status: "blocked", commit: t2 } } });
+  });
+
+  /* From the merge's first read of a blocked result until its handoff, every stop names the slot and the commit, and applies nothing of it. */
+  const KEPT_END = "; nothing of it was applied";
+
+  test("blocked handoff: a first wave state save that fails, with a commit, without one, and with no slot named, stops with CHECKPOINT that names the slot and the commit, and changes neither the checkout nor the wave state", () => {
+    for (const [options, batch] of [
+      [{ blocked: "stuck" }, true],
+      [{ blocked: "stuck", commit: false }, true],
+      [{ blocked: "stuck" }, false],
+    ] as [Child, boolean][]) {
+      const f = fixture();
+      if (batch) launchedBatch(f);
+      const sha = child(f, 1, "T1", options);
+      const statePath = join(f.runDir, "wave/state.json");
+      const state = existsSync(statePath) ? read(f.runDir, "wave/state.json") : null;
+      const before = checkout(f);
+      const wave = join(f.runDir, "wave");
+      chmodSync(wave, 0o555);
+      locked.push(wave);
+      const r = merge(f, "T1");
+      const work = sha === "" ? "it made no commit, and its edits stay in slot 1" : batch ? `its commit ${sha} stays in slot 1` : `its commit ${sha} stays where the child left it, as the wave state names no slot`;
+      expect({ batch, sha, code: r.code, lines: r.out.split("\n").length }).toEqual({ batch, sha, code: 2, lines: 1 });
+      expect(r.out).toStartWith("CHECKPOINT T1: stuck; the merge stopped before its handoff: cannot create ");
+      expect(r.out).toEndWith(`; ${work}${KEPT_END}`);
+      expect(checkout(f)).toEqual(before);
+      expect(existsSync(statePath) ? read(f.runDir, "wave/state.json") : null).toBe(state);
+    }
+  });
+
+  test("blocked handoff: an earlier sibling's CHECKPOINT names the blocked todo's slot and commit after its own line, and applies nothing of it", () => {
+    const f = fixture();
+    launchedBatch(f);
+    child(f, 1, "T1", { digest: false });
+    const t2 = child(f, 2, "T2", { blocked: "stuck" });
+    const before = checkout(f);
+    expect(merge(f, "T1,T2")).toEqual({ code: 2, out: `CHECKPOINT T1: no digest file was written\nCHECKPOINT T2: stuck; the merge stopped at T1 before its handoff; its commit ${t2} stays in slot 2${KEPT_END}` });
+    expect(checkout(f)).toEqual(before);
+    expect(stateOf(f)).toMatchObject({ serial: false, todos: { T2: { status: "blocked", commit: t2, slot: 2 } } });
+  });
+
+  test("blocked handoff: a failure while an earlier sibling merges names the blocked todo's slot and commit, and applies nothing of it", () => {
+    const f = fixture();
+    launchedBatch(f);
+    child(f, 1, "T1");
+    const t2 = child(f, 2, "T2", { blocked: "stuck" });
+    // The wave folder turns read-only after T1's cherry-pick, so the state save after its commit fails.
+    const r = mergeLockingWave(f, `*" cherry-pick "*`, "T1,T2");
+    expect(r.code).toBe(2);
+    expect(r.out).toStartWith("CHECKPOINT T2: stuck; the merge stopped at T1 before its handoff: cannot create ");
+    expect(r.out).toEndWith(`; its commit ${t2} stays in slot 2${KEPT_END}`);
+    expect(git(f.root, "status", "--porcelain", "--", "src")).toBe("");
+    expect(filesOf(f, head(f))).not.toContain("src/t2.ts");
+  });
+
+  test("blocked handoff: a stop on a landed sibling without its receipt names the blocked todo's slot and commit, and applies nothing of it", () => {
+    const f = fixture();
+    launchedBatch(f);
+    child(f, 1, "T1", { files: { "src/t1.ts": 'export const part = "T1";\n// Added validation\n' } });
+    expect(merge(f, "T1").out).toContain("CHECKPOINT T1: 1 slop hits stay");
+    const t2 = child(f, 2, "T2", { blocked: "stuck" });
+    const before = checkout(f);
+    const state = read(f.runDir, "wave/state.json");
+    const r = merge(f, "T2");
+    expect(r.code).toBe(2);
+    expect(r.out.split("\n")).toEqual(["CHECKPOINT T1: the wave state holds it as committed without its pass receipt; merge it first, with --todos T1, before T2", `CHECKPOINT T2: stuck; the merge stopped at T1 before its handoff; its commit ${t2} stays in slot 2${KEPT_END}`]);
+    expect(checkout(f)).toEqual(before);
+    expect(read(f.runDir, "wave/state.json")).toBe(state);
   });
 });
 

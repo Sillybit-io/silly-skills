@@ -514,17 +514,23 @@ export const MAX_REPLY = "review at max";
 /** The whole sentence is the reply or an imperative to run it; the only condition allowed is the deeper pass, which the escalation already knows to hold. */
 const ASKS_FOR_MAX = /^(?:(?:yes|ok|okay|sure|go ahead)\b[,!]?\s+)?(?:if the (?:review|reviewer) (?:needs|wants|asks for) a deeper pass,\s*)?(?:please\s+)?(?:(?:do|run|start|launch)\s+(?:(?:a|one|another)\s+)?(?:more\s+)?)?review at `?max`?(?:,?\s+please)?\s*[.!]?$/i;
 
-/** Permission comes only from the last sentence of the owner's latest message; anything else is a no, and the parent asks instead.
+const BREAK = /[.!?]\s+(?=\S)/g;
+
+/** Permission comes only from the last sentence of the owner's latest message; any other text, or a break before it that may sit inside one sentence, as after `e.g.`, asks instead.
  * A line break is only a space and a semicolon joins clauses of one sentence, so a condition before either stays part of it. */
 export function asksForMax(messages: readonly string[]): boolean {
-  const latest = messages.at(-1);
-  if (latest === undefined) return false;
-  const last = latest
-    .split(/(?<=[.!?])\s+/)
-    .map((raw) => raw.replace(/\s+/g, " ").trim())
-    .filter((sentence) => sentence !== "")
-    .at(-1);
-  return last !== undefined && ASKS_FOR_MAX.test(last);
+  const latest = messages.at(-1)?.trim();
+  if (latest === undefined || latest === "") return false;
+  const cut = [...latest.matchAll(BREAK)].at(-1);
+  let last = latest;
+  if (cut !== undefined) {
+    const at = cut.index + cut[0].length;
+    last = latest.slice(at);
+    const word = latest.slice(0, cut.index).split(/\s/).at(-1) ?? "";
+    const sure = /^\p{Lu}/u.test(last) && (cut[0][0] !== "." || (word.length >= 3 && !word.includes(".")));
+    if (!sure) return false;
+  }
+  return ASKS_FOR_MAX.test(last.replace(/\s+/g, " ").trim());
 }
 export type EscalationLaunch = Readonly<{ model: string } | { effort: "max" }>;
 export type EscalationContext = { host: HostTool; wrapper: string; ownerWords: readonly string[]; listing?: readonly string[]; escalated: boolean };

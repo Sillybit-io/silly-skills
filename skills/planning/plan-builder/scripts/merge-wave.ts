@@ -70,7 +70,10 @@ check, a failed check, a landed commit whose receipt was refused, or a blocked
 child's work that cannot be handed over whole, which stays in the slot the
 reason names. A file system failure before the first write, such as a
 temporary directory that cannot be made, is such a refusal too: the reason
-names the slot and says nothing was applied. A cherry-pick or a handoff apply that fails after a write says
+names the slot and says nothing was applied. Any other stop after the run
+read a blocked child's result and before its handoff, a first wave state save
+that fails included, adds a CHECKPOINT line for that todo that names its slot
+and its commit and says nothing of it was applied. A cherry-pick or a handoff apply that fails after a write says
 the main checkout may hold part of the work and names every path; nothing is
 undone, and a retry is refused while those paths hold changes. A handoff whose
 wave state cannot be saved afterwards says the main checkout already holds the
@@ -519,9 +522,20 @@ function land(ctx: Context, state: Validator.WaveState, todo: Validator.Todo, sh
   return null;
 }
 
+/** The reason a blocked child wrote, on one line. */
+const blockedReason = (ctx: Context, id: string): string => (childFile(ctx, id, "blocked") ?? "").replace(/\s+/g, " ").trim() || "the child is blocked";
+
+/** The CHECKPOINT of a blocked todo whose handoff the merge did not reach: where it stopped, where the work stays, and that none of it was applied. */
+function keptLine(ctx: Context, state: Validator.WaveState, id: string, at: string | null, error: string | null): string {
+  const { slot, commit } = state.todos[id];
+  const where = slot === null ? "where the child left it, as the wave state names no slot" : `in slot ${slot}`;
+  const work = commit === null ? `it made no commit, and its edits stay ${where}` : `its commit ${commit} stays ${where}`;
+  return `CHECKPOINT ${id}: ${blockedReason(ctx, id)}; the merge stopped${at === null ? "" : ` at ${at}`} before its handoff${error === null ? "" : `: ${error}`}; ${work}; nothing of it was applied`;
+}
+
 /** A blocked child whose work is whole: it is left uncommitted, the todo failed, the wave serial. Otherwise, or when that state cannot be saved, a CHECKPOINT changes neither. */
 function fallBack(ctx: Context, state: Validator.WaveState, todo: Validator.Todo): Outcome {
-  const reason = (childFile(ctx, todo.id, "blocked") ?? "").replace(/\s+/g, " ").trim() || "the child is blocked";
+  const reason = blockedReason(ctx, todo.id);
   const entry = state.todos[todo.id];
   const handed = entry.commit === null ? handOff(ctx, todo, entry.slot) : handCommit(ctx, todo, entry.commit, entry.slot);
   if (handed.kind === "stop") return { kind: "checkpoint", lines: [`CHECKPOINT ${todo.id}: ${reason}; ${handed.text}`] };
@@ -582,32 +596,48 @@ function run(v: V, args: Args, write: (text: string) => void): number {
   const ctx = load(v, args);
   const { wave, todos } = orderTodos(ctx, args.todos);
   const state = startState(ctx, wave);
-  // Before anything is applied or written: only the first listed todo without a receipt may be a landed one.
-  const order = ctx.plan.waves.find((w) => w.wave === wave)?.todos ?? [];
-  const first = todos.find((t) => !ctx.passed.has(t.id))?.id;
-  const stuck = landedBefore(ctx, state, order, first);
-  if (stuck !== null) {
-    write(`CHECKPOINT ${stuck}: the wave state holds it as ${state.todos[stuck].status} without its pass receipt; merge it first, with --todos ${stuck}, before ${todos.map((t) => t.id).join(",")}`);
-    return 2;
-  }
   for (const t of todos) if (!ctx.passed.has(t.id)) ingest(ctx, state, t.id);
-  writeState(ctx, state);
-  for (let i = 0; i < todos.length; i++) {
-    const todo = todos[i];
-    // A todo that passed, in this wave or serially after a fallback, is done.
-    if (ctx.passed.has(todo.id)) continue;
-    const outcome = mergeOne(
-      ctx,
-      state,
-      todo,
-      args,
-      todos.slice(i + 1).map((t) => t.id),
-    );
-    for (const line of outcome.lines) write(line);
-    if (outcome.kind === "fallback") return 1;
-    if (outcome.kind === "checkpoint") return 2;
+  // From the first read of a blocked result until its own handoff reports, every stop names where that todo's work stays.
+  const waiting = new Set(todos.filter((t) => !ctx.passed.has(t.id) && state.todos[t.id].status === "blocked").map((t) => t.id));
+  let at: string | null = null;
+  const stop = (lines: string[], error: string | null = null): number => {
+    for (const line of [...lines, ...[...waiting].map((id) => keptLine(ctx, state, id, at, error))]) write(line);
+    return 2;
+  };
+  try {
+    // Before anything is applied or written: only the first listed todo without a receipt may be a landed one.
+    const order = ctx.plan.waves.find((w) => w.wave === wave)?.todos ?? [];
+    const first = todos.find((t) => !ctx.passed.has(t.id))?.id;
+    const stuck = landedBefore(ctx, state, order, first);
+    if (stuck !== null) {
+      at = stuck;
+      return stop([`CHECKPOINT ${stuck}: the wave state holds it as ${state.todos[stuck].status} without its pass receipt; merge it first, with --todos ${stuck}, before ${todos.map((t) => t.id).join(",")}`]);
+    }
+    writeState(ctx, state);
+    for (let i = 0; i < todos.length; i++) {
+      const todo = todos[i];
+      // A todo that passed, in this wave or serially after a fallback, is done.
+      if (ctx.passed.has(todo.id)) continue;
+      // A blocked todo's own handoff reports every end it meets, its slot and commit included.
+      waiting.delete(todo.id);
+      at = todo.id;
+      const outcome = mergeOne(
+        ctx,
+        state,
+        todo,
+        args,
+        todos.slice(i + 1).map((t) => t.id),
+      );
+      if (outcome.kind === "checkpoint") return stop(outcome.lines);
+      for (const line of outcome.lines) write(line);
+      if (outcome.kind === "fallback") return 1;
+    }
+    return 0;
+  } catch (error) {
+    if (waiting.size === 0) throw error;
+    // Nothing of a waiting todo was applied yet, so a failure of any kind, the first wave state save included, keeps its work where it is.
+    return stop([], thrown(error));
   }
-  return 0;
 }
 
 /** Runs the merge with git's repository variables dropped, so every git call, the receipt command's in-process ones included, reads the checkout at `--root`. */

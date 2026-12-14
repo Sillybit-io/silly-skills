@@ -3396,8 +3396,26 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
     // A semicolon joins clauses of one sentence, so the clause before it stays part of the last sentence.
     for (const words of ["If it is cheap; review at max.", "Only if it is cheap; review at max", "Hold off unless the cost is low;\nreview at max."]) asksAgain([`fix bug: ${REPORT} ${words}`]);
     // The deeper-pass condition, the one the escalation step already knows to hold, still grants, wrapped or not.
-    for (const words of ["If the reviewer asks for a deeper pass, review at max.", "Yes, if the review wants a deeper pass, run one more review at max.", "If the review needs a deeper pass,\nreview\nat max.", `fix bug: ${REPORT}\n${MAX_REPLY}\n`, `fix bug: ${REPORT} The cost is fine. Review at max.`])
+    for (const words of ["If the reviewer asks for a deeper pass, review at max.", "Yes, if the review wants a deeper pass, run one more review at max.", "If the review needs a deeper pass,\nreview\nat max.", `fix bug: ${REPORT}\nReview at max\n`, `fix bug: ${REPORT} The cost is fine. Review at max.`])
       expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
+  });
+
+  test("consent: C1, a break before the last sentence that may sit inside one sentence asks again", () => {
+    // A period also ends an abbreviation, so an example it introduces is not an order: each unsure break asks again, whatever the abbreviation.
+    const unsure = [
+      "Use something cheaper, e.g. review at max.", // a word with another period in it
+      "Use something cheaper, e.g. Review at max.",
+      "Use something cheaper, eg. Review at max.", // a word of two characters
+      "Pick a stronger pass, cf. Review at max.",
+      "Try the usual checks, etc. review at max.", // the next sentence starts in lower case
+      "Wait...\nReview at max.", // an ellipsis
+      "Is it cheap? review at max.", // the same after a question mark or an exclamation mark
+      "Thanks! review at max",
+      `${REPORT}\n${MAX_REPLY}\n`,
+    ];
+    for (const words of unsure) asksAgain([`fix bug: ${words}`]);
+    // A sure break still leaves a genuine final instruction its permission.
+    for (const words of [`fix bug: ${REPORT} If the review needs a deeper pass, ${MAX_REPLY}.`, "Thanks! Review at max.", "Is it cheap enough? Review at max.", "The usual checks pass. Review at max."]) expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
   });
 
   test("consent: C2, a request followed by a later owner message about something else asks again", () => {
