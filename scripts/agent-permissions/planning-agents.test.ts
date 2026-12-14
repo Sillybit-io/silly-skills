@@ -289,6 +289,29 @@ describe("planning agents: OpenCode mode and delegation", () => {
     }
   });
 
+  test("plan-builder's rules leave both wave scripts at ask, and each wrapper body names them", () => {
+    // The slot script can run the project's setup and both write worktrees or
+    // commits, so no shell rule may allow them; the host's ask covers them.
+    const fm = frontmatterOf("plan-builder", "opencode.md");
+    const commands = [
+      "bun .agents/skills/plan-builder/scripts/wave-slots.ts prepare docs/plans/x/x.md --count 2 --root .",
+      "bun .agents/skills/plan-builder/scripts/wave-slots.ts cleanup docs/plans/x/x.md --root .",
+      "bun .agents/skills/plan-builder/scripts/merge-wave.ts docs/plans/x/x.md --todos T1,T2 --root .",
+      "bun .agents/skills/plan-builder/scripts/merge-wave.ts docs/plans/x/x.md --todos T1 --root . --confirmed",
+    ];
+    for (const command of commands) {
+      expect({ command, effect: effect(fm.permissions, "shell", command) }).toEqual({ command, effect: "ask" });
+    }
+    // A rule that allowed them would be found.
+    const widened = [...fm.permissions, { action: "shell", resource: "bun */merge-wave.ts *", effect: "allow" }];
+    expect(effect(widened, "shell", commands[2])).toBe("allow");
+    for (const file of AGENT_WRAPPERS) {
+      const body = readWrapper("plan-builder", file);
+      const names = body.includes("`wave-slots.ts`") && body.includes("`merge-wave.ts`");
+      expect({ file, names }).toEqual({ file, names: true });
+    }
+  });
+
   test("plan-builder child launches no agent: each file states it", () => {
     // OpenCode's rules are per agent and cannot tell the coordinator from its
     // child, and a host may allow deeper launches, so the prompt holds the

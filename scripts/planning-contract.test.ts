@@ -41,6 +41,10 @@
  * their byte budget, and check the slop reference, the todo child's scan, the
  * order of step 3, and the NEVER line on hooks, each against a broken copy.
  *
+ * The `parallel waves` tests check that step 3 of plan-builder points to its
+ * parallel reference ahead of recovery, and that the reference's slot child
+ * task holds the `--slot` command and the override sentence.
+ *
  * The `quality config` tests check that plan-result-review weighs a weakened
  * lint, hook, or CI check as blocking and names those files as strict, and
  * that step 5 of plan-writer names `quality-gates` when a project lacks them.
@@ -695,6 +699,56 @@ function hookSkipGaps(text: string): string[] {
   const never = text.split("\n").filter((l) => l.startsWith("- NEVER "));
   return HOOK_SKIP_FORMS.filter((form) => !never.some((l) => l.includes(`\`${form}\``))).map((form) => `the NEVER list does not name \`${form}\``);
 }
+
+/** The step 3 bullet that sends the wave keys to the parallel reference. */
+const PARALLEL_POINTER = "- `receipt`, `ready`, or `parallel` set: follow [references/parallel.md](references/parallel.md).";
+
+/** Whether step 3 holds the parallel pointer ahead of its `recoveryRequired` bullet. */
+function parallelPointerGaps(text: string): string[] {
+  const step = workflowSteps(text).find((s) => s.number === 3);
+  if (!step) return ["no step 3"];
+  const lines = step.text.split("\n").map((l) => l.trim());
+  const pointer = lines.indexOf(PARALLEL_POINTER);
+  const recovery = lines.findIndex((l) => l.startsWith("- `recoveryRequired`"));
+  if (pointer < 0) return ["step 3 has no pointer to references/parallel.md"];
+  return recovery >= 0 && pointer > recovery ? ["step 3 lists the parallel pointer after the `recoveryRequired` bullet"] : [];
+}
+
+/** What the slot child's task text in the parallel reference lacks: the `--slot` command or the override sentence. */
+function slotTaskGaps(reference: string): string[] {
+  const start = reference.indexOf("## Slot child task");
+  if (start < 0) return ["no Slot child task section"];
+  const end = reference.indexOf("\n## ", start + 1);
+  const block = /```text\n([\s\S]*?)```/.exec(reference.slice(start, end < 0 ? undefined : end))?.[1];
+  if (block === undefined) return ["no task text"];
+  const gaps: string[] = [];
+  if (!block.includes("scripts/validate-plan.ts <plan> --todo T<n> --root <project> --slot <slot path>")) gaps.push("the task text has no --slot command");
+  if (!block.includes("What that command prints overrides the ordinary child rules.")) gaps.push("the task text has no override sentence");
+  return gaps;
+}
+
+describe("plan-builder: parallel waves", () => {
+  test("step 3 points to references/parallel.md ahead of recovery", () => {
+    expect(parallelPointerGaps(builderFile("SKILL.md"))).toEqual([]);
+  });
+
+  test("a copy without the pointer, or with it below recovery, is reported", () => {
+    const lines = builderFile("SKILL.md").split("\n");
+    const pointer = lines.findIndex((l) => l.trim() === PARALLEL_POINTER);
+    expect(pointer).toBeGreaterThan(-1);
+    const without = [...lines.slice(0, pointer), ...lines.slice(pointer + 1)];
+    expect(parallelPointerGaps(without.join("\n"))).toEqual(["step 3 has no pointer to references/parallel.md"]);
+    const moved = [...without.slice(0, pointer + 1), lines[pointer], ...without.slice(pointer + 1)];
+    expect(parallelPointerGaps(moved.join("\n"))).toEqual(["step 3 lists the parallel pointer after the `recoveryRequired` bullet"]);
+  });
+
+  test("the slot child's task text holds the --slot command and the override sentence", () => {
+    const reference = builderFile("references/parallel.md");
+    expect(slotTaskGaps(reference)).toEqual([]);
+    const broken = reference.replace(" --slot <slot path>", "").replace("What that command prints overrides the ordinary child rules.", "Follow the ordinary child rules.");
+    expect(slotTaskGaps(broken)).toEqual(["the task text has no --slot command", "the task text has no override sentence"]);
+  });
+});
 
 /** The links of a reference that point at a file of its own folder. */
 function ownFolderLinks(text: string, dir: string): string[] {
