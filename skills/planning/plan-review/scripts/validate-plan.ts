@@ -216,7 +216,7 @@ export type ValidationResult = {
   kept?: string;
   /** Only in resume mode: the todo whose commit the wave state holds as landed at HEAD without its receipt. */
   receipt?: string;
-  /** Only in resume mode: the todos of nextTodo's wave that a batch launched and no merge took in yet, so the coordinator merges them before any child starts. */
+  /** Only in resume mode: the unfinished todos of nextTodo's wave, or nextTodo alone in a serial wave, so the coordinator merges them before any child starts. */
   launched?: string[];
   exitCode: 0 | 1 | 2;
 };
@@ -946,6 +946,59 @@ function checkoutGit(dir: string, args: string[]): { code: number; out: Buffer }
   for (const name of REPOSITORY_ENV) delete env[name];
   const p = spawnSync("git", args, { cwd: dir, env, maxBuffer: 1024 * 1024 * 1024 });
   return { code: p.status ?? 1, out: p.stdout ?? Buffer.alloc(0) };
+}
+
+/** Git for the conversion check: the inherited configuration, system file included, as a wave script reads it, and the file system monitor off. */
+function conversionGit(root: string, args: string[]): { code: number; out: Buffer } {
+  const env: Record<string, string | undefined> = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  for (const name of REPOSITORY_ENV) delete env[name];
+  const p = spawnSync("git", ["-c", "core.fsmonitor=false", ...args], { cwd: root, env, maxBuffer: 1024 * 1024 * 1024 });
+  return { code: p.status ?? 1, out: p.stdout ?? Buffer.alloc(0) };
+}
+
+const FALSE_VALUES = new Set(["false", "no", "off", "0"]);
+
+/**
+ * The conversion check: a reason to refuse a parallel wave in the checkout at
+ * `root`, or null. It refuses when the git configuration holds a filter driver
+ * command, a conditional include, or per-worktree configuration, when HEAD's
+ * tree or the index holds a submodule, when the untracked list holds a nested
+ * repository, and when a git call it needs fails. It reads no attribute, and
+ * its git calls read the configuration, the index, HEAD's tree, and the
+ * directory listing, never a working file's content.
+ */
+export function conversionRefusal(root: string): string | null {
+  const config = conversionGit(root, ["config", "--list", "-z"]);
+  if (config.code !== 0) return "git could not list its configuration";
+  for (const entry of splitNul(config.out).map((e) => e.toString("utf8"))) {
+    const cut = entry.indexOf("\n");
+    const key = cut === -1 ? entry : entry.slice(0, cut);
+    const value = cut === -1 ? "true" : entry.slice(cut + 1);
+    const lower = key.toLowerCase();
+    if (/^filter\..+\.(clean|smudge|process)$/.test(lower)) return `the git configuration holds a filter driver command, ${key}`;
+    if (lower.startsWith("includeif.")) return `the git configuration holds a conditional include, ${key}`;
+    if (lower === "extensions.worktreeconfig" && !FALSE_VALUES.has(value.trim().toLowerCase())) return "the git configuration turns on per-worktree configuration, extensions.worktreeConfig";
+  }
+  const gitlink = (out: Buffer, where: string): string | null => {
+    for (const entry of splitNul(out).map((e) => e.toString("utf8"))) {
+      if (entry.startsWith("160000 ")) return `${where} holds a submodule, ${entry.slice(entry.indexOf("\t") + 1)}`;
+    }
+    return null;
+  };
+  const tree = conversionGit(root, ["ls-tree", "-r", "-z", "--full-tree", "HEAD"]);
+  if (tree.code !== 0) return "git could not list HEAD's tree";
+  const index = conversionGit(root, ["ls-files", "--stage", "-z"]);
+  if (index.code !== 0) return "git could not list the index";
+  const inTree = gitlink(tree.out, "HEAD's tree") ?? gitlink(index.out, "the index");
+  if (inTree) return inTree;
+  const untracked = conversionGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  if (untracked.code !== 0) return "git could not list the untracked paths";
+  // Git lists a nested repository as its directory, with a trailing slash, and never a plain file that way.
+  const nested = splitNul(untracked.out)
+    .map((e) => e.toString("utf8"))
+    .find((p) => p.endsWith("/"));
+  if (nested) return `the untracked list holds a nested repository, ${nested.slice(0, -1)}`;
+  return null;
 }
 
 /** True when the directory holds a `.git` entry, as a submodule checkout or a nested repository does. */
@@ -3086,7 +3139,7 @@ function pathsMeet(a: string, b: string): boolean {
 
 /** The paths that differ from HEAD in the checkout at `root`: staged, changed, deleted, or untracked. Null when git cannot say. */
 function changedPaths(root: string): string[] | null {
-  const status = git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
+  const status = git(root, ["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
   if (status.code !== 0) return null;
   return status.out
     .toString("utf8")
@@ -3137,8 +3190,12 @@ function waveKeys(plan: ParsedPlan, resume: ResumeOutcome, root: string, inGit: 
     else out.ready = entry.commit;
   }
 
-  // A batch whose children may have finished is merged before anything else, recovery and serial builds included.
-  const launched = ofWave && !ofWave.serial ? wave.todos.filter((id) => !passed.has(id) && ["running", "ready", "blocked"].includes(ofWave.todos[id]?.status ?? "")) : [];
+  // Unfinished wave work is merged before any child starts, recovery included; a serial wave names nextTodo alone, unless ready.
+  // A failed todo is not unfinished: its work, if any, is in the main checkout, and a recovery or an ordinary child finishes it.
+  const unfinished = (id: string): boolean => !passed.has(id) && id !== out.receipt && ["running", "ready", "blocked", "committed", "merged"].includes(ofWave?.todos[id]?.status ?? "");
+  let launched: string[] = [];
+  if (ofWave && !ofWave.serial) launched = wave.todos.filter(unfinished);
+  else if (ofWave?.serial && unfinished(next) && ofWave.todos[next]?.status !== "ready") launched = [next];
   if (launched.length > 0) {
     out.launched = order.filter((id) => launched.includes(id));
     return out;
@@ -3163,6 +3220,12 @@ function waveKeys(plan: ParsedPlan, resume: ResumeOutcome, root: string, inGit: 
       // A todo that reads what a sibling writes would see a different file in its slot.
       if (referencedPaths(todos[i]).some((p) => todos[j].owns.some((o) => pathsMeet(o, p)))) return out;
     }
+  }
+  // A git setup that can run a project command on a working file builds the wave serially, before the status below reads any file.
+  const refusal = conversionRefusal(root);
+  if (refusal !== null) {
+    out.gaps.push(`The git setup can run a project command on a working file, so the wave builds one todo at a time: ${refusal}`);
+    return out;
   }
   const changed = changedPaths(root);
   if (changed === null) return out;
@@ -3295,7 +3358,7 @@ export function slotRules(todo: Todo, slot: string, runDir: string): string {
     `- When you keep a slop hit, write the reason to \`${folder}/note\`.`,
     "- Record no receipt, not a block receipt either.",
     `- Reply \`TODO-RESULT: READY ${todo.id} (<sha>)\`.`,
-    `- When you cannot finish, write the reason to \`${folder}/blocked\` and reply \`TODO-RESULT: BLOCKED ${todo.id} (<reason>)\`. Leave your edits to the owned paths in the slot, and write the commit id to \`${folder}/commit\` when you committed them: the merge script hands them to the main checkout.`,
+    `- When you cannot finish, write the reason to \`${folder}/blocked\` and reply \`TODO-RESULT: BLOCKED ${todo.id} (<reason>)\`. Leave your edits to the owned paths in the slot. Commit all of them in one commit, or none, and write the commit id to \`${folder}/commit\` when you committed them: the merge script hands them to the main checkout.`,
   ].join("\n");
 }
 

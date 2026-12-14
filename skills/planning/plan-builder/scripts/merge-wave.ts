@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import type * as Validator from "../../plan-review/scripts/validate-plan.ts";
 import { main as recordMain } from "./record-receipt.ts";
-import { checkedSlot, resolveRunDir, writeInRun } from "./wave-slots.ts";
+import { checkedSlot, resolveRunDir, withoutRepositoryEnv, writeInRun } from "./wave-slots.ts";
 
 const VALIDATOR = resolve(dirname(import.meta.path), "../../plan-review/scripts/validate-plan.ts");
 
@@ -29,43 +29,61 @@ export const USAGE = `Usage: merge-wave <plan> --todos <T<n>,...> [--confirmed] 
 Takes the todos of one wave in todo order. For each, it reads what its slot
 child wrote under <run directory>/wave/T<n>/ and goes on from the wave state.
 
+Before a ready, blocked, or --confirmed todo, the validator's conversion check
+must find no filter driver command, conditional include, or per-worktree
+configuration in the git configuration, and no submodule or nested repository
+in the checkout; otherwise git could run a project command on a working file.
+
 A ready todo is checked first: its digest file must hold the todo's digest
 now, its checks must hold every required check id as passing, and its commit
-must stay inside the todo's Owns, touch no path with uncommitted changes in
-the main checkout, and apply cleanly. Then the commit is applied with
-git cherry-pick --no-commit and committed with its own message, with only its
-paths and the plan directory when git tracks it. The pass is recorded with the
-child's checks and note and --commit HEAD. It prints "MERGED T<n> <sha> seq <n>".
+must have one parent in the main checkout's history, stay inside the todo's
+Owns, touch no path with uncommitted changes in the main checkout, apply
+cleanly, and change no path that changed in the main checkout since the
+commit's parent, so no file-level merge runs. Then the
+commit is applied with git cherry-pick --no-commit and committed with its own
+message, with only its paths and the plan directory when git tracks it. The
+pass is recorded with the child's checks and note and --commit HEAD. It prints
+"MERGED T<n> <sha> seq <n>".
 
 A todo whose commit landed without its receipt is retried with --confirmed
-only: the owner confirms the landed commit first.
+only: the owner confirms the landed commit first. Before it applies anything,
+the run stops with "CHECKPOINT T<n>: <reason>" for a todo the wave state holds
+as committed or merged without its pass receipt, unless that todo is the first
+listed one without a receipt, so no sibling merges past it. It exits 2 and
+changes nothing when the wave state is another wave's and holds a todo as
+running, ready, blocked, committed, or merged without its pass receipt.
+
+A blocked child's work is handed over only when it is whole. With a reported
+commit: the wave state names its slot, the slot's HEAD is that commit, the
+slot holds no staged, changed, or untracked file, and the commit passes the
+commit checks above; then it is applied with git cherry-pick --no-commit.
+Without one: the slot's HEAD is in the main checkout's history, and its staged
+edits go to the index and the rest to the working files. The child's own
+checks and digest are not asked for.
 
 Exit 0: every todo is merged. Exit 1: "FALLBACK T<n>: <reason>"; the child was
-blocked or a hook refused the commit, its changes stay in the main checkout
-uncommitted, and the wave is marked serial. A blocked child without a commit
-hands over the uncommitted edits in its slot instead: its staged edits to the
-index and the rest to the working files. Exit 2: "CHECKPOINT T<n>: <reason>"
-with nothing applied, or a landed commit whose receipt was refused, or a
-blocked child's slot edits that cannot be handed over whole: the wave state
-names no slot, a changed path is outside Owns, a path names a filter, or they
-do not apply cleanly. Those edits stay in the slot. Exit 2 also follows a bad
-argument or an unreadable input.`;
+blocked or a hook refused the commit, all of its work is in the main checkout,
+uncommitted, the todo is held as failed, and the wave is marked serial. A
+later run prints FALLBACK for a failed todo and applies nothing. Exit 2:
+"CHECKPOINT T<n>: <reason>". A refusal applies nothing: a refused conversion
+check, a failed check, a landed commit whose receipt was refused, or a blocked
+child's work that cannot be handed over whole, which stays in the slot the
+reason names. A cherry-pick or a handoff apply that fails after a write says
+the main checkout may hold part of the work and names the paths; nothing is
+undone, and a retry is refused while those paths hold changes. A CHECKPOINT
+leaves the wave's serial flag and a blocked todo's status as they were. Exit 2
+also follows a bad argument or an unreadable input.`;
 
 type V = typeof Validator;
 type Args = { plan: string; root: string; todos: string[]; confirmed: boolean };
 type Context = { v: V; root: string; planRel: string; plan: Validator.ParsedPlan; runDir: string; passed: Set<string>; planDir: string };
 type Outcome = { kind: "merged" | "fallback" | "checkpoint"; lines: string[] };
 
-/** Git's variables that name one repository; dropped so git reads the checkout at the root. */
-const REPOSITORY_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX"];
-
 class Stop extends Error {}
 
-/** The environment of every git call: without the variables that name another repository or index, plus `extra`, such as a temporary index. */
+/** The environment of every git call: `main` has dropped the variables that name another repository or index; `extra` adds one, such as a temporary index. */
 function gitEnv(extra: Record<string, string>): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...process.env };
-  for (const name of REPOSITORY_ENV) delete env[name];
-  return Object.assign(env, extra);
+  return { ...process.env, ...extra };
 }
 
 /** Hooks and the file system monitor off, so git runs no project command. */
@@ -172,14 +190,23 @@ function writeState(ctx: Context, state: Validator.WaveState): void {
   if (refused !== null) throw new Stop(refused);
 }
 
-/** The wave state of this wave: the file's when it describes it, or a new one. A committed todo of another wave without its receipt stops the run. */
+/** The statuses of a todo whose work a batch started and no pass receipt finished yet. A failed todo is not one: its work is in the main checkout. */
+const UNFINISHED = ["running", "ready", "blocked", "committed", "merged"];
+
+/** The wave state of this wave: the file's when it describes it, or a new one. Another wave's state that holds an unfinished todo is never replaced. */
 function startState(ctx: Context, wave: number): Validator.WaveState {
   const read = ctx.v.readWaveState(ctx.runDir);
   if (read === "invalid") throw new Stop(`${ctx.v.waveStatePath(ctx.runDir)} is not a valid wave state`);
   if (read !== null && read.wave === wave) return read;
-  const open = read === null ? [] : Object.entries(read.todos).filter(([id, t]) => t.status === "committed" && !ctx.passed.has(id));
-  if (open.length > 0) throw new Stop(`wave ${read?.wave} still holds ${open[0][0]} as committed without its receipt`);
+  const open = read === null ? [] : Object.entries(read.todos).filter(([id, t]) => UNFINISHED.includes(t.status) && !ctx.passed.has(id));
+  if (open.length > 0) throw new Stop(`wave ${read?.wave} still holds ${open[0][0]} as ${open[0][1].status} without its pass receipt; merge that wave first`);
   return { wave, serial: false, todos: {} };
+}
+
+/** A todo the wave state holds as committed or merged without its receipt, other than `first`, the first listed todo without one: merging past it would leave its commit unrecorded. */
+function landedBefore(ctx: Context, state: Validator.WaveState, order: string[], first: string | undefined): string | null {
+  const ids = [...order.filter((id) => id in state.todos), ...Object.keys(state.todos).filter((id) => !order.includes(id))];
+  return ids.find((id) => id !== first && !ctx.passed.has(id) && ["committed", "merged"].includes(state.todos[id].status)) ?? null;
 }
 
 /** A file a slot child wrote, without its final newline, or null. */
@@ -242,7 +269,9 @@ function checkDigest(ctx: Context, todo: Validator.Todo): void {
 function commitPaths(ctx: Context, todo: Validator.Todo, sha: string): string[] {
   const parents = git(ctx.root, ["rev-list", "--parents", "-n", "1", `${sha}^{commit}`]);
   if (parents.code !== 0) throw new Stop(`the commit ${sha} does not exist`);
-  if (parents.out.trim().split(/\s+/).length !== 2) throw new Stop(`the commit ${sha} does not have exactly one parent`);
+  const ids = parents.out.trim().split(/\s+/);
+  if (ids.length !== 2) throw new Stop(`the commit ${sha} does not have exactly one parent`);
+  if (!inMainHistory(ctx, ids[1])) throw new Stop(`the commit's parent ${ids[1]} is not in the main checkout's history`);
   const diff = git(ctx.root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", `${sha}^`, sha]);
   if (diff.code !== 0) throw new Stop(`git cannot list the commit ${sha}: ${lastLine(diff.err)}`);
   const paths = nul(diff.out);
@@ -250,6 +279,13 @@ function commitPaths(ctx: Context, todo: Validator.Todo, sha: string): string[] 
   const outside = paths.filter((p) => !ownsPath(todo.owns, p));
   if (outside.length > 0) throw new Stop(`the commit changes ${outside.slice(0, 5).join(", ")}, outside Owns`);
   return paths;
+}
+
+/** True when the commit is an ancestor of the main checkout's HEAD, or HEAD itself. */
+function inMainHistory(ctx: Context, commit: string): boolean {
+  const p = git(ctx.root, ["merge-base", "--is-ancestor", commit, "HEAD"]);
+  if (p.code > 1) throw new Stop(`git cannot compare ${commit} with HEAD: ${lastLine(p.err)}`);
+  return p.code === 0;
 }
 
 function gitBytes(cwd: string, args: string[], extra: Record<string, string> = {}): { code: number; out: Buffer } {
@@ -273,54 +309,105 @@ function checkPatch(ctx: Context, patch: Buffer | null, mode: string[], refused:
   if (check.code !== 0) throw new Stop(`${refused}: ${lastLine(check.err)}`);
 }
 
-/** Stops when a commit path holds uncommitted changes in the main checkout, or when the commit does not apply cleanly there. */
+/**
+ * Stops when a commit path holds uncommitted changes in the main checkout, when the commit does not apply cleanly there,
+ * or when a commit path differs between the commit's parent and HEAD. The cherry-pick then takes each path whole, so no merge driver runs.
+ */
 function checkApplies(ctx: Context, sha: string, paths: string[]): void {
   checkClean(ctx, paths);
-  const patch = gitBytes(ctx.root, ["diff-tree", "-p", "--binary", "--full-index", "--no-renames", `${sha}^`, sha]);
+  const patch = gitBytes(ctx.root, ["diff-tree", "-p", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", `${sha}^`, sha]);
   checkPatch(ctx, patch.code === 0 ? patch.out : null, ["--index"], "the commit does not apply cleanly");
+  const moved = git(ctx.root, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", `${sha}^`, "HEAD", "--", ...paths.map((p) => `:(literal)${p}`)]);
+  if (moved.code !== 0) throw new Stop(`git cannot compare the commit's parent with HEAD: ${lastLine(moved.err)}`);
+  const changed = nul(moved.out);
+  if (changed.length > 0) throw new Stop(`${changed.slice(0, 5).join(", ")} changed in the main checkout since the commit's parent, and the merge runs no file-level merge`);
 }
 
-/** The paths, of those given, that name a filter: a `filter` attribute other than unspecified or unset. Null when git cannot say. */
-function filtered(cwd: string, paths: string[]): string[] | null {
-  if (paths.length === 0) return [];
-  const p = git(cwd, ["check-attr", "-z", "--stdin", "filter"], false, {}, Buffer.from(`${paths.join("\0")}\0`));
-  if (p.code !== 0) return null;
-  const fields = p.out.split("\0");
-  const named: string[] = [];
-  for (let i = 0; i + 2 < fields.length; i += 3) if (!["unspecified", "unset"].includes(fields[i + 2])) named.push(fields[i]);
-  return named;
+/** The reason the git setup can run a project command on a working file, from the validator's conversion check, or null. Asked before git reads or writes a working file for a todo. */
+function conversion(ctx: Context): string | null {
+  const refusal = ctx.v.conversionRefusal(ctx.root);
+  return refusal === null ? null : `the git setup can run a project command on a working file: ${refusal}`;
 }
 
-type HandOff = { kind: "applied" | "none" | "kept"; text: string };
+/** `applied` and `none` end in FALLBACK; `stop` is a CHECKPOINT, a refusal or a part-way failure, as its text says. */
+type HandOff = { kind: "applied" | "none" | "stop"; text: string };
 
-/**
- * A blocked child without a commit: the slot's staged layer goes to the main index, its working layer to the working files.
- * Owns and filters (project commands) are checked before anything is staged; otherwise the edits stay in the slot.
- */
+/** Slot reads take no optional lock, so git never writes the slot's index. */
+const SLOT_READS = { GIT_OPTIONAL_LOCKS: "0" };
+
+/** The slot's staged, changed, and untracked paths, read without writing to the slot. */
+function slotEdits(at: string): string[] {
+  const untracked = git(at, ["ls-files", "-z", "--others", "--exclude-standard"], false, SLOT_READS);
+  if (untracked.code !== 0) throw new Stop(`git cannot list the slot: ${lastLine(untracked.err)}`);
+  const staged = git(at, ["diff-index", "--cached", "-z", "--name-only", "--no-renames", "HEAD"], false, SLOT_READS);
+  const unstaged = git(at, ["diff-files", "-z", "--name-only", "--no-renames"], false, SLOT_READS);
+  if (staged.code !== 0 || unstaged.code !== 0) throw new Stop(`git cannot compare the slot: ${lastLine(`${staged.err}\n${unstaged.err}`)}`);
+  return [...new Set([...nul(staged.out), ...nul(unstaged.out), ...nul(untracked.out)])].sort();
+}
+
+function slotHead(at: string): string {
+  const p = git(at, ["rev-parse", "--verify", "HEAD^{commit}"], false, SLOT_READS);
+  if (p.code !== 0) throw new Stop(`git cannot read the slot's HEAD: ${lastLine(p.err)}`);
+  return p.out.trim();
+}
+
+const pathList = (paths: string[]): string => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? `, and ${paths.length - 5} more` : ""}`;
+
+/** The line of a write that failed part-way: nothing is undone, and a retry is refused while the paths hold changes. */
+const partWay = (what: string, layers: string, paths: string[]): HandOff => ({
+  kind: "stop",
+  text: `${what}; the main checkout's ${layers} may hold part of the work, on ${pathList(paths)}; nothing was undone, and a retry is refused while those paths hold changes`,
+});
+
+/** A blocked child's reported commit, applied only when it is all of the child's work; its own checks and digest are not asked for. */
+function handCommit(ctx: Context, todo: Validator.Todo, sha: string, k: number | null): HandOff {
+  const where = `its commit ${sha}${k === null ? "" : ` in slot ${k}`}`;
+  let paths: string[];
+  try {
+    const refused = conversion(ctx);
+    if (refused !== null) throw new Stop(refused);
+    if (k === null) throw new Stop("the wave state names no slot");
+    const slot = checkedSlot(ctx.root, ctx.runDir, k);
+    if ("error" in slot) throw new Stop(slot.error);
+    const full = git(ctx.root, ["rev-parse", "--verify", `${sha}^{commit}`]);
+    if (full.code !== 0) throw new Stop(`the commit ${sha} does not exist`);
+    const at = slotHead(slot.path);
+    if (at !== full.out.trim()) throw new Stop(`the slot's HEAD is ${at}, not the reported commit`);
+    const edits = slotEdits(slot.path);
+    if (edits.length > 0) throw new Stop(`the slot also holds uncommitted edits: ${pathList(edits)}`);
+    paths = commitPaths(ctx, todo, sha);
+    checkApplies(ctx, sha, paths);
+  } catch (error) {
+    if (!(error instanceof Stop)) throw error;
+    return { kind: "stop", text: `${where} was not applied: ${error.message}` };
+  }
+  const pick = git(ctx.root, ["cherry-pick", "--no-commit", sha]);
+  if (pick.code !== 0) return partWay(`git cherry-pick --no-commit of ${where.slice("its ".length)} failed: ${lastLine(pick.err)}`, "index and working files", paths);
+  return { kind: "applied", text: "its changes stay in the main checkout, uncommitted" };
+}
+
+/** A blocked child without a commit, when the slot's HEAD is in the main checkout's history: its staged layer goes to the main index, its working layer to the working files. */
 function handOff(ctx: Context, todo: Validator.Todo, k: number | null): HandOff {
-  const keep = (why: string): HandOff => ({ kind: "kept", text: `it made no commit, and its edits stay ${k === null ? "where it left them" : `in slot ${k}`}: ${why}` });
+  const keep = (why: string): HandOff => ({ kind: "stop", text: `it made no commit, and its edits stay ${k === null ? "where it left them" : `in slot ${k}`}: ${why}` });
+  const refused = conversion(ctx);
+  if (refused !== null) return keep(refused);
   if (k === null) return keep("the wave state names no slot");
   const slot = checkedSlot(ctx.root, ctx.runDir, k);
   if ("error" in slot) return keep(slot.error);
   const at = slot.path;
-  const reads = { GIT_OPTIONAL_LOCKS: "0" };
-  // Listing the paths reads no file contents, so it runs no filter.
-  const tracked = git(at, ["ls-files", "-z"], false, reads);
-  const untracked = git(at, ["ls-files", "-z", "--others", "--exclude-standard"], false, reads);
-  if (tracked.code !== 0 || untracked.code !== 0) return keep(`git cannot list the slot: ${lastLine(`${tracked.err}\n${untracked.err}`)}`);
-  const slotFilters = filtered(at, [...nul(tracked.out), ...nul(untracked.out)]);
-  if (slotFilters === null) return keep("git check-attr failed in the slot");
-  if (slotFilters.length > 0) return keep(`${slotFilters.slice(0, 5).join(", ")} names a filter, which the handoff never runs`);
-  const staged = git(at, ["diff-index", "--cached", "-z", "--name-only", "--no-renames", "HEAD"], false, reads);
-  const unstaged = git(at, ["diff-files", "-z", "--name-only", "--no-renames"], false, reads);
-  if (staged.code !== 0 || unstaged.code !== 0) return keep(`git cannot compare the slot: ${lastLine(`${staged.err}\n${unstaged.err}`)}`);
-  const paths = [...new Set([...nul(staged.out), ...nul(unstaged.out), ...nul(untracked.out)])].sort();
+  const reads = SLOT_READS;
+  let paths: string[];
+  try {
+    const top = slotHead(at);
+    if (!inMainHistory(ctx, top)) return { kind: "stop", text: `it reported no commit, but slot ${k} holds commit ${top}, which is not in the main checkout's history; its work stays in slot ${k}` };
+    paths = slotEdits(at);
+  } catch (error) {
+    if (!(error instanceof Stop)) throw error;
+    return keep(error.message);
+  }
   if (paths.length === 0) return { kind: "none", text: "it made no commit and left no edits in its slot" };
   const outside = paths.filter((p) => !ownsPath(todo.owns, p));
   if (outside.length > 0) return keep(`${outside.slice(0, 5).join(", ")} outside Owns`);
-  const mainFilters = filtered(ctx.root, paths);
-  if (mainFilters === null) return keep("git check-attr failed in the main checkout");
-  if (mainFilters.length > 0) return keep(`${mainFilters.slice(0, 5).join(", ")} names a filter in the main checkout, which the handoff never runs`);
   const temp = mkdtempSync(join(tmpdir(), "merge-wave-"));
   try {
     // The working layer is read through a copy of the slot's index, so the slot's own index stays as it is.
@@ -330,8 +417,9 @@ function handOff(ctx: Context, todo: Validator.Todo, k: number | null): HandOff 
     copyFileSync(indexFile.out.trim(), copy.GIT_INDEX_FILE);
     const add = git(at, ["add", "-A", "--", ...paths.map((p) => `:(literal)${p}`)], false, copy);
     if (add.code !== 0) return keep(lastLine(add.err));
-    const index = gitBytes(at, ["diff-index", "--cached", "-p", "--binary", "--full-index", "--no-renames", "HEAD"], reads);
-    const files = gitBytes(at, ["diff-index", "--cached", "-p", "--binary", "--full-index", "--no-renames", "HEAD"], copy);
+    const patch = ["diff-index", "--cached", "-p", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD"];
+    const index = gitBytes(at, patch, reads);
+    const files = gitBytes(at, patch, copy);
     if (index.code !== 0 || files.code !== 0) return keep("git cannot read its edits");
     try {
       checkClean(ctx, paths);
@@ -341,11 +429,14 @@ function handOff(ctx: Context, todo: Validator.Todo, k: number | null): HandOff 
       if (!(error instanceof Stop)) throw error;
       return keep(error.message);
     }
-    // git apply is all or nothing, so a refused first apply leaves the main checkout as it was.
+    // git apply --cached writes the index whole or not at all, so a refused first apply leaves the main checkout as it was.
     const toIndex = index.out.length === 0 ? null : git(ctx.root, ["apply", "--cached", "-"], false, {}, index.out);
     if (toIndex !== null && toIndex.code !== 0) return keep(`git apply --cached failed: ${lastLine(toIndex.err)}`);
     const toFiles = files.out.length === 0 ? null : git(ctx.root, ["apply", "-"], false, {}, files.out);
-    if (toFiles !== null && toFiles.code !== 0) return keep(`git apply failed: ${lastLine(toFiles.err)}; the main checkout's index already holds its staged edits`);
+    if (toFiles !== null && toFiles.code !== 0) {
+      const after = toIndex === null ? "" : " after its staged edits reached the index";
+      return partWay(`git apply of its working edits in slot ${k} failed${after}: ${lastLine(toFiles.err)}`, "index and working files", paths);
+    }
     return { kind: "applied", text: `its edits in slot ${k} stay in the main checkout, uncommitted` };
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -414,45 +505,37 @@ function land(ctx: Context, state: Validator.WaveState, todo: Validator.Todo, sh
   return null;
 }
 
-/** A blocked child: its commit, when it made one that checks out, or else its uncommitted edits in its slot, are applied and left uncommitted; the wave turns serial. Edits that cannot be handed over whole stay in the slot, and the merge stops for the owner. */
+/** A blocked child whose work is whole: it is left uncommitted, the todo failed, the wave serial. Otherwise a CHECKPOINT changes neither. */
 function fallBack(ctx: Context, state: Validator.WaveState, todo: Validator.Todo): Outcome {
   const reason = (childFile(ctx, todo.id, "blocked") ?? "").replace(/\s+/g, " ").trim() || "the child is blocked";
-  const sha = state.todos[todo.id].commit;
-  let applied = "";
-  if (sha === null) {
-    const handed = handOff(ctx, todo, state.todos[todo.id].slot);
-    if (handed.kind === "kept") return { kind: "checkpoint", lines: [`CHECKPOINT ${todo.id}: ${reason}; ${handed.text}`] };
-    applied = handed.text;
-  } else {
-    try {
-      checkApplies(ctx, sha, commitPaths(ctx, todo, sha));
-      const pick = git(ctx.root, ["cherry-pick", "--no-commit", sha]);
-      applied = pick.code === 0 ? "its changes stay in the main checkout, uncommitted" : `git cherry-pick --no-commit failed: ${lastLine(pick.err)}`;
-    } catch (error) {
-      if (!(error instanceof Stop)) throw error;
-      applied = `its commit was not applied: ${error.message}`;
-    }
-  }
+  const entry = state.todos[todo.id];
+  const handed = entry.commit === null ? handOff(ctx, todo, entry.slot) : handCommit(ctx, todo, entry.commit, entry.slot);
+  if (handed.kind === "stop") return { kind: "checkpoint", lines: [`CHECKPOINT ${todo.id}: ${reason}; ${handed.text}`] };
+  state.todos[todo.id] = { ...entry, status: "failed" };
   state.serial = true;
   writeState(ctx, state);
-  return { kind: "fallback", lines: [`FALLBACK ${todo.id}: ${reason}; ${applied}`] };
+  return { kind: "fallback", lines: [`FALLBACK ${todo.id}: ${reason}; ${handed.text}`] };
 }
 
 function mergeOne(ctx: Context, state: Validator.WaveState, todo: Validator.Todo, args: Args, rest: string[]): Outcome {
   const entry = state.todos[todo.id];
-  // A second run finds the changes already applied, so checkApplies leaves them alone.
   if (entry.status === "blocked") return fallBack(ctx, state, todo);
-  if (entry.status === "failed") return { kind: "fallback", lines: [`FALLBACK ${todo.id}: its commit was refused earlier; its changes stay in the main checkout`] };
+  if (entry.status === "failed") return { kind: "fallback", lines: [`FALLBACK ${todo.id}: its work was left in the main checkout earlier, uncommitted`] };
   if (entry.status === "running") return { kind: "checkpoint", lines: [`CHECKPOINT ${todo.id}: its child wrote neither a commit nor blocked`] };
   if (entry.status === "merged") return { kind: "checkpoint", lines: [`CHECKPOINT ${todo.id}: the wave state holds it as merged, but it has no pass receipt`] };
   if (entry.status === "committed") {
     // The commit landed and its receipt did not: only the owner's yes retries the receipt, and the commit is never made again.
     if (entry.landed !== head(ctx)) return { kind: "checkpoint", lines: [`CHECKPOINT ${todo.id}: its landed commit ${entry.landed} is no longer HEAD`] };
     if (!args.confirmed) return landedCheckpoint(ctx, todo, rest, entry.landed, "the commit landed without its receipt; the owner confirms it before the receipt is retried");
+    // The receipt command reads the working files.
+    const refused = conversion(ctx);
+    if (refused !== null) return landedCheckpoint(ctx, todo, rest, entry.landed, refused);
     return record(ctx, state, todo, rest);
   }
   const sha = entry.commit as string;
   try {
+    const refused = conversion(ctx);
+    if (refused !== null) throw new Stop(refused);
     checkDigest(ctx, todo);
     childChecks(ctx, todo);
     checkApplies(ctx, sha, commitPaths(ctx, todo, sha));
@@ -475,6 +558,14 @@ function run(v: V, args: Args, write: (text: string) => void): number {
   const ctx = load(v, args);
   const { wave, todos } = orderTodos(ctx, args.todos);
   const state = startState(ctx, wave);
+  // Before anything is applied or written: only the first listed todo without a receipt may be a landed one.
+  const order = ctx.plan.waves.find((w) => w.wave === wave)?.todos ?? [];
+  const first = todos.find((t) => !ctx.passed.has(t.id))?.id;
+  const stuck = landedBefore(ctx, state, order, first);
+  if (stuck !== null) {
+    write(`CHECKPOINT ${stuck}: the wave state holds it as ${state.todos[stuck].status} without its pass receipt; merge it first, with --todos ${stuck}, before ${todos.map((t) => t.id).join(",")}`);
+    return 2;
+  }
   for (const t of todos) if (!ctx.passed.has(t.id)) ingest(ctx, state, t.id);
   writeState(ctx, state);
   for (let i = 0; i < todos.length; i++) {
@@ -495,7 +586,12 @@ function run(v: V, args: Args, write: (text: string) => void): number {
   return 0;
 }
 
+/** Runs the merge with git's repository variables dropped, so every git call, the receipt command's in-process ones included, reads the checkout at `--root`. */
 export function main(argv: string[], write: (text: string) => void = (t) => console.log(t)): number {
+  return withoutRepositoryEnv(() => runCommand(argv, write));
+}
+
+function runCommand(argv: string[], write: (text: string) => void): number {
   const args = parseArgs(argv);
   if (args === "help") {
     write(USAGE);
@@ -510,8 +606,8 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
     return 2;
   }
   const v: V = require(VALIDATOR);
-  if (typeof v.readWaveState !== "function") {
-    write(`error: the plan-review skill beside this skill is older than 4.4.0 (${VALIDATOR}); update the planning skills together`);
+  if (typeof v.readWaveState !== "function" || typeof v.conversionRefusal !== "function") {
+    write(`error: the plan-review skill beside this skill is older than 5.0.0 and lacks the conversion check, conversionRefusal (${VALIDATOR}); update the planning skills together`);
     return 2;
   }
   try {

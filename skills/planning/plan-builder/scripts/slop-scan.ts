@@ -79,7 +79,8 @@ const MAX_HITS = 12;
 const DIFF_BUDGET = 1000;
 const LOCKFILES = new Set(["bun.lock", "bun.lockb", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "uv.lock", "poetry.lock", "Cargo.lock", "go.sum", "Package.resolved"]);
 const KEY_EXTENSIONS = new Set([".pem", ".key", ".p12", ".pfx"]);
-const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1" };
+/** The environment of a git call, built at each call, so it reads `process.env` as the caller left it. */
+const gitEnv = (): Record<string, string | undefined> => ({ ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1" });
 
 /** Code inside a string, from `open` to the `close` that ends it at depth 0; `nest` counts the depth. A `literal` mark is text, not an opening. */
 type Interp = { open: string; close: string; nest: [string, string]; literal?: string };
@@ -524,7 +525,7 @@ function currentPaths(ctx: Context, includes: string[]): string[] {
     }
   };
   if (ctx.inGit) {
-    const p = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: ctx.root, env: GIT_ENV, maxBuffer: 1024 * 1024 * 1024 });
+    const p = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: ctx.root, env: gitEnv(), maxBuffer: 1024 * 1024 * 1024 });
     if (p.status !== 0) throw new ScanError("git ls-files failed");
     const skipped = /could not open directory '([^']*)'/.exec(p.stderr?.toString() ?? "");
     if (skipped !== null) throw new ScanError(`cannot read ${printable(skipped[1])}: git could not open the directory`);
@@ -542,7 +543,7 @@ function currentPaths(ctx: Context, includes: string[]): string[] {
 function gitDiff(root: string, flags: string[], left: string, current: Buffer | null): string {
   const p = spawnSync("git", ["diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", ...flags, "--", left, current === null ? "/dev/null" : "-"], {
     cwd: root,
-    env: GIT_ENV,
+    env: gitEnv(),
     input: current ?? undefined,
     maxBuffer: 1024 * 1024 * 1024,
   });

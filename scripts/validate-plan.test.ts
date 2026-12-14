@@ -6,7 +6,7 @@
  * plan-builder's capture helper, so the two implementations check each other.
  */
 
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -17,6 +17,7 @@ import {
   amendRefusal,
   canonicalJson,
   canonicalSpecDigest,
+  conversionRefusal,
   FORMAT_1_MESSAGE,
   filePathWords,
   ownsEntriesOverlap,
@@ -54,13 +55,28 @@ function tempDir(): string {
   return dir;
 }
 
+/** Git's global and system configuration point at nothing, so a filter driver of the machine's own configuration reaches no fixture. */
+const NO_HOST_CONFIG = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+
+// The validator runs in-process and the CLI inherits the environment, so the test process itself drops the host configuration, and gets it back after the suite.
+const hostConfig = Object.keys(NO_HOST_CONFIG).map((name) => [name, process.env[name]] as const);
+beforeAll(() => {
+  Object.assign(process.env, NO_HOST_CONFIG);
+});
+afterAll(() => {
+  for (const [name, value] of hostConfig) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
 const GIT_ENV = {
   ...process.env,
   GIT_AUTHOR_NAME: "Fixture",
   GIT_AUTHOR_EMAIL: "fixture@example.com",
   GIT_COMMITTER_NAME: "Fixture",
   GIT_COMMITTER_EMAIL: "fixture@example.com",
-  GIT_CONFIG_NOSYSTEM: "1",
+  ...NO_HOST_CONFIG,
 };
 
 function git(root: string, ...args: string[]): Buffer {
@@ -4967,10 +4983,11 @@ describe("parallel waves", () => {
     // Once HEAD moves on, the landed commit is no longer the one to record.
     write(s.root, "README.md", `${README}more\n`);
     git(s.root, "commit", "-q", "-am", "other");
-    expect("receipt" in resume(s.root)).toBe(false);
+    const moved = resume(s.root);
+    expect(["receipt" in moved, moved.launched]).toEqual([false, ["T1", "T2"]]);
   });
 
-  test("a launched batch not yet merged gives launched ahead of recovery, and no parallel; a serial wave or a merge gives none", () => {
+  test("a launched batch not yet merged gives launched ahead of recovery, and no parallel; a serial wave names nextTodo alone; another wave gives none", () => {
     const s = waveBuild(three());
     // prepare --todos recorded the batch; the children wrote their results, and the merge has not run.
     writeWaveState(s.root, { wave: 1, serial: false, todos: Object.fromEntries(["T1", "T2", "T3"].map((id, k) => [id, { slot: k + 1, status: "running" }])) });
@@ -4981,10 +4998,86 @@ describe("parallel waves", () => {
     writeFileSync(join(s.root, "src/cli.ts"), `${CLI}// unrecorded\n`);
     const drift = resume(s.root);
     expect([drift.recoveryRequired, drift.nextTodo, drift.launched, "parallel" in drift]).toEqual([true, "T1", ["T1", "T2", "T3"], false]);
-    writeWaveState(s.root, { wave: 1, serial: true, todos: { T1: { slot: 1, status: "running" } } });
-    expect("launched" in resume(s.root)).toBe(false);
+    writeWaveState(s.root, { wave: 1, serial: true, todos: { T1: { slot: 1, status: "running" }, T2: { slot: 2, status: "running" } } });
+    expect(resume(s.root).launched).toEqual(["T1"]);
     writeWaveState(s.root, { wave: 2, serial: false, todos: { T4: { slot: 1, status: "running" } } });
     expect("launched" in resume(s.root)).toBe(false);
+  });
+
+  const WAVE_KEYS = ["parallel", "ready", "kept", "receipt", "launched"];
+  /** The wave keys a resume JSON holds. */
+  const waveKeysOf = (result: Record<string, unknown>): string[] => WAVE_KEYS.filter((k) => k in result);
+  /** T<n>'s commit lands in the main checkout, as the merge makes it, without its receipt; the landed commit id. */
+  const land = (s: Scenario, id: string): string => {
+    write(s.root, fileOf(id), `export const part = "${id}";\n`);
+    git(s.root, "add", "--", fileOf(id));
+    git(s.root, "commit", "-q", "-m", `feat: part ${id}`);
+    return head(s.root);
+  };
+  /** Another commit moves HEAD past the landed one. */
+  const moveHead = (s: Scenario): void => {
+    write(s.root, "README.md", `${README}more\n`);
+    git(s.root, "commit", "-q", "-am", "other");
+  };
+
+  test("wave resume: R1, a committed todo whose landed commit is no longer HEAD is named first in launched, with no receipt and no parallel", () => {
+    const s = waveBuild(three());
+    const landed = land(s, "T1");
+    moveHead(s);
+    writeWaveState(s.root, { wave: 1, serial: false, todos: { T1: { slot: 1, status: "committed", commit: COMMIT, landed }, T2: { slot: 2, status: "ready", commit: COMMIT }, T3: { slot: 3, status: "running" } } });
+    const result = resume(s.root);
+    expect([result.nextTodo, result.launched, "receipt" in result, "parallel" in result]).toEqual(["T1", ["T1", "T2", "T3"], false, false]);
+    expect(compact(s.root)).toContain('"launched":["T1","T2","T3"]');
+  });
+
+  test("wave resume: R2, a merged todo without a pass receipt is named in launched, with no parallel", () => {
+    const s = waveBuild(three());
+    const landed = land(s, "T1");
+    writeWaveState(s.root, { wave: 1, serial: false, todos: { T1: { slot: 1, status: "merged", commit: COMMIT, landed } } });
+    const result = resume(s.root);
+    expect([result.nextTodo, result.launched, "parallel" in result]).toEqual(["T1", ["T1"], false]);
+  });
+
+  test("wave resume: R3, a serial wave whose nextTodo is blocked names nextTodo alone in launched", () => {
+    const s = waveBuild(three());
+    writeWaveState(s.root, { wave: 1, serial: true, todos: { T1: { slot: 1, status: "blocked" }, T2: { slot: 2, status: "running" } } });
+    const result = resume(s.root);
+    expect([result.nextTodo, result.launched, "parallel" in result]).toEqual(["T1", ["T1"], false]);
+  });
+
+  test("wave resume: R4, a serial wave whose nextTodo is running names nextTodo alone in launched", () => {
+    const s = waveBuild(three());
+    writeWaveState(s.root, { wave: 1, serial: true, todos: { T1: { slot: 1, status: "running" }, T2: { slot: 2, status: "ready", commit: COMMIT } } });
+    const result = resume(s.root);
+    expect([result.nextTodo, result.launched, "ready" in result, "parallel" in result]).toEqual(["T1", ["T1"], false, false]);
+  });
+
+  test("wave resume: R5, a serial wave whose nextTodo is committed after HEAD moved names nextTodo alone in launched", () => {
+    const s = waveBuild(three());
+    const landed = land(s, "T1");
+    moveHead(s);
+    writeWaveState(s.root, { wave: 1, serial: true, todos: { T1: { slot: 1, status: "committed", commit: COMMIT, landed }, T2: { slot: 2, status: "blocked" } } });
+    const result = resume(s.root);
+    expect([result.nextTodo, result.launched, "receipt" in result, "parallel" in result]).toEqual(["T1", ["T1"], false, false]);
+  });
+
+  test("wave resume: R6, a serial wave whose nextTodo failed with handed-over work gives no wave key and asks for recovery", () => {
+    const s = waveBuild(three());
+    // The merge handed the blocked child's work to the main checkout, uncommitted.
+    write(s.root, fileOf("T1"), 'export const part = "T1 partial";\n');
+    writeWaveState(s.root, { wave: 1, serial: true, todos: { T1: { slot: 1, status: "failed", commit: null } } });
+    const result = resume(s.root);
+    expect([result.nextTodo, result.recoveryRequired, waveKeysOf(result)]).toEqual(["T1", true, []]);
+  });
+
+  test("wave resume: R7, a serial wave whose nextTodo failed with nothing handed over gives no wave key and no recovery; once it passes, ready holds the sibling's commit", () => {
+    const s = waveBuild(three());
+    writeWaveState(s.root, { wave: 1, serial: true, todos: { T1: { slot: 1, status: "failed", commit: null }, T2: { slot: 2, status: "ready", commit: COMMIT } } });
+    const first = resume(s.root);
+    expect([first.resumeEligible, first.nextTodo, first.recoveryRequired, waveKeysOf(first)]).toEqual([true, "T1", false, []]);
+    passOne(s, "T1");
+    const after = resume(s.root);
+    expect([after.resumeEligible, after.nextTodo, after.recoveryRequired, after.ready, waveKeysOf(after)]).toEqual([true, "T2", false, COMMIT, ["ready"]]);
   });
 
   test("an invalid wave state gives no parallel and one advisory line", () => {
@@ -4996,6 +5089,61 @@ describe("parallel waves", () => {
     expect(result.resumeEligible).toBe(true);
     expect("parallel" in result).toBe(false);
     expect(result.gaps).toContain("The wave state in the run directory is not a valid wave state, so the wave builds one todo at a time");
+  });
+
+  const REFUSED = "The git setup can run a project command on a working file, so the wave builds one todo at a time: ";
+
+  test("no project command: X14, the check called alone with a filter driver, a modified file that names it, and a monitor hook returns a reason and runs neither; resume holds no parallel", () => {
+    const outside = tempDir();
+    const clean = join(outside, "clean-ran");
+    const monitor = join(outside, "monitor-ran");
+    const hook = join(outside, "monitor-hook");
+    writeFileSync(hook, `#!/bin/sh\ntouch '${monitor}'\nexit 1\n`, { mode: 0o755 });
+    const s = waveBuild(three(), {
+      beforeBaseline: (root) => {
+        write(root, ".gitattributes", "data.txt filter=host\n");
+        write(root, "data.txt", "aaaa\n");
+        git(root, "add", "--", ".gitattributes", "data.txt");
+        git(root, "commit", "-q", "-m", "data");
+        // The driver and the hook live in the fixture repository's own configuration.
+        git(root, "config", "filter.host.clean", `touch '${clean}' && cat`);
+        git(root, "config", "core.fsmonitor", hook);
+        // Same size, new bytes: git hashes the file through the filter to compare it.
+        write(root, "data.txt", "bbbb\n");
+      },
+    });
+    const markers = () => [existsSync(clean), existsSync(monitor)];
+    const reset = () => {
+      for (const m of [clean, monitor]) rmSync(m, { force: true });
+    };
+    // A plain git status in this fixture runs both.
+    reset();
+    git(s.root, "status", "--porcelain");
+    expect(markers()).toEqual([true, true]);
+    reset();
+    expect(conversionRefusal(s.root)).toBe("the git configuration holds a filter driver command, filter.host.clean");
+    expect(markers()).toEqual([false, false]);
+    // Resume's earlier reads may run the monitor, so no marker is asserted after it.
+    const result = resume(s.root);
+    expect([result.errors, result.resumeEligible, result.nextTodo, "parallel" in result]).toEqual([[], true, "T1", false]);
+    expect(result.gaps).toContain(`${REFUSED}the git configuration holds a filter driver command, filter.host.clean`);
+  });
+
+  test("no project command: X15, resume in a checkout that holds a submodule gives no parallel", () => {
+    const s = waveBuild(three(), {
+      beforeBaseline: (root) => {
+        const lib = tempDir();
+        git(lib, "init", "-q");
+        writeFileSync(join(lib, "engine.h"), "int engine_start(void);\n");
+        git(lib, "add", "-A");
+        git(lib, "commit", "-q", "-m", "engine");
+        git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib/engine");
+        git(root, "commit", "-q", "-m", "add the engine");
+      },
+    });
+    const result = resume(s.root);
+    expect([result.errors, result.resumeEligible, result.nextTodo, "parallel" in result]).toEqual([[], true, "T1", false]);
+    expect(result.gaps).toContain(`${REFUSED}HEAD's tree holds a submodule, lib/engine`);
   });
 
   test("--todo --slot prints the slot rules with the paths and the todo digest filled in", () => {

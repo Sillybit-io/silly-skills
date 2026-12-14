@@ -5,7 +5,7 @@
  * tests play each slot child by script: a commit in its own worktree and the
  * files the slot rules name. Every receipt comes from the real recorder.
  */
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,11 +25,29 @@ const BUILD = `${DIR}/p.build.md`;
 const RUN = "silly-skills/plan-builds/run";
 const APP = 'export function start(name: string): string {\n  return ["hello", name].join(" ");\n}\n';
 
-const GIT_ENV: Record<string, string | undefined> = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+/** Git's global and system configuration point at nothing, so a filter driver of the machine's own configuration reaches no fixture. */
+const NO_HOST_CONFIG = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+
+// resume calls the validator in-process, so the test process itself drops the host configuration, and gets it back after the suite.
+const hostConfig = Object.keys(NO_HOST_CONFIG).map((name) => [name, process.env[name]] as const);
+beforeAll(() => {
+  Object.assign(process.env, NO_HOST_CONFIG);
+});
+afterAll(() => {
+  for (const [name, value] of hostConfig) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
+const GIT_ENV: Record<string, string | undefined> = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", ...NO_HOST_CONFIG };
 for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete GIT_ENV[name];
 
 const dirs: string[] = [];
+/** Directories a test made read-only; they get their write bit back before the fixture is removed. */
+const locked: string[] = [];
 afterEach(() => {
+  while (locked.length > 0) chmodSync(locked.pop() as string, 0o755);
   while (dirs.length > 0) rmSync(dirs.pop() as string, { recursive: true, force: true });
 });
 
@@ -51,7 +69,10 @@ function bun(root: string, script: string, ...args: string[]): { code: number; o
   return { code: p.status ?? 1, out: `${p.stdout}${p.stderr}`.trim() };
 }
 
-const todoBlock = (id: string): string =>
+/** A todo's `Owns` entries, as the plan writes them, where a fixture names other ones than its own file. */
+type Owns = Partial<Record<string, string>>;
+
+const todoBlock = (id: string, owns: Owns = {}): string =>
   [
     `### ${id} — Part ${id}`,
     "",
@@ -61,7 +82,7 @@ const todoBlock = (id: string): string =>
     `- Closes gap: ${id === "T1" ? "G1" : "G2"}.`,
     "- Depends on: T0.",
     "- References: `src/app.ts:1-3`.",
-    `- Owns: \`src/${id.toLowerCase()}.ts\`.`,
+    `- Owns: ${owns[id] ?? `\`src/${id.toLowerCase()}.ts\``}.`,
     `- Acceptance: \`bun test\` passes for ${id}.`,
     "- QA scenario: happy — it works; failure — an empty name.",
     "- Strict: no.",
@@ -69,7 +90,7 @@ const todoBlock = (id: string): string =>
     "",
   ].join("\n");
 
-const planText = (): string => `---
+const planText = (owns: Owns = {}): string => `---
 title: Fixture plan
 request: "Add three parts."
 source: chat
@@ -165,7 +186,7 @@ Every todo starts with \`- [ ] Open\`.
 - Strict: no.
 - Commit: yes — \`docs(plans): add p plan\`.
 
-${["T1", "T2", "T3"].map(todoBlock).join("\n")}
+${["T1", "T2", "T3"].map((id) => todoBlock(id, owns)).join("\n")}
 ## Final verification wave
 
 ### F1 — Plan compliance
@@ -214,7 +235,7 @@ const evidenceText = (): string => {
 type Fixture = { root: string; runDir: string };
 
 /** A reviewed plan with its baseline and T0's pass. `beforeT0` runs before T0's receipt, so its changes are recorded. */
-function fixture(beforeT0: (root: string) => void = () => {}): Fixture {
+function fixture(beforeT0: (root: string) => void = () => {}, owns: Owns = {}): Fixture {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "merge-wave-")));
   dirs.push(root);
   git(root, "init", "-q", "-b", "main");
@@ -222,7 +243,7 @@ function fixture(beforeT0: (root: string) => void = () => {}): Fixture {
   write(root, "README.md", "# Fixture\n");
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "baseline");
-  const text = planText();
+  const text = planText(owns);
   write(root, PLAN, text);
   write(root, `${DIR}/p.evidence-index.md`, evidenceText());
   const spec = canonicalSpecDigest(text, read(root, `${DIR}/p.evidence-index.md`));
@@ -277,8 +298,11 @@ function fixture(beforeT0: (root: string) => void = () => {}): Fixture {
 const checkOf = (id: string) => ({ id, command: "bun test", exit: 0, observed: "1 pass" });
 const checkArgs = (ids: string[]): string[] => ids.flatMap((id) => ["--check", JSON.stringify(checkOf(id))]);
 const CHECK_IDS = ["acceptance", "qa:happy", "qa:failure"];
+/** How a merge names a refused conversion check, ahead of the validator's reason. */
+const REFUSED = "the git setup can run a project command on a working file: ";
 
-type Child = { files?: Record<string, string>; blocked?: string; digest?: boolean; commit?: boolean };
+/** `failing` names a check the child recorded with exit 1. */
+type Child = { files?: Record<string, string>; blocked?: string; digest?: boolean; commit?: boolean; failing?: string };
 
 /** Plays one slot child: a commit in slot `slot`, then the files of the slot rules. Returns the commit, or "" when `commit: false` leaves the edits uncommitted. */
 function child(f: Fixture, slot: number, id: string, options: Child = {}): string {
@@ -293,7 +317,7 @@ function child(f: Fixture, slot: number, id: string, options: Child = {}): strin
   git(path, "add", "-A");
   git(path, "commit", "-q", "-m", `feat: part ${id}`);
   const sha = git(path, "rev-parse", "HEAD").trim();
-  for (const c of CHECK_IDS) write(folder, `checks/${c.replace(":", ".")}`, `${JSON.stringify(checkOf(c))}\n`);
+  for (const c of CHECK_IDS) write(folder, `checks/${c.replace(":", ".")}`, `${JSON.stringify(c === options.failing ? { ...checkOf(c), exit: 1, observed: "1 fail" } : checkOf(c))}\n`);
   write(folder, "commit", `${sha}\n`);
   if (options.digest !== false) write(folder, "digest", `${todoDigest(parsePlan(read(f.root, PLAN)).todos.find((t) => t.id === id) as Todo)}\n`);
   if (options.blocked) write(folder, "blocked", `${options.blocked}\n`);
@@ -308,6 +332,8 @@ const resumeJson = (f: Fixture): string => JSON.stringify(JSON.parse(bun(f.root,
 /** What a CHECKPOINT must leave as it was: HEAD, the index, the worktree, and the build file. */
 const checkout = (f: Fixture) => ({ head: head(f), status: git(f.root, "status", "--porcelain=v1", "-z", "--untracked-files=all"), staged: git(f.root, "diff", "--cached", "--binary"), unstaged: git(f.root, "diff", "--binary"), build: read(f.root, BUILD) });
 const filesOf = (f: Fixture, sha: string): string[] => git(f.root, "diff-tree", "--no-commit-id", "-r", "--name-only", sha).trim().split("\n");
+/** The wave state that `wave-slots.ts prepare --todos T1,T2,T3` records before the children start. */
+const launchedBatch = (f: Fixture) => write(f.runDir, "wave/state.json", `${JSON.stringify({ wave: 1, serial: false, todos: Object.fromEntries(["T1", "T2", "T3"].map((id, k) => [id, { slot: k + 1, status: "running", commit: null, landed: null }])) })}\n`);
 
 describe("merge-wave", () => {
   test("happy: three todos merge into three commits in todo order, with three chained pass receipts", () => {
@@ -355,15 +381,16 @@ describe("merge-wave", () => {
 
   test("failure: a blocked second todo falls back with its changes uncommitted, keeps the third ready, and a later run merges the third", () => {
     const f = fixture();
+    launchedBatch(f);
     child(f, 1, "T1");
-    child(f, 2, "T2", { blocked: "qa:failure fails on an empty name" });
+    child(f, 2, "T2", { blocked: "qa:failure fails on an empty name", failing: "qa:failure" });
     const t3 = child(f, 3, "T3");
     const r = merge(f, "T1,T2,T3");
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/^MERGED T1 [0-9a-f]{40} seq 2\nFALLBACK T2: qa:failure fails on an empty name; its changes stay in the main checkout, uncommitted$/);
     expect(git(f.root, "status", "--porcelain", "--", "src")).toBe("A  src/t2.ts\n");
     const state = readWaveState(f.runDir);
-    expect(state).toMatchObject({ wave: 1, serial: true, todos: { T1: { status: "merged" }, T2: { status: "blocked" }, T3: { status: "ready", commit: t3, landed: null } } });
+    expect(state).toMatchObject({ wave: 1, serial: true, todos: { T1: { status: "merged" }, T2: { status: "failed" }, T3: { status: "ready", commit: t3, landed: null } } });
     expect(resumeJson(f)).not.toContain('"parallel"');
     expect(receipts(f).map((x) => `${x.todo} ${x.event}`)).toEqual(["T0 pass", "T1 pass"]);
 
@@ -383,9 +410,6 @@ describe("merge-wave", () => {
     expect(readWaveState(f.runDir)).toMatchObject({ serial: true, todos: { T3: { status: "merged", landed: head(f) } } });
   });
 
-  /** The wave state that `wave-slots.ts prepare --todos T1,T2,T3` records before the children start. */
-  const launchedBatch = (f: Fixture) => write(f.runDir, "wave/state.json", `${JSON.stringify({ wave: 1, serial: false, todos: Object.fromEntries(["T1", "T2", "T3"].map((id, k) => [id, { slot: k + 1, status: "running", commit: null, landed: null }])) })}\n`);
-
   test("failure: a blocked child that made no commit hands its uncommitted slot edits to the main checkout; recovery completes it, and the third merges later", () => {
     const f = fixture();
     launchedBatch(f);
@@ -401,7 +425,7 @@ describe("merge-wave", () => {
     expect(read(f.root, "src/t2.ts")).toBe(edit);
     // The slot keeps its own copy; nothing in it was changed or removed.
     expect(git(join(f.runDir, "slots/2"), "status", "--porcelain")).toBe("?? src/t2.ts\n");
-    expect(readWaveState(f.runDir)).toMatchObject({ wave: 1, serial: true, todos: { T1: { slot: 1, status: "merged" }, T2: { slot: 2, status: "blocked", commit: null }, T3: { slot: 3, status: "ready", commit: t3 } } });
+    expect(readWaveState(f.runDir)).toMatchObject({ wave: 1, serial: true, todos: { T1: { slot: 1, status: "merged" }, T2: { slot: 2, status: "failed", commit: null }, T3: { slot: 3, status: "ready", commit: t3 } } });
     const blocked = resume(f);
     expect([blocked.nextTodo, blocked.recoveryRequired, "parallel" in blocked, "ready" in blocked]).toEqual(["T2", true, false, false]);
 
@@ -459,7 +483,7 @@ describe("merge-wave", () => {
     }
   });
 
-  test("a blocked child's slot edits on a path that names a filter stay in the slot, and no filter runs", () => {
+  test("a blocked child's slot edits stay in the slot when a filter driver is configured: the CHECKPOINT names the driver, and no filter runs", () => {
     const f = fixture();
     launchedBatch(f);
     child(f, 1, "T1", { commit: false, blocked: "stuck", files: { "src/t1.ts": "half\n" } });
@@ -470,9 +494,8 @@ describe("merge-wave", () => {
     const before = checkout(f);
     rmSync(marker, { force: true });
     const r = merge(f, "T1");
-    expect(r.code).toBe(2);
-    expect(r.out).toStartWith("CHECKPOINT T1: stuck; it made no commit, and its edits stay in slot 1: ");
-    expect(r.out).toContain("src/t1.ts names a filter, which the handoff never runs");
+    // The main checkout's configuration is checked first, so the reason is the configured driver.
+    expect(r).toEqual({ code: 2, out: `CHECKPOINT T1: stuck; it made no commit, and its edits stay in slot 1: ${REFUSED}the git configuration holds a filter driver command, filter.probe.clean` });
     expect(existsSync(marker)).toBe(false);
     expect(checkout(f)).toEqual(before);
   });
@@ -586,5 +609,478 @@ describe("merge-wave", () => {
     expect(merge(f, "X1").code).toBe(2);
     expect(bun(f.root, MERGE, PLAN, "--root", f.root).code).toBe(2);
     expect(bun(f.root, MERGE, "--help").code).toBe(0);
+  });
+});
+
+describe("merge-wave same checkout", () => {
+  /** A merge started as a child process with `extra` added to its environment. */
+  const mergeUnder = (f: Fixture, extra: Record<string, string>, todos: string, ...more: string[]): { code: number; out: string } => {
+    const p = spawnSync("bun", [MERGE, PLAN, "--root", f.root, "--todos", todos, ...more], { cwd: f.root, env: { ...GIT_ENV, ...extra }, encoding: "utf8" });
+    return { code: p.status ?? 1, out: `${p.stdout}${p.stderr}`.trim() };
+  };
+  /** A copy of the main checkout's index as it is now, in a directory of its own: the caller's other index. */
+  const otherIndex = (f: Fixture): string => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "merge-wave-other-")));
+    dirs.push(dir);
+    const path = join(dir, "index");
+    writeFileSync(path, readFileSync(join(f.root, ".git/index")));
+    return path;
+  };
+  const noDrift = (f: Fixture) => {
+    const r = resume(f);
+    return [r.errors, r.drift, r.recoveryRequired, r.resumeEligible];
+  };
+
+  test("same checkout: E1, a merge under a caller's GIT_INDEX_FILE records a pass that resume without the variable finds no drift in, and leaves that index as it was", () => {
+    const f = fixture();
+    const other = otherIndex(f);
+    child(f, 1, "T1");
+    const before = readFileSync(other);
+    const r = mergeUnder(f, { GIT_INDEX_FILE: other }, "T1");
+    expect(r).toEqual({ code: 0, out: `MERGED T1 ${head(f)} seq 2` });
+    expect(noDrift(f)).toEqual([[], [], false, true]);
+    expect(readFileSync(other).equals(before)).toBe(true);
+  });
+
+  test("same checkout: E2, a --confirmed retry under a caller's GIT_INDEX_FILE records a pass that resume without the variable finds no drift in, and leaves that index as it was", () => {
+    const f = fixture();
+    const other = otherIndex(f);
+    child(f, 1, "T1", { files: { "src/t1.ts": 'export const part = "T1";\n// Added validation\n' } });
+    expect(mergeUnder(f, { GIT_INDEX_FILE: other }, "T1").out).toContain("CHECKPOINT T1: 1 slop hits stay");
+    const landed = head(f);
+    write(f.runDir, "wave/T1/note", "the comment names the check the owner asked for\n");
+    const before = readFileSync(other);
+    const r = mergeUnder(f, { GIT_INDEX_FILE: other }, "T1", "--confirmed");
+    expect(r).toEqual({ code: 0, out: `MERGED T1 ${landed} seq 2` });
+    expect(noDrift(f)).toEqual([[], [], false, true]);
+    expect(readFileSync(other).equals(before)).toBe(true);
+  });
+
+  test("same checkout: E3, a caller's GIT_CONFIG_COUNT pair that sets core.worktree to another directory leaves that directory unchanged, and the merge lands in the project", () => {
+    const f = fixture();
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "merge-wave-elsewhere-")));
+    dirs.push(elsewhere);
+    writeFileSync(join(elsewhere, "keep.txt"), "the owner's file\n");
+    child(f, 1, "T1");
+    const listing = () => spawnSync("find", [elsewhere, "-printf", "%y %p %s\\n"], { encoding: "utf8" }).stdout;
+    const before = listing();
+    const r = mergeUnder(f, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.worktree", GIT_CONFIG_VALUE_0: elsewhere }, "T1");
+    expect(r).toEqual({ code: 0, out: `MERGED T1 ${head(f)} seq 2` });
+    expect(read(f.root, "src/t1.ts")).toBe('export const part = "T1";\n');
+    expect(git(f.root, "show", "HEAD:src/t1.ts")).toBe('export const part = "T1";\n');
+    expect(listing()).toBe(before);
+    expect(noDrift(f)).toEqual([[], [], false, true]);
+  });
+
+  test("same checkout: E4, the slop scan under a caller's GIT_INDEX_FILE records the slop check that a merge without the variable records", () => {
+    const slopOf = (extra: (f: Fixture) => Record<string, string>): unknown => {
+      const f = fixture();
+      const env = extra(f);
+      child(f, 1, "T1");
+      // Ignored but tracked once merged: git lists it from the main checkout's index alone.
+      write(f.root, ".git/info/exclude", "src/t1.ts\n");
+      expect(mergeUnder(f, env, "T1").code).toBe(0);
+      return receipts(f)[1].checks.find((c) => c.id === "slop");
+    };
+    const plain = slopOf(() => ({}));
+    expect(plain).toMatchObject({ observed: "clean; 1 changed lines, 1 files" });
+    expect(slopOf((f) => ({ GIT_INDEX_FILE: otherIndex(f) }))).toEqual(plain);
+  });
+});
+
+describe("merge-wave no project command", () => {
+  /** A directory outside the fixture for the marker files and the programs that make them. */
+  const outside = (): string => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "merge-wave-markers-")));
+    dirs.push(dir);
+    return dir;
+  };
+  /** A program that makes `marker` and exits `exit`. */
+  const program = (dir: string, name: string, marker: string, exit = 0): string => {
+    const path = join(dir, name);
+    writeFileSync(path, `#!/bin/sh\ntouch '${marker}'\nexit ${exit}\n`, { mode: 0o755 });
+    return path;
+  };
+  /** Shows that a plain git call in the fixture makes the marker, then removes it. */
+  const firesOnPlainGit = (marker: string, call: () => void): void => {
+    rmSync(marker, { force: true });
+    call();
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+  };
+  /** A fixture whose HEAD holds data.txt, which .gitattributes names for the probe filter; data.txt then gets new bytes of the same size. */
+  const filterFixture = (): Fixture =>
+    fixture((root) => {
+      write(root, ".gitattributes", "data.txt filter=probe\n");
+      write(root, "data.txt", "aaaa\n");
+      git(root, "add", "--", ".gitattributes", "data.txt");
+      git(root, "commit", "-q", "-m", "data");
+      write(root, "data.txt", "bbbb\n");
+    });
+  /** Configures the probe filter in the fixture's own configuration; a plain git status then runs it on data.txt. */
+  const configureFilter = (f: Fixture, marker: string): void => {
+    git(f.root, "config", "filter.probe.clean", `touch '${marker}' && cat`);
+    firesOnPlainGit(marker, () => git(f.root, "status", "--porcelain"));
+  };
+  const FILTER = `${REFUSED}the git configuration holds a filter driver command, filter.probe.clean`;
+  const stateOf = (f: Fixture, id: string) => readWaveState(f.runDir)?.todos[id];
+
+  test("no project command: X1, a ready commit with a filter driver configured and a modified file that names it stops with CHECKPOINT, stays ready, and runs no filter", () => {
+    const f = filterFixture();
+    const sha = child(f, 1, "T1");
+    const marker = join(outside(), "clean-ran");
+    configureFilter(f, marker);
+    const before = head(f);
+    const r = merge(f, "T1");
+    expect(existsSync(marker)).toBe(false);
+    expect(r).toEqual({ code: 2, out: `CHECKPOINT T1: ${FILTER}` });
+    expect(head(f)).toBe(before);
+    expect(readWaveState(f.runDir)).toMatchObject({ serial: false, todos: { T1: { status: "ready", commit: sha, landed: null } } });
+    expect(receipts(f).map((x) => x.todo)).toEqual(["T0"]);
+  });
+
+  test("no project command: X2, a blocked child with a commit, with a filter driver configured, stops with CHECKPOINT and runs no filter", () => {
+    const f = filterFixture();
+    const sha = child(f, 1, "T1", { blocked: "stuck" });
+    const marker = join(outside(), "clean-ran");
+    configureFilter(f, marker);
+    const before = head(f);
+    const r = merge(f, "T1");
+    expect(existsSync(marker)).toBe(false);
+    expect(r).toEqual({ code: 2, out: `CHECKPOINT T1: stuck; its commit ${sha} was not applied: ${FILTER}` });
+    expect(head(f)).toBe(before);
+    expect(git(f.root, "status", "--porcelain", "--", "src")).toBe("");
+    expect(readWaveState(f.runDir)).toMatchObject({ serial: false, todos: { T1: { status: "blocked", commit: sha } } });
+  });
+
+  test("no project command: X3, a --confirmed retry with a filter driver configured stops with CHECKPOINT, records no receipt, and runs no filter", () => {
+    const f = filterFixture();
+    child(f, 1, "T1", { files: { "src/t1.ts": 'export const part = "T1";\n// Added validation\n' } });
+    expect(merge(f, "T1").out).toContain("CHECKPOINT T1: 1 slop hits stay");
+    const landed = head(f);
+    write(f.runDir, "wave/T1/note", "the comment names the check the owner asked for\n");
+    const marker = join(outside(), "clean-ran");
+    configureFilter(f, marker);
+    const r = merge(f, "T1", "--confirmed");
+    expect(existsSync(marker)).toBe(false);
+    expect(r.code).toBe(2);
+    expect(r.out).toStartWith(`CHECKPOINT T1: ${FILTER}\nlanded commit: ${landed}`);
+    expect(receipts(f).map((x) => x.todo)).toEqual(["T0"]);
+    expect(stateOf(f, "T1")).toMatchObject({ status: "committed", landed });
+  });
+
+  test("no project command: X4, a ready commit whose path changed in the main checkout since its parent stops with CHECKPOINT, and no merge driver runs", () => {
+    const lines = (first: string, last: string) => `${[first, ...Array.from({ length: 8 }, (_, i) => `line ${i + 2}`), last].join("\n")}\n`;
+    const f = fixture((root) => {
+      write(root, "src/t1.ts", lines("line 1", "line 10"));
+      git(root, "add", "--", "src/t1.ts");
+      git(root, "commit", "-q", "-m", "start t1");
+    });
+    const sha = child(f, 1, "T1", { files: { "src/t1.ts": lines("first", "line 10") } });
+    // The owner changes another line of the same file after the slot was made.
+    write(f.root, "src/t1.ts", lines("line 1", "last"));
+    git(f.root, "commit", "-q", "-m", "owner work", "--", "src/t1.ts");
+    const dir = outside();
+    const marker = join(dir, "merge-ran");
+    git(f.root, "config", "merge.default", "probe");
+    git(f.root, "config", "merge.probe.driver", `touch '${marker}'; false`);
+    // A plain cherry-pick, in a worktree of its own, runs the driver.
+    const plain = join(dir, "plain");
+    git(f.root, "worktree", "add", "-q", "--detach", plain, "HEAD");
+    firesOnPlainGit(marker, () => spawnSync("git", ["cherry-pick", "--no-commit", sha], { cwd: plain, env: GIT_ENV }));
+    const before = checkout(f);
+    const r = merge(f, "T1");
+    expect(existsSync(marker)).toBe(false);
+    expect(r).toEqual({ code: 2, out: "CHECKPOINT T1: src/t1.ts changed in the main checkout since the commit's parent, and the merge runs no file-level merge" });
+    expect(checkout(f)).toEqual(before);
+    expect(stateOf(f, "T1")).toMatchObject({ status: "ready", commit: sha, landed: null });
+  });
+
+  test("no project command: X9, a merge with core.fsmonitor naming a hook merges and records its receipt without running the hook", () => {
+    const f = fixture();
+    child(f, 1, "T1");
+    const dir = outside();
+    const marker = join(dir, "monitor-ran");
+    git(f.root, "config", "core.fsmonitor", program(dir, "monitor-hook", marker, 1));
+    firesOnPlainGit(marker, () => git(f.root, "status", "--porcelain"));
+    const r = merge(f, "T1");
+    expect(existsSync(marker)).toBe(false);
+    expect(r).toEqual({ code: 0, out: `MERGED T1 ${head(f)} seq 2` });
+    expect(receipts(f).map((x) => `${x.todo} ${x.event}`)).toEqual(["T0 pass", "T1 pass"]);
+  });
+
+  test("no project command: X10, a merge with diff.external naming a program merges without running it", () => {
+    const f = fixture();
+    const sha = child(f, 1, "T1");
+    const dir = outside();
+    const marker = join(dir, "external-ran");
+    git(f.root, "config", "diff.external", program(dir, "external-diff", marker));
+    firesOnPlainGit(marker, () => git(f.root, "diff", `${sha}^`, sha));
+    const r = merge(f, "T1");
+    expect(existsSync(marker)).toBe(false);
+    expect(r).toEqual({ code: 0, out: `MERGED T1 ${head(f)} seq 2` });
+  });
+
+  test("no project command: X11, a merge in a checkout that holds a submodule stops with CHECKPOINT, and the commit stays ready", () => {
+    const f = fixture((root) => {
+      const lib = outside();
+      git(lib, "init", "-q");
+      writeFileSync(join(lib, "engine.h"), "int engine_start(void);\n");
+      git(lib, "add", "-A");
+      git(lib, "commit", "-q", "-m", "engine");
+      git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib/engine");
+      git(root, "commit", "-q", "-m", "add the engine");
+    });
+    const sha = child(f, 1, "T1");
+    const before = checkout(f);
+    const r = merge(f, "T1");
+    expect(r).toEqual({ code: 2, out: `CHECKPOINT T1: ${REFUSED}HEAD's tree holds a submodule, lib/engine` });
+    expect(checkout(f)).toEqual(before);
+    expect(stateOf(f, "T1")).toMatchObject({ status: "ready", commit: sha, landed: null });
+  });
+
+  test("no project command: X13, a merge beside an untracked nested repository that names its own monitor hook stops with CHECKPOINT and runs the hook nowhere", () => {
+    const f = fixture();
+    const sha = child(f, 1, "T1");
+    const dir = outside();
+    const marker = join(dir, "monitor-ran");
+    const nested = join(f.root, "vendor/tool");
+    mkdirSync(nested, { recursive: true });
+    git(nested, "init", "-q");
+    git(nested, "config", "core.fsmonitor", program(dir, "monitor-hook", marker, 1));
+    firesOnPlainGit(marker, () => git(nested, "status", "--porcelain"));
+    const r = merge(f, "T1");
+    expect(existsSync(marker)).toBe(false);
+    expect(r).toEqual({ code: 2, out: `CHECKPOINT T1: ${REFUSED}the untracked list holds a nested repository, vendor/tool` });
+    expect(stateOf(f, "T1")).toMatchObject({ status: "ready", commit: sha, landed: null });
+  });
+});
+
+describe("merge-wave blocked handoff", () => {
+  const slotPath = (f: Fixture, k: number): string => join(f.runDir, "slots", String(k));
+  const stateOf = (f: Fixture) => readWaveState(f.runDir);
+  /** The slot's index file as bytes: a merge never writes it. */
+  const slotIndex = (f: Fixture, k: number): Buffer => readFileSync(git(slotPath(f, k), "rev-parse", "--path-format=absolute", "--git-path", "index").trim());
+  /** A second commit in the child's slot, reported in place of the first. */
+  const commitAgain = (f: Fixture, k: number, id: string): string => {
+    const path = slotPath(f, k);
+    write(path, `src/${id.toLowerCase()}.ts`, `export const part = "${id}, again";\n`);
+    git(path, "add", "-A");
+    git(path, "commit", "-q", "-m", `feat: part ${id} again`);
+    const sha = git(path, "rev-parse", "HEAD").trim();
+    write(join(f.runDir, "wave", id), "commit", `${sha}\n`);
+    return sha;
+  };
+  /** A refusal: exactly `out` with exit 2, the main checkout and the build record as they were, and T1 still blocked in a wave whose serial flag is `serial`. */
+  const refuses = (f: Fixture, out: string, serial = false): void => {
+    const before = checkout(f);
+    expect(merge(f, "T1")).toEqual({ code: 2, out });
+    expect(checkout(f)).toEqual(before);
+    expect(stateOf(f)).toMatchObject({ serial, todos: { T1: { status: "blocked" } } });
+  };
+  const PART_WAY = "the main checkout's index and working files may hold part of the work, on src/t1.ts, src/t1/extra.ts; nothing was undone, and a retry is refused while those paths hold changes";
+  /** A fixture whose T1 also owns src/t1/, a directory that is read-only in the main checkout; a plain write there fails first. */
+  const readOnlyFixture = (): Fixture => {
+    const f = fixture(() => {}, { T1: "`src/t1.ts`, `src/t1/`" });
+    const dir = join(f.root, "src/t1");
+    mkdirSync(dir, { recursive: true });
+    chmodSync(dir, 0o555);
+    locked.push(dir);
+    expect(() => writeFileSync(join(dir, "probe.ts"), "x\n")).toThrow();
+    return f;
+  };
+  const TWO_FILES = { "src/t1.ts": "export const part = 1;\n", "src/t1/extra.ts": "export const extra = 1;\n" };
+
+  test("blocked handoff: P1, a blocked commit that changes a path outside Owns stops with CHECKPOINT that names the commit", () => {
+    const f = fixture();
+    launchedBatch(f);
+    const sha = child(f, 1, "T1", { blocked: "stuck", files: { "src/t1.ts": "half\n", "src/app.ts": `${APP}// stray\n` } });
+    refuses(f, `CHECKPOINT T1: stuck; its commit ${sha} in slot 1 was not applied: the commit changes src/app.ts, outside Owns`);
+  });
+
+  test("blocked handoff: P2, a blocked commit whose path holds the owner's uncommitted change stops with CHECKPOINT", () => {
+    const f = fixture();
+    launchedBatch(f);
+    const sha = child(f, 1, "T1", { blocked: "stuck" });
+    write(f.root, "src/t1.ts", "the owner's draft\n");
+    refuses(f, `CHECKPOINT T1: stuck; its commit ${sha} in slot 1 was not applied: src/t1.ts holds uncommitted changes in the main checkout`);
+  });
+
+  test("blocked handoff: P3, a blocked commit whose path changed in the main checkout since its parent stops with CHECKPOINT", () => {
+    const lines = (first: string, last: string) => `${[first, ...Array.from({ length: 8 }, (_, i) => `line ${i + 2}`), last].join("\n")}\n`;
+    const f = fixture((root) => {
+      write(root, "src/t1.ts", lines("line 1", "line 10"));
+      git(root, "add", "--", "src/t1.ts");
+      git(root, "commit", "-q", "-m", "start t1");
+    });
+    launchedBatch(f);
+    const sha = child(f, 1, "T1", { blocked: "stuck", files: { "src/t1.ts": lines("first", "line 10") } });
+    write(f.root, "src/t1.ts", lines("line 1", "last"));
+    git(f.root, "commit", "-q", "-m", "owner work", "--", "src/t1.ts");
+    refuses(f, `CHECKPOINT T1: stuck; its commit ${sha} in slot 1 was not applied: src/t1.ts changed in the main checkout since the commit's parent, and the merge runs no file-level merge`);
+  });
+
+  test("blocked handoff: P4, a cherry-pick that fails after its first write says the main checkout may hold part of the work, keeps the serial flag, and a second run is refused and applies nothing", () => {
+    const f = readOnlyFixture();
+    launchedBatch(f);
+    const sha = child(f, 1, "T1", { blocked: "stuck", files: TWO_FILES });
+    const r = merge(f, "T1");
+    expect(r.code).toBe(2);
+    expect(r.out).toStartWith(`CHECKPOINT T1: stuck; git cherry-pick --no-commit of commit ${sha} in slot 1 failed: `);
+    expect(r.out).toEndWith(PART_WAY);
+    // The first write landed before the read-only directory refused the second.
+    expect(read(f.root, "src/t1.ts")).toBe(TWO_FILES["src/t1.ts"]);
+    expect(stateOf(f)).toMatchObject({ serial: false, todos: { T1: { status: "blocked", commit: sha } } });
+    refuses(f, `CHECKPOINT T1: stuck; its commit ${sha} in slot 1 was not applied: src/t1.ts holds uncommitted changes in the main checkout`);
+  });
+
+  test("blocked handoff: P5, a commit beside one more slot edit, in a wave not marked serial, stops with CHECKPOINT that names the slot and the commit, and writes nothing to the slot", () => {
+    const f = fixture();
+    launchedBatch(f);
+    const sha = child(f, 1, "T1", { blocked: "stuck" });
+    write(slotPath(f, 1), "src/t1.ts", "one more edit\n");
+    const index = slotIndex(f, 1);
+    refuses(f, `CHECKPOINT T1: stuck; its commit ${sha} in slot 1 was not applied: the slot also holds uncommitted edits: src/t1.ts`);
+    expect(slotIndex(f, 1).equals(index)).toBe(true);
+    expect(git(slotPath(f, 1), "status", "--porcelain")).toBe(" M src/t1.ts\n");
+  });
+
+  test("blocked handoff: P6, two commits in the slot with the second reported stops with CHECKPOINT", () => {
+    const f = fixture();
+    launchedBatch(f);
+    const first = child(f, 1, "T1", { blocked: "stuck" });
+    const second = commitAgain(f, 1, "T1");
+    refuses(f, `CHECKPOINT T1: stuck; its commit ${second} in slot 1 was not applied: the commit's parent ${first} is not in the main checkout's history`);
+  });
+
+  test("blocked handoff: P7, no commit reported while the slot's HEAD holds one stops with CHECKPOINT that names the slot", () => {
+    const f = fixture();
+    launchedBatch(f);
+    const sha = child(f, 1, "T1", { blocked: "stuck" });
+    rmSync(join(f.runDir, "wave/T1/commit"));
+    refuses(f, `CHECKPOINT T1: stuck; it reported no commit, but slot 1 holds commit ${sha}, which is not in the main checkout's history; its work stays in slot 1`);
+  });
+
+  test("blocked handoff: P8, a reported commit while the wave state names no slot stops with CHECKPOINT", () => {
+    const f = fixture();
+    const sha = child(f, 1, "T1", { blocked: "stuck" });
+    refuses(f, `CHECKPOINT T1: stuck; its commit ${sha} was not applied: the wave state names no slot`);
+  });
+
+  test("blocked handoff: P9, a second run after a handoff, with a commit and without, prints FALLBACK and changes nothing", () => {
+    for (const options of [{ blocked: "stuck" }, { blocked: "stuck", commit: false }] as Child[]) {
+      const f = fixture();
+      launchedBatch(f);
+      child(f, 1, "T1", options);
+      expect(merge(f, "T1").code).toBe(1);
+      expect(stateOf(f)?.todos.T1.status).toBe("failed");
+      const before = checkout(f);
+      const state = read(f.runDir, "wave/state.json");
+      expect(merge(f, "T1")).toEqual({ code: 1, out: "FALLBACK T1: its work was left in the main checkout earlier, uncommitted" });
+      expect(checkout(f)).toEqual(before);
+      expect(read(f.runDir, "wave/state.json")).toBe(state);
+    }
+  });
+
+  test("blocked handoff: P10, a ready commit whose parent is not in the main checkout's history stops with CHECKPOINT and stays ready", () => {
+    const f = fixture();
+    const first = child(f, 1, "T1");
+    const second = commitAgain(f, 1, "T1");
+    const before = checkout(f);
+    expect(merge(f, "T1")).toEqual({ code: 2, out: `CHECKPOINT T1: the commit's parent ${first} is not in the main checkout's history` });
+    expect(checkout(f)).toEqual(before);
+    expect(stateOf(f)).toMatchObject({ serial: false, todos: { T1: { status: "ready", commit: second, landed: null } } });
+  });
+
+  test("blocked handoff: P11, a working-file apply that fails after the staged layer was applied says the index may hold part of the work, and a second run is refused and applies nothing", () => {
+    const f = readOnlyFixture();
+    launchedBatch(f);
+    child(f, 1, "T1", { commit: false, blocked: "stuck", files: TWO_FILES });
+    git(slotPath(f, 1), "add", "--", "src/t1.ts");
+    const r = merge(f, "T1");
+    expect(r.code).toBe(2);
+    expect(r.out).toStartWith("CHECKPOINT T1: stuck; git apply of its working edits in slot 1 failed after its staged edits reached the index: ");
+    expect(r.out).toEndWith(PART_WAY);
+    expect(git(f.root, "show", ":src/t1.ts")).toBe(TWO_FILES["src/t1.ts"]);
+    expect(stateOf(f)).toMatchObject({ serial: false, todos: { T1: { status: "blocked" } } });
+    refuses(f, "CHECKPOINT T1: stuck; it made no commit, and its edits stay in slot 1: src/t1.ts holds uncommitted changes in the main checkout");
+  });
+
+  test("blocked handoff: P12, no commit and no edits prints FALLBACK, holds the todo failed, and resume names it with no wave key and no recovery", () => {
+    const f = fixture();
+    launchedBatch(f);
+    child(f, 1, "T1", { commit: false, blocked: "stuck", files: {} });
+    expect(merge(f, "T1")).toEqual({ code: 1, out: "FALLBACK T1: stuck; it made no commit and left no edits in its slot" });
+    expect(stateOf(f)).toMatchObject({ serial: true, todos: { T1: { status: "failed" } } });
+    const r = resume(f);
+    expect([r.errors, r.nextTodo, r.recoveryRequired]).toEqual([[], "T1", false]);
+    expect(["launched", "ready", "kept", "receipt", "parallel"].filter((key) => key in r)).toEqual([]);
+  });
+
+  test("blocked handoff: P13, a whole commit whose child recorded a failing check prints FALLBACK, holds the todo failed, and resume asks for recovery", () => {
+    const f = fixture();
+    launchedBatch(f);
+    child(f, 1, "T1", { blocked: "qa:happy fails", failing: "qa:happy" });
+    expect(merge(f, "T1")).toEqual({ code: 1, out: "FALLBACK T1: qa:happy fails; its changes stay in the main checkout, uncommitted" });
+    expect(git(f.root, "status", "--porcelain", "--", "src")).toBe("A  src/t1.ts\n");
+    expect(stateOf(f)).toMatchObject({ serial: true, todos: { T1: { status: "failed" } } });
+    const r = resume(f);
+    expect([r.nextTodo, r.recoveryRequired, "launched" in r]).toEqual(["T1", true, false]);
+  });
+
+  test("blocked handoff: P14, after the first of two blocked children is handed over and passes, the second, with an edit beside its commit, stops with CHECKPOINT in a wave that stays serial", () => {
+    const f = fixture();
+    launchedBatch(f);
+    child(f, 1, "T1", { blocked: "stuck" });
+    const t2 = child(f, 2, "T2", { blocked: "stuck too" });
+    write(slotPath(f, 2), "src/t2.ts", "one more edit\n");
+    expect(merge(f, "T1,T2")).toEqual({ code: 1, out: "FALLBACK T1: stuck; its changes stay in the main checkout, uncommitted" });
+    expect(stateOf(f)).toMatchObject({ serial: true, todos: { T1: { status: "failed" }, T2: { status: "blocked", commit: t2 } } });
+
+    // The recovery child completes T1 in the main checkout.
+    expect(bun(f.root, RECORD, PLAN, "--root", f.root, "--todo", "T1", "--event", "recovery", "--note", "T1 changes from the blocked slot").code).toBe(0);
+    git(f.root, "commit", "-q", "-m", "feat: part T1", "--", "src/t1.ts", DIR);
+    expect(bun(f.root, RECORD, PLAN, "--root", f.root, "--todo", "T1", "--event", "pass", "--commit", "HEAD", ...checkArgs(CHECK_IDS)).code).toBe(0);
+
+    const before = checkout(f);
+    expect(merge(f, "T1,T2")).toEqual({ code: 2, out: `CHECKPOINT T2: stuck too; its commit ${t2} in slot 2 was not applied: the slot also holds uncommitted edits: src/t2.ts` });
+    expect(checkout(f)).toEqual(before);
+    expect(stateOf(f)).toMatchObject({ serial: true, todos: { T2: { status: "blocked", commit: t2 } } });
+  });
+});
+
+describe("merge-wave unfinished first", () => {
+  test("unfinished first: S4, the merge of a later sibling while an earlier one is committed without a receipt stops with CHECKPOINT that names the earlier one, and HEAD is unchanged", () => {
+    const f = fixture();
+    launchedBatch(f);
+    // A kept slop hit lands T1's commit and leaves its receipt for the owner's yes.
+    child(f, 1, "T1", { files: { "src/t1.ts": 'export const part = "T1";\n// Added validation\n' } });
+    expect(merge(f, "T1").out).toContain("CHECKPOINT T1: 1 slop hits stay");
+    const landed = head(f);
+    expect(readWaveState(f.runDir)?.todos.T1).toMatchObject({ status: "committed", landed });
+    child(f, 2, "T2");
+    const before = checkout(f);
+    const state = readFileSync(join(f.runDir, "wave/state.json"));
+    const r = merge(f, "T2");
+    expect(r.code).toBe(2);
+    expect(r.out).toStartWith("CHECKPOINT T1: the wave state holds it as committed without its pass receipt");
+    expect(head(f)).toBe(landed);
+    expect(checkout(f)).toEqual(before);
+    expect(readFileSync(join(f.runDir, "wave/state.json")).equals(state)).toBe(true);
+    expect(receipts(f).map((x) => x.todo)).toEqual(["T0"]);
+  });
+
+  test("unfinished first: S5, the merge of another wave's todos while the wave state holds an unfinished todo exits 2 and leaves the wave state as it was", () => {
+    const f = fixture();
+    child(f, 1, "T1");
+    for (const status of ["running", "ready", "blocked", "committed", "merged"]) {
+      const text = `${JSON.stringify({ wave: 2, serial: false, todos: { T9: { slot: 1, status, commit: null, landed: null } } })}\n`;
+      write(f.runDir, "wave/state.json", text);
+      const before = checkout(f);
+      const r = merge(f, "T1");
+      expect([status, r.code, r.out]).toEqual([status, 2, `error: wave 2 still holds T9 as ${status} without its pass receipt; merge that wave first`]);
+      expect(read(f.runDir, "wave/state.json")).toBe(text);
+      expect(checkout(f)).toEqual(before);
+    }
   });
 });

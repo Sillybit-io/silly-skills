@@ -12,56 +12,96 @@
  * `.worktreeinclude` list matches, which are copied. Setup commands run only
  * when `--setup-digest` names their digest, so the owner approves each list
  * before it runs. The script installs nothing of its own, never removes a
- * slot or a file in one, and runs git with hooks turned off, so no project
- * command runs apart from an approved setup. `cleanup` prints the removal
- * commands and runs none.
+ * slot or a file in one, and runs git with hooks and the monitor off, so no
+ * project command runs apart from an approved setup. `cleanup` prints the
+ * removal commands and runs none.
  */
 
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import type { Stats } from "node:fs";
 import { closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeSync } from "node:fs";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import type * as Validator from "../../plan-review/scripts/validate-plan.ts";
 
 const VALIDATOR = resolve(dirname(import.meta.path), "../../plan-review/scripts/validate-plan.ts");
 
-export const USAGE = `Usage: wave-slots prepare <plan> --count <n> [--todos <T<n>,...>] [--setup-digest <sha256>] [--root <project>]
+export const USAGE = `Usage: wave-slots prepare <plan> --count <n> --todos <T<n>,...> [--setup-digest <sha256>] [--root <project>]
        wave-slots cleanup <plan> [--root <project>]
 
 prepare makes or reuses slots 1 to <n>, at most 3, at <run directory>/slots/<k>,
 each a detached worktree at the main checkout's HEAD. A reused slot must be
 clean. A slot without <k>.ok gets the project's setup first: the commands of
 .cursor/worktrees.json, or else the ignored files .worktreeinclude matches.
-Setup commands run only with --setup-digest set to their digest. --todos names
-the <n> todos of the next wave the slots are for, in order; the wave state then
-records each as running in its slot.
+Setup commands run only with --setup-digest set to their digest. --todos is
+required: it names the <n> todos of the next wave the slots are for, in order,
+and the wave state then records each as running in its slot.
 
 Prints one JSON line, {"slots": [{"slot", "path"}]}, and exits 0. Exit 1: a
-slot could not be prepared; it prints the reason and marks the wave serial in
-<run directory>/wave/state.json. Exit 2: a bad argument or an unreadable
-input. Exit 3: the project has setup commands and --setup-digest is missing or
+slot could not be prepared, or the git setup can run a project command on a
+working file: the git configuration holds a filter driver command, a
+conditional include, or per-worktree configuration, or the checkout holds a
+submodule or a nested repository, checked before any slot is made, reused, or
+moved. It prints "SLOTS: SERIAL; <reason>" and marks the wave serial in
+<run directory>/wave/state.json. A wave the wave state already marks serial
+also exits 1, before any slot is touched, and its wave state stays as it was.
+Exit 2: a bad argument, such as a missing --todos, or an unreadable input.
+Exit 3: the project has setup commands and --setup-digest is missing or
 wrong; it prints the commands and their digest, and runs nothing. Exit 4: the
-wave state holds a batch of this wave that is not merged yet; it prints
-"LAUNCHED <ids>: <reason>" and changes nothing.
+wave state holds a todo of this wave as running, ready, blocked, committed, or
+merged without its pass receipt; it prints "LAUNCHED <ids>: <reason>" and
+changes nothing.
 
 cleanup prints one "git worktree remove <path>" line per slot and removes
 nothing.`;
 
 type V = typeof Validator;
-type Args = { command: "prepare" | "cleanup"; plan: string; root: string; count: number; todos?: string[]; digest?: string };
+type Args = { command: "prepare" | "cleanup"; plan: string; root: string; count: number; todos: string[]; digest?: string };
 /** The setup a project declares: commands to run, or ignored files to copy. A script keeps the bytes its digest covers. */
 type Setup = { kind: "none" } | { kind: "commands"; source: string; commands: string[]; digest: string } | { kind: "script"; source: string; script: string; bytes: Buffer; digest: string } | { kind: "copy"; files: string[] };
 type Context = { v: V; root: string; runDir: string; head: string; wave: number | null; waveTodos: string[]; passed: Set<string> };
 
 const MAX_SLOTS = 3;
-/** Git's variables that name one repository; a command in a slot drops them, so it reads the slot's own checkout. */
+/** Git's variables that name one repository; a command in a slot drops them, and they are the fallback when git cannot list its own. */
 const REPOSITORY_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX"];
 
-/** An expected stop: a message and the exit code it ends with. */
+let localNames: string[] | null = null;
+
+/** The names a wave script drops: those `git rev-parse --local-env-vars` prints, joined with REPOSITORY_ENV, which alone is the fallback. */
+export function repositoryEnvNames(): string[] {
+  if (localNames === null) {
+    const env: Record<string, string | undefined> = { ...process.env };
+    for (const name of REPOSITORY_ENV) delete env[name];
+    const p = spawnSync("git", ["-c", "core.fsmonitor=false", "rev-parse", "--local-env-vars"], { env, encoding: "utf8" });
+    const listed = p.status === 0 ? (p.stdout ?? "").split("\n").filter((name) => /^GIT_[A-Z0-9_]+$/.test(name)) : [];
+    localNames = [...new Set([...listed, ...REPOSITORY_ENV])];
+  }
+  return [...localNames];
+}
+
+const MONITOR_OFF: Record<string, string> = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.fsmonitor", GIT_CONFIG_VALUE_0: "false" };
+
+/** Runs `body` with the names of repositoryEnvNames removed from `process.env` and the file system monitor set off there, so in-process git calls such as the receipt command's run no monitor hook; puts each name back after, even when `body` throws. */
+export function withoutRepositoryEnv<T>(body: () => T): T {
+  const saved = [...new Set([...repositoryEnvNames(), ...Object.keys(MONITOR_OFF)])].map((name) => [name, process.env[name]] as const);
+  for (const [name] of saved) delete process.env[name];
+  Object.assign(process.env, MONITOR_OFF);
+  try {
+    return body();
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+/** An expected stop: a message and the exit code it ends with. An exit 1 marks the wave serial unless `mark` is false. */
 class Stop extends Error {
   constructor(
     message: string,
     readonly code: 1 | 2 | 3 | 4,
+    readonly mark = true,
   ) {
     super(message);
   }
@@ -75,7 +115,7 @@ function cleanEnv(extra: Record<string, string> = {}): Record<string, string | u
 
 /** Git in `cwd`, with hooks off, so a checkout runs no project command. */
 function git(cwd: string, args: string[], input?: string): { code: number; out: string; err: string } {
-  const p = spawnSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd, input, env: cleanEnv(), encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const p = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args], { cwd, input, env: cleanEnv(), encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   return { code: p.status ?? 1, out: p.stdout ?? "", err: (p.stderr ?? "").trim() };
 }
 
@@ -102,16 +142,14 @@ function parseArgs(argv: string[]): Args | "help" | string {
   if (plan === undefined) return "a plan path is required";
   if (command === "cleanup") {
     if ("--count" in given || "--todos" in given || "--setup-digest" in given) return "cleanup takes only the plan and --root";
-    return { command, plan, root: given["--root"] ?? ".", count: 0 };
+    return { command, plan, root: given["--root"] ?? ".", count: 0, todos: [] };
   }
   const count = Number(given["--count"]);
   if (!/^\d+$/.test(given["--count"] ?? "") || count < 1 || count > MAX_SLOTS) return `--count needs a number from 1 to ${MAX_SLOTS}`;
-  let todos: string[] | undefined;
-  if ("--todos" in given) {
-    todos = given["--todos"].split(",").map((s) => s.trim());
-    if (todos.some((id) => !/^T\d+$/.test(id)) || new Set(todos).size !== todos.length) return "--todos needs distinct todo ids such as T1,T2";
-    if (todos.length !== count) return `--todos names ${todos.length} todos, but --count is ${count}`;
-  }
+  if (!("--todos" in given)) return "prepare needs --todos, the todos of the next wave the slots are for";
+  const todos = given["--todos"].split(",").map((s) => s.trim());
+  if (todos.some((id) => !/^T\d+$/.test(id)) || new Set(todos).size !== todos.length) return "--todos needs distinct todo ids such as T1,T2";
+  if (todos.length !== count) return `--todos names ${todos.length} todos, but --count is ${count}`;
   return { command, plan, root: given["--root"] ?? ".", count, todos, digest: given["--setup-digest"] };
 }
 
@@ -188,6 +226,39 @@ export function checkedSlot(root: string, runDir: string, k: number): { path: st
   return { path: slot };
 }
 
+/** The entry at `path` itself, never what a link points to; null when nothing is there. */
+function lstatOrNull(path: string): Stats | null {
+  try {
+    return lstatSync(path);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Makes `dir` below `base`, a directory the caller verified, one level at a time. A level that exists must
+ * be a real directory by `lstat`, never a link; a missing level is made alone and checked again. The first
+ * level that is not a directory stops it, so nothing is made past it. Returns the refusal, or null.
+ */
+export function makeDirs(base: string, dir: string, mode = 0o777): string | null {
+  if (dir !== base && !inside(base, dir)) return `${dir} is outside ${base}`;
+  let at = base;
+  for (const part of dir.slice(base.length).split(sep).filter(Boolean)) {
+    at = join(at, part);
+    let found = lstatOrNull(at);
+    if (found === null) {
+      try {
+        mkdirSync(at, { mode });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") return `cannot make ${at}: ${(error as Error).message}`;
+      }
+      found = lstatOrNull(at);
+    }
+    if (found === null || !found.isDirectory()) return `${at} is not a directory; the wave scripts make directories only through real directories`;
+  }
+  return null;
+}
+
 /**
  * Writes `data` to `rel` inside the canonical run directory: into a new private file, created exclusively
  * beside the destination, then renamed over it. A link or a non-directory on the way, or a destination
@@ -197,16 +268,12 @@ export function writeInRun(runDir: string, rel: string, data: string | Buffer, m
   const target = join(runDir, rel);
   const dir = dirname(target);
   if (!inside(runDir, target)) return `${target} is outside the run directory`;
+  const refused = makeDirs(runDir, dir, 0o700);
+  if (refused !== null) return refused;
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    let at = runDir;
-    for (const part of dir.slice(runDir.length).split(sep).filter(Boolean)) {
-      at = join(at, part);
-      if (!lstatSync(at).isDirectory()) return `${at} is not a directory; the wave scripts write only inside the run directory`;
-    }
     if (realpathSync(dir) !== dir) return `${dir} resolves outside the run directory`;
   } catch (error) {
-    return `cannot make ${dir}: ${(error as Error).message}`;
+    return `cannot read ${dir}: ${(error as Error).message}`;
   }
   if ((existsSync(target) || isLink(target)) && !lstatSync(target).isFile()) return `${target} is not a regular file`;
   const temp = join(dir, `.${basename(target)}.${randomBytes(8).toString("hex")}.tmp`);
@@ -260,11 +327,13 @@ function markSerial(ctx: Context): string {
   return refused === null ? `wave ${ctx.wave} marked serial` : `wave ${ctx.wave} not marked serial: ${refused}`;
 }
 
-/** The todos of the next wave that a batch launched and no merge took in yet: held as running, ready, or blocked while the wave is not serial. */
-function launched(ctx: Context): string[] {
-  const state = ctx.v.readWaveState(ctx.runDir);
-  if (state === null || state === "invalid" || state.serial || state.wave !== ctx.wave) return [];
-  return ctx.waveTodos.filter((id) => !ctx.passed.has(id) && ["running", "ready", "blocked"].includes(state.todos[id]?.status ?? ""));
+/** The statuses of a todo whose work a batch started and no pass receipt finished yet. A failed todo is not one: its work is in the main checkout. */
+const UNFINISHED = ["running", "ready", "blocked", "committed", "merged"];
+
+/** The todos of the next wave that the wave state holds as unfinished and that have no pass receipt, in wave order. */
+function unfinished(ctx: Context, state: Validator.WaveState | null | "invalid"): string[] {
+  if (state === null || state === "invalid" || state.wave !== ctx.wave) return [];
+  return ctx.waveTodos.filter((id) => !ctx.passed.has(id) && UNFINISHED.includes(state.todos[id]?.status ?? ""));
 }
 
 /** Records the batch: each listed todo as running in its slot, keeping the wave's other entries. */
@@ -344,7 +413,8 @@ function approve(setup: Setup, given: string | undefined): void {
 /** Makes slot k at HEAD, or checks that the existing one is a clean worktree of this project and moves it to HEAD. */
 function placeSlot(ctx: Context, k: number): string {
   const slots = join(ctx.runDir, "slots");
-  mkdirSync(slots, { recursive: true });
+  const refused = makeDirs(ctx.runDir, slots);
+  if (refused !== null) throw new Stop(refused, 1);
   if (isLink(slots) || !inside(ctx.runDir, realpathSync(slots))) throw new Stop(`${slots} resolves outside the run directory`, 1);
   const slot = join(slots, String(k));
   if (!existsSync(slot) && !isLink(slot)) {
@@ -416,7 +486,8 @@ export function runSetup(ctx: Pick<Context, "root" | "runDir">, setup: Setup, sl
 function copyInto(root: string, slot: string, rel: string, k: number): void {
   const source = join(root, rel);
   const target = join(slot, rel);
-  mkdirSync(dirname(target), { recursive: true });
+  const refused = makeDirs(slot, dirname(target));
+  if (refused !== null) throw new Stop(`slot ${k}: ${rel} cannot be copied: ${refused}`, 1);
   if (!inside(slot, join(realpathSync(dirname(target)), rel.split("/").pop() as string))) throw new Stop(`slot ${k}: ${rel} would be copied outside the slot`, 1);
   const kind = lstatSync(source);
   const there = existsSync(target) || isLink(target) ? lstatSync(target) : null;
@@ -430,11 +501,16 @@ function copyInto(root: string, slot: string, rel: string, k: number): void {
 const shellWord = (path: string): string => (/^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replace(/'/g, `'\\''`)}'`);
 
 function prepare(ctx: Context, args: Args): number {
-  // A batch whose children ran waits for its merge: preparing again would move their slots and start them over.
-  const waiting = launched(ctx);
-  if (waiting.length > 0) throw new Stop(`LAUNCHED ${waiting.join(",")}: the wave state holds these todos of wave ${ctx.wave} as launched and not merged; merge them before any new launch`, 4);
-  const outside = (args.todos ?? []).filter((id) => !ctx.waveTodos.includes(id) || ctx.passed.has(id));
+  // Both guards run before any slot is touched. A serial wave builds one todo at a time, so it starts no batch, and its wave state stays as it is.
+  const state = ctx.v.readWaveState(ctx.runDir);
+  if (state !== null && state !== "invalid" && state.wave === ctx.wave && state.serial) throw new Stop(`wave ${ctx.wave} is marked serial, so it builds one todo at a time; its wave state is unchanged`, 1, false);
+  // Unfinished work of the wave is merged first: a new batch would move its slots, start its children over, or merge past its commit.
+  const waiting = unfinished(ctx, state);
+  if (waiting.length > 0) throw new Stop(`LAUNCHED ${waiting.join(",")}: the wave state holds these todos of wave ${ctx.wave} as launched or landed, without a pass receipt; merge them before any new launch`, 4);
+  const outside = args.todos.filter((id) => !ctx.waveTodos.includes(id) || ctx.passed.has(id));
   if (outside.length > 0) throw new Stop(`--todos names ${outside.join(", ")}, not a pending todo of the next wave`, 2);
+  const refusal = ctx.v.conversionRefusal(ctx.root);
+  if (refusal !== null) throw new Stop(`the git setup can run a project command on a working file: ${refusal}`, 1);
   const setup = readSetup(ctx.root);
   approve(setup, args.digest);
   const slots: { slot: number; path: string }[] = [];
@@ -449,7 +525,7 @@ function prepare(ctx: Context, args: Args): number {
     }
     slots.push({ slot: k, path: slot });
   }
-  if (args.todos) recordBatch(ctx, args.todos);
+  recordBatch(ctx, args.todos);
   console.log(JSON.stringify({ slots }));
   return 0;
 }
@@ -462,7 +538,12 @@ function cleanup(ctx: Context): number {
   return 0;
 }
 
+/** Runs the command with git's repository variables dropped, so every git call, the validator's included, reads the checkout at `--root`. */
 export function main(argv: string[]): number {
+  return withoutRepositoryEnv(() => runCommand(argv));
+}
+
+function runCommand(argv: string[]): number {
   const args = parseArgs(argv);
   if (args === "help") {
     console.log(USAGE);
@@ -477,8 +558,8 @@ export function main(argv: string[]): number {
     return 2;
   }
   const v: V = require(VALIDATOR);
-  if (typeof v.readWaveState !== "function") {
-    console.log(`error: the plan-review skill beside this skill is older than 4.4.0 (${VALIDATOR}); update the planning skills together`);
+  if (typeof v.readWaveState !== "function" || typeof v.conversionRefusal !== "function") {
+    console.log(`error: the plan-review skill beside this skill is older than 5.0.0 and lacks the conversion check, conversionRefusal (${VALIDATOR}); update the planning skills together`);
     return 2;
   }
   let ctx: Context;
@@ -495,7 +576,7 @@ export function main(argv: string[]): number {
   } catch (error) {
     const stop = error instanceof Stop ? error : new Stop(`unexpected error: ${(error as Error).message}`, 1);
     if (stop.code === 1) {
-      console.log(`SLOTS: SERIAL; ${stop.message}; ${markSerial(ctx)}`);
+      console.log(`SLOTS: SERIAL; ${stop.message}${stop.mark ? `; ${markSerial(ctx)}` : ""}`);
       return 1;
     }
     console.log(stop.code === 2 ? `error: ${stop.message}` : stop.message);
