@@ -16,7 +16,7 @@ Free to use, including commercially, with attribution. Source-available under CC
 
 Skills are installed with the [`skills`](https://www.npmjs.com/package/skills) CLI. No clone, no build step.
 
-Install everything — all twenty skills. `--all` installs them into all agents, without prompts:
+Install everything — all twenty-two skills. `--all` installs them into all agents, without prompts:
 
 ```bash
 npx skills add Sillybit-io/silly-skills --all

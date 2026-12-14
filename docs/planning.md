@@ -28,6 +28,18 @@ flowchart TD
 
 **Change a plan during a build.** Say what to change in the building session. The coordinator hands the change to a fresh `plan-writer`, then to a `plan-reviewer` for one round. After an `OKAY`, the build goes on from the next open todo and keeps the todos already done.
 
+**Research before planning.** When a plan depends on outside facts, such as a library's API or a vendor's limits, start the `plan-researcher` persona yourself with your questions. It runs the `research-note` skill, which lives in the `workflow` category, and writes one note at `docs/plans/research/<date>-<slug>.md`: a short answer per question and a ledger of sources, each row `verified` or `unverified`. No planning agent launches it. Name the note when you ask `plan-writer` for the plan. The writer reads the ledger first, cites a `verified` row for the version your project uses without opening its source again, and opens again only the rows a todo's Acceptance depends on and every `unverified` row.
+
+**Wave hint.** When the validator checks a plan in plan mode, its text output ends with one line: how many todos, how many waves, and the widest wave. When two todos in consecutive waves could run together but their `Owns` overlap, the line names the pair and the shared entries. A writer can then split a file or move a todo so more of a wave builds in parallel. The line is advice only: it never changes the verdict or the exit code.
+
+**Measure the cost.** The `ai-audit` skill ships a read-only cost report, `scripts/cost-report.ts`, that reads OpenCode's session database and prints, for each role and each model line under it, sessions, tokens, active minutes, and cost. To see whether a change added tokens, compare a window before it with a window after it:
+
+```bash
+bun skills/ai-health/ai-audit/scripts/cost-report.ts --role plan- --before 2026-11-01..2026-11-30 --after 2026-12-01..2026-12-31
+```
+
+In an installed copy, use the path of `ai-audit` under your skills folder. Each role row shows the change in percent and marks a rise above 10% in median tokens or median cost as `FAIL`. A row with fewer than five sessions says `not measured yet`. `--db <path>` reads another database, `--parents` shows how many children a session ran at once, and `--plans <dir>` counts review rounds, todos, and waves per plan.
+
 **Install them together.** `plan-builder`, `plan-loop`, and `plan-result-review` all use the validator bundled inside `plan-review`, so each one needs `plan-review` installed beside it; `plan-loop` also needs `plan-writer`, and `plan-builder` needs `plan-result-review`. The `skills` CLI installs only the skills you name, so install the whole category to get all six: `npx skills add https://github.com/Sillybit-io/silly-skills/tree/main/skills/planning`. `plan-scout` is optional everywhere it is offered — every skill that can delegate to it also works without it, searching the codebase itself instead. A coordinating skill always runs in your main session, because a child session may not be allowed to launch children.
 
 Version 2.0.0 of the planning skills writes plan format 2; a plan written before it finishes on the version that wrote it. The planning skills also work inside Claude Code's Plan Mode and Grok Build's Plan mode, as [Agents in each tool](agents.md#plan-modes-in-each-tool) explains.
