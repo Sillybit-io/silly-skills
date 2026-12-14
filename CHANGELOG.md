@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-14
+
 ### Added
 
 - `research-note` 0.1.0: answers a caller's research questions from the public web and writes one note at `docs/plans/research/<date>-<slug>.md`. The note holds the questions, a short answer to each, and a ledger of at most 40 rows and 12 KB: claim, link, read time, handle, and `verified` or `unverified`. A row is `verified` only when the source was opened and the row quotes it. It reads breadth-first, opens at most 40 sources, never writes over a note, and when the write is refused or fails it replies `NOT WRITTEN`, leaves any existing note as it is, and names no note. It suggests `anthropic/claude-sonnet-5-5` at `high`.
