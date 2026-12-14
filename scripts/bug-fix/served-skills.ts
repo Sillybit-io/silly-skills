@@ -514,23 +514,26 @@ export const MAX_REPLY = "review at max";
 /** The whole sentence is the reply or an imperative to run it; the only condition allowed is the deeper pass, which the escalation already knows to hold. */
 const ASKS_FOR_MAX = /^(?:(?:yes|ok|okay|sure|go ahead)\b[,!]?\s+)?(?:if the (?:review|reviewer) (?:needs|wants|asks for) a deeper pass,\s*)?(?:please\s+)?(?:(?:do|run|start|launch)\s+(?:(?:a|one|another)\s+)?(?:more\s+)?)?review at `?max`?(?:,?\s+please)?\s*[.!]?$/i;
 
-const BREAK = /[.!?]\s+(?=\S)/g;
-const BOUNDARY = /[\p{Sentence_Terminal};:\u2026]/u;
+const BREAK = /[.!?]\s+/g;
+/** A break after one of these words runs on, as after `viz.`. Limit: an abbreviation outside this list counts as a sentence end. */
+const ABBREVIATIONS = ["e.g", "i.e", "viz", "cf", "etc", "vs", "ex", "approx", "incl", "esp"];
+const MARKER = /^(?:\d+|\p{L})\)?$/u;
+const EXAMPLE_CUE = /:$|\b(?:for example|such as|like)\b|\be\.g\./i;
 
-/** A period after a letter may end an abbreviation, as in `viz.`, so that break stays inside the sentence. */
-function sureBreak(text: string, cut: RegExpExecArray): boolean {
-  if (!/^\p{Lu}/u.test(text.slice(cut.index + cut[0].length))) return false;
-  return cut[0][0] !== "." || !/[\p{L}\p{M}.]$/u.test(text.slice(0, cut.index));
+function endsSentence(before: string): boolean {
+  const token = (before.split(" ").at(-1) ?? "").replace(/^["'(\u2018\u201c]+(?=.)/u, "");
+  return !MARKER.test(token) && !ABBREVIATIONS.includes(token.toLowerCase());
 }
 
-/** Permission comes only from the last sentence of the owner's latest message, after its last sure break; any boundary inside it asks. */
+/** Grants only when the last sentence of the latest message is the instruction and the sentence before it gives no example. */
 export function asksForMax(messages: readonly string[]): boolean {
-  const latest = messages.at(-1)?.trim();
-  if (latest === undefined || latest === "") return false;
-  const cut = [...latest.matchAll(BREAK)].findLast((m) => sureBreak(latest, m));
-  const last = (cut === undefined ? latest : latest.slice(cut.index + cut[0].length)).replace(/\s+/g, " ").trim();
-  if (BOUNDARY.test(last.replace(/[.!]$/, ""))) return false;
-  return ASKS_FOR_MAX.test(last);
+  const text = (messages.at(-1) ?? "").replace(/\s+/g, " ").trim();
+  const cuts = [...text.matchAll(BREAK)].filter((m) => endsSentence(text.slice(0, m.index)));
+  const last = cuts.at(-1);
+  const end = last === undefined ? 0 : last.index + last[0].length;
+  const before = cuts.at(-2);
+  const previous = last === undefined ? "" : text.slice(before === undefined ? 0 : before.index + before[0].length, last.index).trim();
+  return ASKS_FOR_MAX.test(text.slice(end)) && !EXAMPLE_CUE.test(previous);
 }
 export type EscalationLaunch = Readonly<{ model: string } | { effort: "max" }>;
 export type EscalationContext = { host: HostTool; wrapper: string; ownerWords: readonly string[]; listing?: readonly string[]; escalated: boolean };
