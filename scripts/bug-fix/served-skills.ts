@@ -515,12 +515,12 @@ export const MAX_REPLY = "review at max";
 const ASKS_FOR_MAX = /^(?:(?:yes|ok|okay|sure|go ahead)\b[,!]?\s+)?(?:if the (?:review|reviewer) (?:needs|wants|asks for) a deeper pass,\s*)?(?:please\s+)?(?:(?:do|run|start|launch)\s+(?:(?:a|one|another)\s+)?(?:more\s+)?)?review at `?max`?(?:,?\s+please)?\s*[.!]?$/i;
 
 /** Permission comes only from the last sentence of the owner's latest message; anything else is a no, and the parent asks instead.
- * A line break is only a space, so a condition wrapped onto the line before stays part of the sentence. */
+ * A line break is only a space and a semicolon joins clauses of one sentence, so a condition before either stays part of it. */
 export function asksForMax(messages: readonly string[]): boolean {
   const latest = messages.at(-1);
   if (latest === undefined) return false;
   const last = latest
-    .split(/(?<=[.!?;])\s+/)
+    .split(/(?<=[.!?])\s+/)
     .map((raw) => raw.replace(/\s+/g, " ").trim())
     .filter((sentence) => sentence !== "")
     .at(-1);

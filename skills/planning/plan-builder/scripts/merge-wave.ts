@@ -68,7 +68,9 @@ later run prints FALLBACK for a failed todo and applies nothing. Exit 2:
 "CHECKPOINT T<n>: <reason>". A refusal applies nothing: a refused conversion
 check, a failed check, a landed commit whose receipt was refused, or a blocked
 child's work that cannot be handed over whole, which stays in the slot the
-reason names. A cherry-pick or a handoff apply that fails after a write says
+reason names. A file system failure before the first write, such as a
+temporary directory that cannot be made, is such a refusal too: the reason
+names the slot and says nothing was applied. A cherry-pick or a handoff apply that fails after a write says
 the main checkout may hold part of the work and names every path; nothing is
 undone, and a retry is refused while those paths hold changes. A handoff whose
 wave state cannot be saved afterwards says the main checkout already holds the
@@ -353,6 +355,9 @@ function slotHead(at: string): string {
   return p.out.trim();
 }
 
+/** The text of anything thrown: a Stop's reason, or a file system error, such as a failed temporary directory, with its message. */
+const thrown = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
 const pathList = (paths: string[]): string => `${paths.slice(0, 5).join(", ")}${paths.length > 5 ? `, and ${paths.length - 5} more` : ""}`;
 
 /** The line of a write that failed part-way: nothing is undone, and a retry is refused while the paths hold changes. */
@@ -380,8 +385,8 @@ function handCommit(ctx: Context, todo: Validator.Todo, sha: string, k: number |
     paths = commitPaths(ctx, todo, sha);
     checkApplies(ctx, sha, paths);
   } catch (error) {
-    if (!(error instanceof Stop)) throw error;
-    return { kind: "stop", text: `${where} was not applied: ${error.message}` };
+    // Nothing is written before the cherry-pick, so any failure here, a file system one too, leaves the commit where it is.
+    return { kind: "stop", text: `${where} was not applied: ${thrown(error)}` };
   }
   const pick = git(ctx.root, ["cherry-pick", "--no-commit", sha]);
   if (pick.code !== 0) return partWay(`git cherry-pick --no-commit of ${where.slice("its ".length)} failed: ${lastLine(pick.err)}`, "index and working files", paths);
@@ -391,45 +396,49 @@ function handCommit(ctx: Context, todo: Validator.Todo, sha: string, k: number |
 /** A blocked child without a commit, when the slot's HEAD is in the main checkout's history: its staged layer goes to the main index, its working layer to the working files. */
 function handOff(ctx: Context, todo: Validator.Todo, k: number | null): HandOff {
   const keep = (why: string): HandOff => ({ kind: "stop", text: `it made no commit, and its edits stay ${k === null ? "where it left them" : `in slot ${k}`}: ${why}` });
-  const refused = conversion(ctx);
-  if (refused !== null) return keep(refused);
-  if (k === null) return keep("the wave state names no slot");
-  const slot = checkedSlot(ctx.root, ctx.runDir, k);
-  if ("error" in slot) return keep(slot.error);
-  const at = slot.path;
-  const reads = SLOT_READS;
+  // Before the first apply nothing is written, so a file system failure keeps the edits in the slot, with what was thrown and that nothing was applied.
+  const unwritten = (error: unknown): HandOff => keep(error instanceof Stop ? error.message : `${thrown(error)}; nothing was applied`);
+  let at: string;
   let paths: string[];
   try {
+    const refused = conversion(ctx);
+    if (refused !== null) throw new Stop(refused);
+    if (k === null) throw new Stop("the wave state names no slot");
+    const slot = checkedSlot(ctx.root, ctx.runDir, k);
+    if ("error" in slot) throw new Stop(slot.error);
+    at = slot.path;
     const top = slotHead(at);
     if (!inMainHistory(ctx, top)) return { kind: "stop", text: `it reported no commit, but slot ${k} holds commit ${top}, which is not in the main checkout's history; its work stays in slot ${k}` };
     paths = slotEdits(at);
   } catch (error) {
-    if (!(error instanceof Stop)) throw error;
-    return keep(error.message);
+    return unwritten(error);
   }
-  if (paths.length === 0) return { kind: "none", text: "it made no commit and left no edits in its slot" };
+  if (paths.length === 0) return { kind: "none", text: `it made no commit and left no edits in slot ${k}, so nothing was applied` };
   const outside = paths.filter((p) => !ownsPath(todo.owns, p));
   if (outside.length > 0) return keep(`${outside.slice(0, 5).join(", ")} outside Owns`);
-  const temp = mkdtempSync(join(tmpdir(), "merge-wave-"));
+  const reads = SLOT_READS;
+  let temp: string | null = null;
   try {
-    // The working layer is read through a copy of the slot's index, so the slot's own index stays as it is.
-    const indexFile = git(at, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
-    if (indexFile.code !== 0) return keep(`git cannot name the slot's index: ${lastLine(indexFile.err)}`);
-    const copy = { ...reads, GIT_INDEX_FILE: join(temp, "index") };
-    copyFileSync(indexFile.out.trim(), copy.GIT_INDEX_FILE);
-    const add = git(at, ["add", "-A", "--", ...paths.map((p) => `:(literal)${p}`)], false, copy);
-    if (add.code !== 0) return keep(lastLine(add.err));
-    const patch = ["diff-index", "--cached", "-p", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD"];
-    const index = gitBytes(at, patch, reads);
-    const files = gitBytes(at, patch, copy);
-    if (index.code !== 0 || files.code !== 0) return keep("git cannot read its edits");
+    let index: { code: number; out: Buffer };
+    let files: { code: number; out: Buffer };
     try {
+      temp = mkdtempSync(join(tmpdir(), "merge-wave-"));
+      // The working layer is read through a copy of the slot's index, so the slot's own index stays as it is.
+      const indexFile = git(at, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+      if (indexFile.code !== 0) throw new Stop(`git cannot name the slot's index: ${lastLine(indexFile.err)}`);
+      const copy = { ...reads, GIT_INDEX_FILE: join(temp, "index") };
+      copyFileSync(indexFile.out.trim(), copy.GIT_INDEX_FILE);
+      const add = git(at, ["add", "-A", "--", ...paths.map((p) => `:(literal)${p}`)], false, copy);
+      if (add.code !== 0) throw new Stop(lastLine(add.err));
+      const patch = ["diff-index", "--cached", "-p", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD"];
+      index = gitBytes(at, patch, reads);
+      files = gitBytes(at, patch, copy);
+      if (index.code !== 0 || files.code !== 0) throw new Stop("git cannot read its edits");
       checkClean(ctx, paths);
       checkPatch(ctx, index.out, ["--cached"], "they do not apply cleanly");
       checkPatch(ctx, files.out, [], "they do not apply cleanly");
     } catch (error) {
-      if (!(error instanceof Stop)) throw error;
-      return keep(error.message);
+      return unwritten(error);
     }
     // git apply --cached writes the index whole or not at all, so a refused first apply leaves the main checkout as it was.
     const toIndex = index.out.length === 0 ? null : git(ctx.root, ["apply", "--cached", "-"], false, {}, index.out);
@@ -441,7 +450,10 @@ function handOff(ctx: Context, todo: Validator.Todo, k: number | null): HandOff 
     }
     return { kind: "applied", text: `its edits in slot ${k} stay in the main checkout, uncommitted`, source: `slot ${k}`, paths };
   } finally {
-    rmSync(temp, { recursive: true, force: true });
+    // A temporary copy left behind changes nothing in the handoff, so a failed removal never hides what was applied.
+    try {
+      if (temp !== null) rmSync(temp, { recursive: true, force: true });
+    } catch {}
   }
 }
 
@@ -516,11 +528,11 @@ function fallBack(ctx: Context, state: Validator.WaveState, todo: Validator.Todo
   try {
     writeState(ctx, { ...state, serial: true, todos: { ...state.todos, [todo.id]: { ...entry, status: "failed" } } });
   } catch (error) {
-    if (!(error instanceof Stop)) throw error;
-    const held = `the wave state still holds ${todo.id} as blocked, because it could not be saved: ${error.message}`;
+    // Any failure, a file system one too, ends here: the work may already be in the main checkout, so it is reported, never thrown.
+    const held = `the wave state still holds ${todo.id} as blocked, because it could not be saved: ${thrown(error)}`;
     const line =
       handed.kind === "none"
-        ? `${handed.text}, but ${held}; nothing was applied, so run the merge again once the wave state can be written`
+        ? `${handed.text}, but ${held}; run the merge again once the wave state can be written`
         : `the main checkout already holds its work from ${handed.source}, uncommitted, on ${handed.paths.join(", ")}, but ${held}; nothing was undone. Do not merge ${todo.id} again: finish it from the main checkout, or reconcile those paths by hand first`;
     return { kind: "checkpoint", lines: [`CHECKPOINT ${todo.id}: ${reason}; ${line}`] };
   }

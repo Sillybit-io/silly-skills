@@ -887,14 +887,14 @@ describe("merge-wave blocked handoff", () => {
     return f;
   };
   const TWO_FILES = { "src/t1.ts": "export const part = 1;\n", "src/t1/extra.ts": "export const extra = 1;\n" };
-  /** Merges T1 with a `git` first on PATH that runs the real one and, after the handoff's cherry-pick or apply, makes the wave folder read-only, so only the last state write fails. */
-  const mergeLockingWave = (f: Fixture): { code: number; out: string } => {
+  /** Merges T1 with a `git` first on PATH that runs the real one and, after the handoff's cherry-pick or apply, or after the git call `after` matches, makes the wave folder read-only, so only the last state write fails. */
+  const mergeLockingWave = (f: Fixture, after = `*" cherry-pick "*|*" apply "*`): { code: number; out: string } => {
     const real = spawnSync("sh", ["-c", "command -v git"], { env: GIT_ENV, encoding: "utf8" }).stdout.trim();
     const bin = realpathSync(mkdtempSync(join(tmpdir(), "merge-wave-git-")));
     dirs.push(bin);
     const wave = join(f.runDir, "wave");
     locked.push(wave);
-    writeFileSync(join(bin, "git"), `#!/bin/sh\n'${real}' "$@"\ncode=$?\ncase " $* " in *" --check "*) ;; *" cherry-pick "*|*" apply "*) chmod 555 '${wave}' ;; esac\nexit $code\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "git"), `#!/bin/sh\n'${real}' "$@"\ncode=$?\ncase " $* " in *" --check "*) ;; ${after}) chmod 555 '${wave}' ;; esac\nexit $code\n`, { mode: 0o755 });
     const p = spawnSync("bun", [MERGE, PLAN, "--root", f.root, "--todos", "T1"], { cwd: f.root, env: { ...GIT_ENV, PATH: `${bin}:${GIT_ENV.PATH}` }, encoding: "utf8" });
     return { code: p.status ?? 1, out: `${p.stdout}${p.stderr}`.trim() };
   };
@@ -1000,7 +1000,24 @@ describe("merge-wave blocked handoff", () => {
     expect(stateOf(f)).toMatchObject({ serial: false, todos: { T1: { status: "ready", commit: second, landed: null } } });
   });
 
-  test("blocked handoff: P11, a working-file apply that fails after the staged layer was applied says the index may hold part of the work, and a second run is refused and applies nothing", () => {
+  test("blocked handoff: P11, a working-file apply that fails after the staged layer was applied says the index may hold part of the work, and a second run is refused and applies nothing; a file system failure before the first write names the slot and applies nothing", () => {
+    // A temporary directory that cannot be made fails before either apply: the CHECKPOINT names the slot and says nothing was applied.
+    const e = fixture();
+    launchedBatch(e);
+    child(e, 1, "T1", { commit: false, blocked: "stuck" });
+    const untouched = checkout(e);
+    const missing = join(e.root, "no-such-tmp");
+    const p = spawnSync("bun", [MERGE, PLAN, "--root", e.root, "--todos", "T1"], { cwd: e.root, env: { ...GIT_ENV, TMPDIR: missing }, encoding: "utf8" });
+    const early = `${p.stdout}${p.stderr}`.trim();
+    expect(p.status).toBe(2);
+    expect(early).toStartWith("CHECKPOINT T1: stuck; it made no commit, and its edits stay in slot 1: ");
+    expect(early).toContain(missing);
+    expect(early).toEndWith("; nothing was applied");
+    expect(checkout(e)).toEqual(untouched);
+    expect(stateOf(e)).toMatchObject({ serial: false, todos: { T1: { status: "blocked" } } });
+    // The edits are still in the slot, so a run with a working temporary directory hands them over.
+    expect(merge(e, "T1")).toEqual({ code: 1, out: "FALLBACK T1: stuck; its edits in slot 1 stay in the main checkout, uncommitted" });
+
     const f = readOnlyFixture();
     launchedBatch(f);
     child(f, 1, "T1", { commit: false, blocked: "stuck", files: TWO_FILES });
@@ -1028,11 +1045,23 @@ describe("merge-wave blocked handoff", () => {
     const f = fixture();
     launchedBatch(f);
     child(f, 1, "T1", { commit: false, blocked: "stuck", files: {} });
-    expect(merge(f, "T1")).toEqual({ code: 1, out: "FALLBACK T1: stuck; it made no commit and left no edits in its slot" });
+    expect(merge(f, "T1")).toEqual({ code: 1, out: "FALLBACK T1: stuck; it made no commit and left no edits in slot 1, so nothing was applied" });
     expect(stateOf(f)).toMatchObject({ serial: true, todos: { T1: { status: "failed" } } });
     const r = resume(f);
     expect([r.errors, r.nextTodo, r.recoveryRequired]).toEqual([[], "T1", false]);
     expect(["launched", "ready", "kept", "receipt", "parallel"].filter((key) => key in r)).toEqual([]);
+
+    // The wave state cannot be saved after the empty slot was read: the CHECKPOINT names the slot and says nothing was applied.
+    const g = fixture();
+    launchedBatch(g);
+    child(g, 1, "T1", { commit: false, blocked: "stuck", files: {} });
+    const before = checkout(g);
+    const failed = mergeLockingWave(g, `*" --others "*`);
+    expect(failed.code).toBe(2);
+    expect(failed.out).toStartWith("CHECKPOINT T1: stuck; it made no commit and left no edits in slot 1, so nothing was applied, but the wave state still holds T1 as blocked, because it could not be saved: ");
+    expect(failed.out).toEndWith("; run the merge again once the wave state can be written");
+    expect(checkout(g)).toEqual(before);
+    expect(stateOf(g)).toMatchObject({ serial: false, todos: { T1: { status: "blocked" } } });
   });
 
   test("blocked handoff: P13, a whole commit whose child recorded a failing check prints FALLBACK, holds the todo failed, and resume asks for recovery; when the wave state cannot be saved after the handoff, a CHECKPOINT says where the work is", () => {

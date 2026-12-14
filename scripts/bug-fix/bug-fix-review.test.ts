@@ -3393,8 +3393,10 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
     for (const words of ["If it is cheap, review at max.", "If you agree, review at max.", "Yes, if the cost is low, run one more review at max."]) asksAgain([`fix bug: ${REPORT} ${words}`]);
     // A line break inside the sentence keeps the condition with it.
     for (const words of ["If it is cheap,\nreview at max.", "If it is cheap\nreview at max", "Yes, if the cost is low,\r\nrun one more review at max.", "If you agree,\n\nreview at max"]) asksAgain([`fix bug: ${REPORT}\n${words}`]);
+    // A semicolon joins clauses of one sentence, so the clause before it stays part of the last sentence.
+    for (const words of ["If it is cheap; review at max.", "Only if it is cheap; review at max", "Hold off unless the cost is low;\nreview at max."]) asksAgain([`fix bug: ${REPORT} ${words}`]);
     // The deeper-pass condition, the one the escalation step already knows to hold, still grants, wrapped or not.
-    for (const words of ["If the reviewer asks for a deeper pass, review at max.", "Yes, if the review wants a deeper pass, run one more review at max.", "If the review needs a deeper pass,\nreview\nat max.", `fix bug: ${REPORT}\n${MAX_REPLY}\n`])
+    for (const words of ["If the reviewer asks for a deeper pass, review at max.", "Yes, if the review wants a deeper pass, run one more review at max.", "If the review needs a deeper pass,\nreview\nat max.", `fix bug: ${REPORT}\n${MAX_REPLY}\n`, `fix bug: ${REPORT} The cost is fine. Review at max.`])
       expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
   });
 
