@@ -613,7 +613,6 @@ describe("merge-wave", () => {
 });
 
 describe("merge-wave same checkout", () => {
-  /** A merge started as a child process with `extra` added to its environment. */
   const mergeUnder = (f: Fixture, extra: Record<string, string>, todos: string, ...more: string[]): { code: number; out: string } => {
     const p = spawnSync("bun", [MERGE, PLAN, "--root", f.root, "--todos", todos, ...more], { cwd: f.root, env: { ...GIT_ENV, ...extra }, encoding: "utf8" });
     return { code: p.status ?? 1, out: `${p.stdout}${p.stderr}`.trim() };
@@ -689,13 +688,11 @@ describe("merge-wave same checkout", () => {
 });
 
 describe("merge-wave no project command", () => {
-  /** A directory outside the fixture for the marker files and the programs that make them. */
   const outside = (): string => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "merge-wave-markers-")));
     dirs.push(dir);
     return dir;
   };
-  /** A program that makes `marker` and exits `exit`. */
   const program = (dir: string, name: string, marker: string, exit = 0): string => {
     const path = join(dir, name);
     writeFileSync(path, `#!/bin/sh\ntouch '${marker}'\nexit ${exit}\n`, { mode: 0o755 });
@@ -1037,7 +1034,6 @@ describe("merge-wave blocked handoff", () => {
     expect(merge(f, "T1,T2")).toEqual({ code: 1, out: "FALLBACK T1: stuck; its changes stay in the main checkout, uncommitted" });
     expect(stateOf(f)).toMatchObject({ serial: true, todos: { T1: { status: "failed" }, T2: { status: "blocked", commit: t2 } } });
 
-    // The recovery child completes T1 in the main checkout.
     expect(bun(f.root, RECORD, PLAN, "--root", f.root, "--todo", "T1", "--event", "recovery", "--note", "T1 changes from the blocked slot").code).toBe(0);
     git(f.root, "commit", "-q", "-m", "feat: part T1", "--", "src/t1.ts", DIR);
     expect(bun(f.root, RECORD, PLAN, "--root", f.root, "--todo", "T1", "--event", "pass", "--commit", "HEAD", ...checkArgs(CHECK_IDS)).code).toBe(0);
