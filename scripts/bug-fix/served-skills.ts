@@ -510,16 +510,12 @@ export const ESCALATE_ONCE = "Act on it only when `missing` is exactly `deeper p
 export const ESCALATE_ADMISSION = "Admit a fresh reviewer for the same package as in Check the reviewer, with a new invocation";
 export const OWNER_MAX = "the owner's own words in this session ask for a review at `max`";
 export const MAX_REPLY = "review at max";
-const ASKS_FOR_MAX = /\breview at `?max`?(?![\w#-])/i;
-const REFUSES = /\b(?:no|not|never|nor|without|avoid|skip|cancel|stop|instead|rather)\b|n['’]t\b/i;
-const QUOTES = /["'“”‘’`]\s*review at `?max|review at `?max`?\s*["'“”‘’]|\b(?:reply|replies|replied|says?|said|wrote|writes|quotes?|quoted|asks? (?:me|you) to)\b/i;
+/** The whole sentence is the requested reply or an imperative to run it, such as "Yes, run one more review at max."; a question or a hedge is not. */
+const ASKS_FOR_MAX = /^(?:(?:yes|ok|okay|sure|go ahead)\b[,!]?\s+)?(?:if [^,?"'“”‘’`]+,\s*)?(?:please\s+)?(?:(?:do|run|start|launch)\s+(?:(?:a|one|another)\s+)?(?:more\s+)?)?review at `?max`?(?:,?\s+please)?\s*[.!]?$/i;
 
-/** Permission only from a sentence that asks for the phrase: a refusal, a quotation, or a reported reply is a no, and the parent asks instead. */
+/** Permission only from a sentence that affirmatively asks for the review; anything else, ambiguous wording included, is a no, and the parent asks instead. */
 export function asksForMax(words: string): boolean {
-  return words.split(/\r?\n|(?<=[.!?;])\s+/).some((raw) => {
-    const sentence = raw.trim();
-    return ASKS_FOR_MAX.test(sentence) && !sentence.startsWith(">") && !REFUSES.test(sentence) && !QUOTES.test(sentence);
-  });
+  return words.split(/\r?\n|(?<=[.!?;])\s+/).some((raw) => ASKS_FOR_MAX.test(raw.trim()));
 }
 export type EscalationLaunch = Readonly<{ model: string } | { effort: "max" }>;
 export type EscalationContext = { host: HostTool; wrapper: string; ownerWords: readonly string[]; listing?: readonly string[]; escalated: boolean };

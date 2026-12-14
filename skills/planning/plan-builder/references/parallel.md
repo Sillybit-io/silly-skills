@@ -1,6 +1,6 @@
 # Parallel waves
 
-Read this file when the resume JSON holds `receipt`, `ready`, `kept`, or `parallel`. Handle them in that order, ahead of `recoveryRequired`. Both scripts sit in this skill's `scripts/` and print one line per result: the coordinator reads that line, as it reads a child's reply.
+Read this file when the resume JSON holds `receipt`, `kept`, `launched`, `ready`, or `parallel`. Handle them in that order, ahead of `recoveryRequired` and any child launch. Both scripts sit in this skill's `scripts/` and print one line per result: the coordinator reads that line, as it reads a child's reply.
 
 ## Why slots, not one shared checkout
 
@@ -22,8 +22,8 @@ Read this file when the resume JSON holds `receipt`, `ready`, `kept`, or `parall
 3. **Wait.** Wait for every reply before anything else. Each is `TODO-RESULT: READY T<n> (<sha>)` or `TODO-RESULT: BLOCKED T<n> (<reason>)`.
 4. **Merge.** Run `bun <this-skill-base>/scripts/merge-wave.ts <plan> --todos <the listed ids, comma-separated, in order> --root <project>`. It prints `MERGED T<n> <sha> seq <n>` for each todo it merged.
    - Exit 0: every todo is merged. Go on with the resume step.
-   - Exit 1: it printed `FALLBACK T<n>: <reason>` and marked the wave serial. A blocked child's work, its slot commit or else its uncommitted edits in its slot, is now uncommitted in the main checkout when it stays inside `Owns` and applies cleanly. Go on with the resume step: a recovery child completes that todo, and a later todo's finished commit comes back as `ready`.
-   - Exit 2: it printed `CHECKPOINT T<n>: <reason>`. Stop with `PLAN-BUILD: CHECKPOINT (T<n>; <reason>)`. The commit stays in the wave state for the owner.
+   - Exit 1: it printed `FALLBACK T<n>: <reason>` and marked the wave serial. A blocked child's work, its slot commit or else its uncommitted edits in its slot, is now uncommitted in the main checkout: staged edits staged, the rest in the working files. Go on with the resume step: a recovery child completes that todo, and a later todo's finished commit comes back as `ready`.
+   - Exit 2: it printed `CHECKPOINT T<n>: <reason>`. Stop with `PLAN-BUILD: CHECKPOINT (T<n>; <reason>)`. The commit stays in the wave state for the owner. A blocked child's edits that cannot be handed over whole, such as edits outside `Owns` or on a path that names a filter, stay in the slot the reason names.
 
 ## Slot child task
 
@@ -36,6 +36,10 @@ What that command prints overrides the ordinary child rules.
 ```
 
 The slot rules it prints say: edit and run checks in the slot, commit there without the plan directory, write the checks, the commit, and the digest under `<run directory>/wave/T<n>/`, record no receipt, and reply with one line.
+
+## `launched`
+
+`launched` lists the todos of `nextTodo`'s wave that a batch launched and no merge took in yet, as after a restart between the launch and the merge. It comes with drift or an active todo too. Launch no child, for these todos or any other, and run no recovery. Run the merge script with `--todos <the listed ids, comma-separated, in order>`, and act on its exit as in step 4. A todo whose child wrote neither a commit nor `blocked` ends in exit 2, a CHECKPOINT, so a child that may still run is never started twice.
 
 ## `ready`
 

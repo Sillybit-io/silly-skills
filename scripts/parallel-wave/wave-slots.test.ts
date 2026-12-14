@@ -4,12 +4,12 @@
  * the .worktreeinclude copy list, a dirty slot, a refused worktree add, the
  * setup digest, a failed setup that runs again, and cleanup that only prints.
  * Also: the batch that --todos records and the exit 4 that keeps its slots,
- * a run directory or slot that resolves elsewhere, and a setup script that
- * runs from its approved bytes.
+ * a run directory or slot that resolves elsewhere, a setup script that runs
+ * from its approved bytes, and a link planted where a write lands.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readSetup, runSetup } from "../../skills/planning/plan-builder/scripts/wave-slots.ts";
@@ -318,6 +318,35 @@ describe("wave-slots prepare", () => {
     const copies = readdirSync(join(runDir(root), "setup"));
     expect(copies).toEqual([`${setup.kind === "script" ? setup.digest : ""}.sh`]);
     expect(readFileSync(join(runDir(root), "setup", copies[0]), "utf8")).toBe(approved);
+  });
+
+  test("a link planted at a temporary or final name never redirects a write out of the run directory", () => {
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "wave-slots-outside-")));
+    dirs.push(outside);
+    const victim = join(outside, "victim");
+    writeFileSync(victim, "the owner's file\n");
+    // The wave state: a link at the old temporary name is never written through.
+    const root = fixture();
+    mkdirSync(join(runDir(root), "wave"), { recursive: true });
+    symlinkSync(victim, join(runDir(root), "wave/state.json.tmp"));
+    expect(slots(root, "prepare", "--count", "1", "--todos", "T1").code).toBe(0);
+    expect(lstatSync(join(runDir(root), "wave/state.json")).isFile()).toBe(true);
+    expect(readWaveState(runDir(root))).toMatchObject({ todos: { T1: { slot: 1, status: "running" } } });
+    // The approved script copy: a link at the old temporary name is passed by, and one at the final name is refused.
+    const approved = 'printf approved > "$ROOT_WORKTREE_PATH/made-by-script"\n';
+    const scripted = fixture({ ".cursor/worktrees.json": JSON.stringify({ "setup-worktree": "setup.sh" }), ".cursor/setup.sh": approved });
+    const setup = readSetup(scripted);
+    const copy = join(runDir(scripted), `setup/${setup.kind === "script" ? setup.digest : ""}.sh`);
+    mkdirSync(join(runDir(scripted), "setup"), { recursive: true });
+    symlinkSync(victim, `${copy}.tmp`);
+    const slot = realpathSync(mkdtempSync(join(tmpdir(), "wave-slots-slot-")));
+    dirs.push(slot);
+    runSetup({ root: scripted, runDir: runDir(scripted) }, setup, slot, 1);
+    expect(readFileSync(join(scripted, "made-by-script"), "utf8")).toBe("approved");
+    rmSync(copy);
+    symlinkSync(victim, copy);
+    expect(() => runSetup({ root: scripted, runDir: runDir(scripted) }, setup, slot, 1)).toThrow("is not a regular file");
+    expect(readFileSync(victim, "utf8")).toBe("the owner's file\n");
   });
 });
 

@@ -4915,10 +4915,13 @@ describe("parallel waves", () => {
   test("a merged todo keeps its wave parallel; a finished, unmerged commit for nextTodo gives ready", () => {
     const s = waveBuild(three());
     passOne(s, "T1");
+    writeWaveState(s.root, { wave: 1, serial: false, todos: { T1: { slot: 1, status: "merged", commit: COMMIT, landed: head(s.root) } } });
+    expect(resume(s.root).parallel).toEqual(["T2", "T3"]);
     writeWaveState(s.root, { wave: 1, serial: false, todos: { T1: { slot: 1, status: "merged", commit: COMMIT, landed: head(s.root) }, T2: { slot: 2, status: "ready", commit: COMMIT }, T3: { slot: 3, status: "running" } } });
     const result = resume(s.root);
     expect(result.resumeEligible).toBe(true);
-    expect([result.nextTodo, result.ready, result.parallel]).toEqual(["T2", COMMIT, ["T2", "T3"]]);
+    // The unmerged rest of the batch is launched, so no new batch starts.
+    expect([result.nextTodo, result.ready, result.launched, "parallel" in result]).toEqual(["T2", COMMIT, ["T2", "T3"], false]);
     expect(compact(s.root)).toContain(`"ready":"${COMMIT}"`);
     // A blocked todo is not ready.
     writeWaveState(s.root, { wave: 1, serial: true, todos: { T1: { slot: 1, status: "merged", commit: COMMIT, landed: head(s.root) }, T2: { slot: 2, status: "blocked" } } });
@@ -4965,6 +4968,23 @@ describe("parallel waves", () => {
     write(s.root, "README.md", `${README}more\n`);
     git(s.root, "commit", "-q", "-am", "other");
     expect("receipt" in resume(s.root)).toBe(false);
+  });
+
+  test("a launched batch not yet merged gives launched ahead of recovery, and no parallel; a serial wave or a merge gives none", () => {
+    const s = waveBuild(three());
+    // prepare --todos recorded the batch; the children wrote their results, and the merge has not run.
+    writeWaveState(s.root, { wave: 1, serial: false, todos: Object.fromEntries(["T1", "T2", "T3"].map((id, k) => [id, { slot: k + 1, status: "running" }])) });
+    const clean = resume(s.root);
+    expect([clean.nextTodo, clean.launched, "parallel" in clean]).toEqual(["T1", ["T1", "T2", "T3"], false]);
+    expect(compact(s.root)).toContain('"launched":["T1","T2","T3"]');
+    // Drift in the main checkout asks for recovery, and the batch is still reported, so no child rebuilds T1.
+    writeFileSync(join(s.root, "src/cli.ts"), `${CLI}// unrecorded\n`);
+    const drift = resume(s.root);
+    expect([drift.recoveryRequired, drift.nextTodo, drift.launched, "parallel" in drift]).toEqual([true, "T1", ["T1", "T2", "T3"], false]);
+    writeWaveState(s.root, { wave: 1, serial: true, todos: { T1: { slot: 1, status: "running" } } });
+    expect("launched" in resume(s.root)).toBe(false);
+    writeWaveState(s.root, { wave: 2, serial: false, todos: { T4: { slot: 1, status: "running" } } });
+    expect("launched" in resume(s.root)).toBe(false);
   });
 
   test("an invalid wave state gives no parallel and one advisory line", () => {

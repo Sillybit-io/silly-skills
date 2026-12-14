@@ -736,7 +736,7 @@ function hookSkipGaps(text: string): string[] {
 }
 
 /** The step 3 bullet that sends the wave keys to the parallel reference. */
-const PARALLEL_POINTER = "- `receipt`, `ready`, `kept`, or `parallel` set: follow [references/parallel.md](references/parallel.md).";
+const PARALLEL_POINTER = "- `receipt`, `kept`, `launched`, `ready`, or `parallel`: follow [references/parallel.md](references/parallel.md).";
 
 /** Whether step 3 holds the parallel pointer ahead of its `recoveryRequired` bullet. */
 function parallelPointerGaps(text: string): string[] {

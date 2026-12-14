@@ -216,6 +216,8 @@ export type ValidationResult = {
   kept?: string;
   /** Only in resume mode: the todo whose commit the wave state holds as landed at HEAD without its receipt. */
   receipt?: string;
+  /** Only in resume mode: the todos of nextTodo's wave that a batch launched and no merge took in yet, so the coordinator merges them before any child starts. */
+  launched?: string[];
   exitCode: 0 | 1 | 2;
 };
 
@@ -3098,7 +3100,7 @@ function referencedPaths(todo: Todo): string[] {
   return todo.references.map((r) => r.replace(/:\d+(-\d+)?$/, "")).filter((p) => p !== "this file");
 }
 
-type WaveKeys = { parallel?: string[]; ready?: string; kept?: string; receipt?: string; gaps: string[] };
+type WaveKeys = { parallel?: string[]; ready?: string; kept?: string; receipt?: string; launched?: string[]; gaps: string[] };
 
 /** The resume keys parallel, ready, kept, and receipt, by the contract's Parallel waves rules. Read-only. */
 function waveKeys(plan: ParsedPlan, resume: ResumeOutcome, root: string, inGit: boolean, eligible: boolean): WaveKeys {
@@ -3133,6 +3135,13 @@ function waveKeys(plan: ParsedPlan, resume: ResumeOutcome, root: string, inGit: 
   if (entry && entry.status === "ready" && entry.commit && !passed.has(next)) {
     if (rechecked.has(next)) out.kept = entry.commit;
     else out.ready = entry.commit;
+  }
+
+  // A batch whose children may have finished is merged before anything else, recovery and serial builds included.
+  const launched = ofWave && !ofWave.serial ? wave.todos.filter((id) => !passed.has(id) && ["running", "ready", "blocked"].includes(ofWave.todos[id]?.status ?? "")) : [];
+  if (launched.length > 0) {
+    out.launched = order.filter((id) => launched.includes(id));
+    return out;
   }
 
   if (!eligible || !inGit || resume.activeTodo !== null || resume.recoveryRequired) return out;
@@ -3757,6 +3766,7 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
     if (wave.ready) result.ready = wave.ready;
     if (wave.kept) result.kept = wave.kept;
     if (wave.receipt) result.receipt = wave.receipt;
+    if (wave.launched) result.launched = wave.launched;
     ctx.capGaps.push(...wave.gaps);
   }
   // Soft caps and vague words never decide a verdict, so they join the gaps list only now.

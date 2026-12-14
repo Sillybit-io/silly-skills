@@ -15,12 +15,12 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import type * as Validator from "../../plan-review/scripts/validate-plan.ts";
 import { main as recordMain } from "./record-receipt.ts";
-import { checkedSlot, resolveRunDir } from "./wave-slots.ts";
+import { checkedSlot, resolveRunDir, writeInRun } from "./wave-slots.ts";
 
 const VALIDATOR = resolve(dirname(import.meta.path), "../../plan-review/scripts/validate-plan.ts");
 
@@ -43,9 +43,12 @@ only: the owner confirms the landed commit first.
 Exit 0: every todo is merged. Exit 1: "FALLBACK T<n>: <reason>"; the child was
 blocked or a hook refused the commit, its changes stay in the main checkout
 uncommitted, and the wave is marked serial. A blocked child without a commit
-hands over the uncommitted edits in its slot instead, when the wave state
-names the slot, the edits stay inside Owns, and they apply cleanly. Exit 2: "CHECKPOINT T<n>: <reason>"
-with nothing applied, or a landed commit whose receipt was refused, or a bad
+hands over the uncommitted edits in its slot instead: its staged edits to the
+index and the rest to the working files. Exit 2: "CHECKPOINT T<n>: <reason>"
+with nothing applied, or a landed commit whose receipt was refused, or a
+blocked child's slot edits that cannot be handed over whole: the wave state
+names no slot, a changed path is outside Owns, a path names a filter, or they
+do not apply cleanly. Those edits stay in the slot. Exit 2 also follows a bad
 argument or an unreadable input.`;
 
 type V = typeof Validator;
@@ -58,12 +61,19 @@ const REPOSITORY_ENV = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJEC
 
 class Stop extends Error {}
 
-/** Git in `cwd`, the root unless a slot is read. Hooks are off, except for the commit, where `hooks` keeps them. `extra` adds variables, such as a temporary index. */
-function git(cwd: string, args: string[], hooks = false, extra: Record<string, string> = {}): { code: number; out: string; err: string } {
+/** The environment of every git call: without the variables that name another repository or index, plus `extra`, such as a temporary index. */
+function gitEnv(extra: Record<string, string>): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env };
   for (const name of REPOSITORY_ENV) delete env[name];
-  Object.assign(env, extra);
-  const p = spawnSync("git", [...(hooks ? [] : ["-c", "core.hooksPath=/dev/null"]), ...args], { cwd, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  return Object.assign(env, extra);
+}
+
+/** Hooks and the file system monitor off, so git runs no project command. */
+const QUIET = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+
+/** Git in `cwd`, the root unless a slot is read. Hooks are off, except for the commit, where `hooks` keeps them. `input` goes to its stdin, as a patch for `git apply`. */
+function git(cwd: string, args: string[], hooks = false, extra: Record<string, string> = {}, input?: Buffer): { code: number; out: string; err: string } {
+  const p = spawnSync("git", [...(hooks ? [] : QUIET), ...args], { cwd, env: gitEnv(extra), input, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   return { code: p.status ?? 1, out: p.stdout ?? "", err: `${p.stderr ?? ""}${p.stdout ?? ""}`.trim() };
 }
 
@@ -158,10 +168,8 @@ export function ownsPath(owns: readonly string[], path: string): boolean {
 /* ── wave state ───────────────────────────────────────────────────────────── */
 
 function writeState(ctx: Context, state: Validator.WaveState): void {
-  const path = ctx.v.waveStatePath(ctx.runDir);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
-  renameSync(`${path}.tmp`, path);
+  const refused = writeInRun(ctx.runDir, "wave/state.json", `${JSON.stringify(state, null, 2)}\n`);
+  if (refused !== null) throw new Stop(refused);
 }
 
 /** The wave state of this wave: the file's when it describes it, or a new one. A committed todo of another wave without its receipt stops the run. */
@@ -245,55 +253,100 @@ function commitPaths(ctx: Context, todo: Validator.Todo, sha: string): string[] 
 }
 
 function gitBytes(cwd: string, args: string[], extra: Record<string, string> = {}): { code: number; out: Buffer } {
-  const env: Record<string, string | undefined> = { ...process.env };
-  for (const name of REPOSITORY_ENV) delete env[name];
-  Object.assign(env, extra);
-  const p = spawnSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd, env, maxBuffer: 256 * 1024 * 1024 });
+  const p = spawnSync("git", [...QUIET, ...args], { cwd, env: gitEnv(extra), maxBuffer: 256 * 1024 * 1024 });
   return { code: p.status ?? 1, out: p.stdout ?? Buffer.alloc(0) };
 }
 
-/** Stops when a path holds uncommitted changes in the main checkout, or when the patch does not apply cleanly there. */
-function checkPatch(ctx: Context, patch: Buffer | null, paths: string[], refused: string): void {
+/** Stops when a path holds uncommitted changes in the main checkout. */
+function checkClean(ctx: Context, paths: string[]): void {
   const status = git(ctx.root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", ...paths.map((p) => `:(literal)${p}`)]);
   if (status.code !== 0) throw new Stop(`git status failed: ${lastLine(status.err)}`);
   const dirty = nul(status.out).map((e) => e.slice(3));
   if (dirty.length > 0) throw new Stop(`${dirty.slice(0, 5).join(", ")} holds uncommitted changes in the main checkout`);
-  const check = patch === null ? null : spawnSync("git", ["-c", "core.hooksPath=/dev/null", "apply", "--check", "--index", "-"], { cwd: ctx.root, input: patch, encoding: "utf8" });
-  if (check === null || check.status !== 0) throw new Stop(`${refused}: ${lastLine(check?.stderr ?? "git cannot read it")}`);
+}
+
+/** Stops unless `git apply <mode>` takes the patch in the main checkout as it is now; the same git environment then applies it. An empty patch has nothing to apply. */
+function checkPatch(ctx: Context, patch: Buffer | null, mode: string[], refused: string): void {
+  if (patch === null) throw new Stop(`${refused}: git cannot read it`);
+  if (patch.length === 0) return;
+  const check = git(ctx.root, ["apply", "--check", ...mode, "-"], false, {}, patch);
+  if (check.code !== 0) throw new Stop(`${refused}: ${lastLine(check.err)}`);
 }
 
 /** Stops when a commit path holds uncommitted changes in the main checkout, or when the commit does not apply cleanly there. */
 function checkApplies(ctx: Context, sha: string, paths: string[]): void {
+  checkClean(ctx, paths);
   const patch = gitBytes(ctx.root, ["diff-tree", "-p", "--binary", "--full-index", "--no-renames", `${sha}^`, sha]);
-  checkPatch(ctx, patch.code === 0 ? patch.out : null, paths, "the commit does not apply cleanly");
+  checkPatch(ctx, patch.code === 0 ? patch.out : null, ["--index"], "the commit does not apply cleanly");
 }
 
-/** A blocked child without a commit: its slot edits, read through a temporary index so the slot stays as it is, go to the main checkout staged, when inside `Owns` and clean to apply. */
-function handOff(ctx: Context, todo: Validator.Todo, k: number | null): string {
-  const not = (why: string) => `it made no commit, and its edits were not taken: ${why}`;
-  if (k === null) return not("the wave state names no slot");
+/** The paths, of those given, that name a filter: a `filter` attribute other than unspecified or unset. Null when git cannot say. */
+function filtered(cwd: string, paths: string[]): string[] | null {
+  if (paths.length === 0) return [];
+  const p = git(cwd, ["check-attr", "-z", "--stdin", "filter"], false, {}, Buffer.from(`${paths.join("\0")}\0`));
+  if (p.code !== 0) return null;
+  const fields = p.out.split("\0");
+  const named: string[] = [];
+  for (let i = 0; i + 2 < fields.length; i += 3) if (!["unspecified", "unset"].includes(fields[i + 2])) named.push(fields[i]);
+  return named;
+}
+
+type HandOff = { kind: "applied" | "none" | "kept"; text: string };
+
+/**
+ * A blocked child without a commit: the slot's staged layer goes to the main index, its working layer to the working files.
+ * Owns and filters (project commands) are checked before anything is staged; otherwise the edits stay in the slot.
+ */
+function handOff(ctx: Context, todo: Validator.Todo, k: number | null): HandOff {
+  const keep = (why: string): HandOff => ({ kind: "kept", text: `it made no commit, and its edits stay ${k === null ? "where it left them" : `in slot ${k}`}: ${why}` });
+  if (k === null) return keep("the wave state names no slot");
   const slot = checkedSlot(ctx.root, ctx.runDir, k);
-  if ("error" in slot) return not(slot.error);
+  if ("error" in slot) return keep(slot.error);
+  const at = slot.path;
+  const reads = { GIT_OPTIONAL_LOCKS: "0" };
+  // Listing the paths reads no file contents, so it runs no filter.
+  const tracked = git(at, ["ls-files", "-z"], false, reads);
+  const untracked = git(at, ["ls-files", "-z", "--others", "--exclude-standard"], false, reads);
+  if (tracked.code !== 0 || untracked.code !== 0) return keep(`git cannot list the slot: ${lastLine(`${tracked.err}\n${untracked.err}`)}`);
+  const slotFilters = filtered(at, [...nul(tracked.out), ...nul(untracked.out)]);
+  if (slotFilters === null) return keep("git check-attr failed in the slot");
+  if (slotFilters.length > 0) return keep(`${slotFilters.slice(0, 5).join(", ")} names a filter, which the handoff never runs`);
+  const staged = git(at, ["diff-index", "--cached", "-z", "--name-only", "--no-renames", "HEAD"], false, reads);
+  const unstaged = git(at, ["diff-files", "-z", "--name-only", "--no-renames"], false, reads);
+  if (staged.code !== 0 || unstaged.code !== 0) return keep(`git cannot compare the slot: ${lastLine(`${staged.err}\n${unstaged.err}`)}`);
+  const paths = [...new Set([...nul(staged.out), ...nul(unstaged.out), ...nul(untracked.out)])].sort();
+  if (paths.length === 0) return { kind: "none", text: "it made no commit and left no edits in its slot" };
+  const outside = paths.filter((p) => !ownsPath(todo.owns, p));
+  if (outside.length > 0) return keep(`${outside.slice(0, 5).join(", ")} outside Owns`);
+  const mainFilters = filtered(ctx.root, paths);
+  if (mainFilters === null) return keep("git check-attr failed in the main checkout");
+  if (mainFilters.length > 0) return keep(`${mainFilters.slice(0, 5).join(", ")} names a filter in the main checkout, which the handoff never runs`);
   const temp = mkdtempSync(join(tmpdir(), "merge-wave-"));
   try {
-    const index = { GIT_INDEX_FILE: join(temp, "index") };
-    const read = git(slot.path, ["read-tree", "HEAD"], false, index);
-    const add = read.code === 0 ? git(slot.path, ["add", "-A", "--", "."], false, index) : read;
-    if (add.code !== 0) return not(lastLine(add.err));
-    const names = git(slot.path, ["diff", "--cached", "-z", "--name-only", "--no-renames", "HEAD"], false, index);
-    const paths = nul(names.out);
-    if (names.code !== 0 || paths.length === 0) return "it made no commit and left no edits in its slot";
-    const outside = paths.filter((p) => !ownsPath(todo.owns, p));
-    if (outside.length > 0) return not(`${outside.slice(0, 5).join(", ")} outside Owns`);
-    const patch = gitBytes(slot.path, ["diff", "--cached", "--binary", "--full-index", "--no-renames", "HEAD"], index);
+    // The working layer is read through a copy of the slot's index, so the slot's own index stays as it is.
+    const indexFile = git(at, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    if (indexFile.code !== 0) return keep(`git cannot name the slot's index: ${lastLine(indexFile.err)}`);
+    const copy = { ...reads, GIT_INDEX_FILE: join(temp, "index") };
+    copyFileSync(indexFile.out.trim(), copy.GIT_INDEX_FILE);
+    const add = git(at, ["add", "-A", "--", ...paths.map((p) => `:(literal)${p}`)], false, copy);
+    if (add.code !== 0) return keep(lastLine(add.err));
+    const index = gitBytes(at, ["diff-index", "--cached", "-p", "--binary", "--full-index", "--no-renames", "HEAD"], reads);
+    const files = gitBytes(at, ["diff-index", "--cached", "-p", "--binary", "--full-index", "--no-renames", "HEAD"], copy);
+    if (index.code !== 0 || files.code !== 0) return keep("git cannot read its edits");
     try {
-      checkPatch(ctx, patch.code === 0 ? patch.out : null, paths, "they do not apply cleanly");
+      checkClean(ctx, paths);
+      checkPatch(ctx, index.out, ["--cached"], "they do not apply cleanly");
+      checkPatch(ctx, files.out, [], "they do not apply cleanly");
     } catch (error) {
       if (!(error instanceof Stop)) throw error;
-      return not(error.message);
+      return keep(error.message);
     }
-    const apply = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "apply", "--index", "-"], { cwd: ctx.root, input: patch.out, encoding: "utf8" });
-    return apply.status === 0 ? `its edits in slot ${k} stay in the main checkout, uncommitted` : `git apply failed: ${lastLine(apply.stderr ?? "")}; the main checkout may hold part of its edits`;
+    // git apply is all or nothing, so a refused first apply leaves the main checkout as it was.
+    const toIndex = index.out.length === 0 ? null : git(ctx.root, ["apply", "--cached", "-"], false, {}, index.out);
+    if (toIndex !== null && toIndex.code !== 0) return keep(`git apply --cached failed: ${lastLine(toIndex.err)}`);
+    const toFiles = files.out.length === 0 ? null : git(ctx.root, ["apply", "-"], false, {}, files.out);
+    if (toFiles !== null && toFiles.code !== 0) return keep(`git apply failed: ${lastLine(toFiles.err)}; the main checkout's index already holds its staged edits`);
+    return { kind: "applied", text: `its edits in slot ${k} stay in the main checkout, uncommitted` };
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -361,13 +414,16 @@ function land(ctx: Context, state: Validator.WaveState, todo: Validator.Todo, sh
   return null;
 }
 
-/** A blocked child: its commit, when it made one that checks out, or else its uncommitted edits in its slot, are applied and left uncommitted; the wave turns serial. */
+/** A blocked child: its commit, when it made one that checks out, or else its uncommitted edits in its slot, are applied and left uncommitted; the wave turns serial. Edits that cannot be handed over whole stay in the slot, and the merge stops for the owner. */
 function fallBack(ctx: Context, state: Validator.WaveState, todo: Validator.Todo): Outcome {
   const reason = (childFile(ctx, todo.id, "blocked") ?? "").replace(/\s+/g, " ").trim() || "the child is blocked";
   const sha = state.todos[todo.id].commit;
   let applied = "";
-  if (sha === null) applied = handOff(ctx, todo, state.todos[todo.id].slot);
-  else {
+  if (sha === null) {
+    const handed = handOff(ctx, todo, state.todos[todo.id].slot);
+    if (handed.kind === "kept") return { kind: "checkpoint", lines: [`CHECKPOINT ${todo.id}: ${reason}; ${handed.text}`] };
+    applied = handed.text;
+  } else {
     try {
       checkApplies(ctx, sha, commitPaths(ctx, todo, sha));
       const pick = git(ctx.root, ["cherry-pick", "--no-commit", sha]);

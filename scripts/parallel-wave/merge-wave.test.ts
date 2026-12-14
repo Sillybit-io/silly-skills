@@ -7,7 +7,7 @@
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalJson, canonicalSpecDigest, parsePlan, readWaveState, requiredTargets, sha256, type Todo, todoDigest, validatePlan } from "../../skills/planning/plan-review/scripts/validate-plan.ts";
@@ -396,7 +396,8 @@ describe("merge-wave", () => {
     const r = merge(f, "T1,T2,T3");
     expect(r.code).toBe(1);
     expect(r.out).toMatch(/^MERGED T1 [0-9a-f]{40} seq 2\nFALLBACK T2: a hook refused the slot commit; its edits in slot 2 stay in the main checkout, uncommitted$/);
-    expect(git(f.root, "status", "--porcelain", "--", "src")).toBe("A  src/t2.ts\n");
+    // Untracked in the slot, untracked in the main checkout.
+    expect(git(f.root, "status", "--porcelain", "--", "src")).toBe("?? src/t2.ts\n");
     expect(read(f.root, "src/t2.ts")).toBe(edit);
     // The slot keeps its own copy; nothing in it was changed or removed.
     expect(git(join(f.runDir, "slots/2"), "status", "--porcelain")).toBe("?? src/t2.ts\n");
@@ -420,16 +421,74 @@ describe("merge-wave", () => {
     expect([after.errors, after.resumeEligible, after.nextTodo]).toEqual([[], true, "F1"]);
   });
 
-  test("a blocked child's slot edits outside Owns are not taken, and the main checkout stays as it was", () => {
+  test("a blocked child's slot edits outside Owns stay in the slot: CHECKPOINT, and the main checkout stays as it was", () => {
     const f = fixture();
     launchedBatch(f);
     child(f, 1, "T1", { commit: false, blocked: "stuck", files: { "src/t1.ts": "half\n", "src/app.ts": `${APP}// stray\n` } });
     const before = checkout(f);
     const r = merge(f, "T1");
-    expect(r.code).toBe(1);
-    expect(r.out).toBe("FALLBACK T1: stuck; it made no commit, and its edits were not taken: src/app.ts outside Owns");
-    expect({ ...checkout(f), build: "" }).toEqual({ ...before, build: "" });
+    expect(r).toEqual({ code: 2, out: "CHECKPOINT T1: stuck; it made no commit, and its edits stay in slot 1: src/app.ts outside Owns" });
+    expect(checkout(f)).toEqual(before);
     expect(read(f.root, "src/app.ts")).toBe(APP);
+    expect(git(join(f.runDir, "slots/1"), "status", "--porcelain")).toBe(" M src/app.ts\n?? src/t1.ts\n");
+  });
+
+  test("a blocked child's staged and unstaged slot edits reach the main checkout each in its own layer, with the slot unchanged", () => {
+    for (const [working, status] of [
+      [null, "AD src/t1.ts\n"],
+      ["more\n", "AM src/t1.ts\n"],
+    ] as const) {
+      const f = fixture();
+      launchedBatch(f);
+      child(f, 1, "T1", { commit: false, blocked: "stuck", files: { "src/t1.ts": "staged\n" } });
+      const slot = join(f.runDir, "slots/1");
+      git(slot, "add", "--", "src/t1.ts");
+      if (working === null) rmSync(join(slot, "src/t1.ts"));
+      else write(slot, "src/t1.ts", working);
+      expect(git(slot, "status", "--porcelain")).toBe(status);
+      // An index named by the caller's environment is neither checked nor written: the main checkout's is.
+      const foreign = join(f.runDir, "foreign-index");
+      const p = spawnSync("bun", [MERGE, PLAN, "--root", f.root, "--todos", "T1"], { cwd: f.root, env: { ...GIT_ENV, GIT_INDEX_FILE: foreign }, encoding: "utf8" });
+      expect({ code: p.status, out: `${p.stdout}${p.stderr}`.trim() }).toEqual({ code: 1, out: "FALLBACK T1: stuck; its edits in slot 1 stay in the main checkout, uncommitted" });
+      expect(existsSync(foreign)).toBe(false);
+      expect(git(f.root, "status", "--porcelain", "--", "src")).toBe(status);
+      expect(git(f.root, "show", ":src/t1.ts")).toBe("staged\n");
+      expect(existsSync(join(f.root, "src/t1.ts")) ? read(f.root, "src/t1.ts") : null).toBe(working);
+      expect(git(slot, "status", "--porcelain")).toBe(status);
+      expect(git(slot, "show", ":src/t1.ts")).toBe("staged\n");
+    }
+  });
+
+  test("a blocked child's slot edits on a path that names a filter stay in the slot, and no filter runs", () => {
+    const f = fixture();
+    launchedBatch(f);
+    child(f, 1, "T1", { commit: false, blocked: "stuck", files: { "src/t1.ts": "half\n" } });
+    const marker = join(f.runDir, "filter-ran");
+    write(f.root, ".git/info/attributes", "*.ts filter=probe\n");
+    git(f.root, "config", "filter.probe.clean", `touch '${marker}'; cat`);
+    git(f.root, "config", "filter.probe.smudge", `touch '${marker}'; cat`);
+    const before = checkout(f);
+    rmSync(marker, { force: true });
+    const r = merge(f, "T1");
+    expect(r.code).toBe(2);
+    expect(r.out).toStartWith("CHECKPOINT T1: stuck; it made no commit, and its edits stay in slot 1: ");
+    expect(r.out).toContain("src/t1.ts names a filter, which the handoff never runs");
+    expect(existsSync(marker)).toBe(false);
+    expect(checkout(f)).toEqual(before);
+  });
+
+  test("a link planted at a temporary name in the run directory never redirects the wave state write", () => {
+    const f = fixture();
+    child(f, 1, "T1");
+    const victim = join(f.root, "..", `${f.root.split("/").pop()}-victim`);
+    writeFileSync(victim, "the owner's file\n");
+    dirs.push(victim);
+    mkdirSync(join(f.runDir, "wave"), { recursive: true });
+    symlinkSync(victim, join(f.runDir, "wave/state.json.tmp"));
+    expect(merge(f, "T1").out).toMatch(/^MERGED T1 [0-9a-f]{40} seq 2$/);
+    expect(readFileSync(victim, "utf8")).toBe("the owner's file\n");
+    expect(lstatSync(join(f.runDir, "wave/state.json")).isFile()).toBe(true);
+    expect(readWaveState(f.runDir)).toMatchObject({ todos: { T1: { status: "merged" } } });
   });
 
   const stops: [string, (f: Fixture) => void, string][] = [

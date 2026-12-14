@@ -3269,10 +3269,12 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
     expect({ outcome: s.outcome, count: s.messages.length, last: s.messages[1].split("\n")[0] }).toEqual({ outcome: "fixed", count: 2, last: `FIX-BUG: FIXED (${handback.branch} at ${handback.head})` });
   });
 
-  test("escalation: a refusal or a quotation of the phrase is not permission, and launches no second reviewer", () => {
+  test("escalation: a refusal, a quotation, or a question about the phrase is not permission, and launches no second reviewer", () => {
     const refusals = ["Do not review at max.", "Don't review at max, the cost is too high.", "No review at max.", "Never review at max."];
     const quotations = [`The reviewer said "review at max" earlier.`, "> review at max", REPLY_LINE, "What does `review at max` cost?"];
-    for (const words of [...refusals, ...quotations]) {
+    // A question or a hedge about the option is not a request to run it; the parent asks again.
+    const ambiguous = ["How much would a review at max cost", "Is a review at max worth it?", "Review at max?", "Maybe review at max.", "I might want a review at max later.", "If you review at max, it costs more."];
+    for (const words of [...refusals, ...quotations, ...ambiguous]) {
       expect({ words, asks: asksForMax(words) }).toEqual({ words, asks: false });
       // As the request, and as the reply to the parent's question: either way, one reviewer only.
       for (const escalationOptions of [{ ownerWords: [`fix bug: ${REPORT} ${words}`] }, { ownerWords: ORDINARY, reply: words }]) {
@@ -3283,7 +3285,7 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
       }
     }
     // The affirmative forms stay permission.
-    for (const words of [MAX_REPLY, "Please review at max.", "review at `max`", ASKED[0]]) expect({ words, asks: asksForMax(words) }).toEqual({ words, asks: true });
+    for (const words of [MAX_REPLY, "Please review at max.", "review at `max`", ASKED[0], "Yes, run one more review at max!", "Okay, do a review at max, please."]) expect({ words, asks: asksForMax(words) }).toEqual({ words, asks: true });
   });
 
   test("escalation: a variant missing from the model listing, or a refused launch, reports and launches nothing", () => {

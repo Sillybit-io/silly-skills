@@ -18,8 +18,9 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, extname, join, resolve, sep } from "node:path";
+import { randomBytes } from "node:crypto";
+import { closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeSync } from "node:fs";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import type * as Validator from "../../plan-review/scripts/validate-plan.ts";
 
 const VALIDATOR = resolve(dirname(import.meta.path), "../../plan-review/scripts/validate-plan.ts");
@@ -187,6 +188,49 @@ export function checkedSlot(root: string, runDir: string, k: number): { path: st
   return { path: slot };
 }
 
+/**
+ * Writes `data` to `rel` inside the canonical run directory: into a new private file, created exclusively
+ * beside the destination, then renamed over it. A link or a non-directory on the way, or a destination
+ * that is not a regular file, is refused before anything is written. Returns the refusal, or null.
+ */
+export function writeInRun(runDir: string, rel: string, data: string | Buffer, mode = 0o600): string | null {
+  const target = join(runDir, rel);
+  const dir = dirname(target);
+  if (!inside(runDir, target)) return `${target} is outside the run directory`;
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    let at = runDir;
+    for (const part of dir.slice(runDir.length).split(sep).filter(Boolean)) {
+      at = join(at, part);
+      if (!lstatSync(at).isDirectory()) return `${at} is not a directory; the wave scripts write only inside the run directory`;
+    }
+    if (realpathSync(dir) !== dir) return `${dir} resolves outside the run directory`;
+  } catch (error) {
+    return `cannot make ${dir}: ${(error as Error).message}`;
+  }
+  if ((existsSync(target) || isLink(target)) && !lstatSync(target).isFile()) return `${target} is not a regular file`;
+  const temp = join(dir, `.${basename(target)}.${randomBytes(8).toString("hex")}.tmp`);
+  let fd: number;
+  try {
+    fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), mode);
+  } catch (error) {
+    return `cannot create ${temp}: ${(error as Error).message}`;
+  }
+  try {
+    try {
+      const bytes = typeof data === "string" ? Buffer.from(data) : data;
+      for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done, bytes.length - done);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, target);
+    return null;
+  } catch (error) {
+    rmSync(temp, { force: true });
+    return `cannot write ${target}: ${(error as Error).message}`;
+  }
+}
+
 /** The wave of the active todo, or else of the first todo without a pass receipt, in T0-then-wave order. */
 function nextWave(plan: Validator.ParsedPlan, receipts: Record<string, unknown>[]): number | null {
   const passed = new Set<string>();
@@ -201,11 +245,10 @@ function nextWave(plan: Validator.ParsedPlan, receipts: Record<string, unknown>[
   return waves.find((w) => next !== undefined && w.todos.includes(next))?.wave ?? null;
 }
 
+/** Writes the wave state; a refused write is a Stop with exit 1. */
 function writeState(ctx: Context, state: Validator.WaveState): void {
-  const path = ctx.v.waveStatePath(ctx.runDir);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(state, null, 2)}\n`);
-  renameSync(`${path}.tmp`, path);
+  const refused = writeInRun(ctx.runDir, "wave/state.json", `${JSON.stringify(state, null, 2)}\n`);
+  if (refused !== null) throw new Stop(refused, 1);
 }
 
 /** Marks the next todo's wave serial, keeping its todos. A file that is not a wave state already reads as serial and is left alone. */
@@ -213,8 +256,8 @@ function markSerial(ctx: Context): string {
   if (ctx.wave === null) return "no pending wave to mark serial";
   const state = ctx.v.readWaveState(ctx.runDir);
   if (state === "invalid") return `wave ${ctx.wave} reads as serial`;
-  writeState(ctx, state !== null && state.wave === ctx.wave ? { ...state, serial: true } : { wave: ctx.wave, serial: true, todos: {} });
-  return `wave ${ctx.wave} marked serial`;
+  const refused = writeInRun(ctx.runDir, "wave/state.json", `${JSON.stringify(state !== null && state.wave === ctx.wave ? { ...state, serial: true } : { wave: ctx.wave, serial: true, todos: {} }, null, 2)}\n`);
+  return refused === null ? `wave ${ctx.wave} marked serial` : `wave ${ctx.wave} not marked serial: ${refused}`;
 }
 
 /** The todos of the next wave that a batch launched and no merge took in yet: held as running, ready, or blocked while the wave is not serial. */
@@ -341,13 +384,10 @@ function isSetUp(slot: string, ok: string): boolean {
 
 /** A copy of the script's approved bytes under the run directory, so what runs is what the owner approved. */
 function approvedCopy(runDir: string, setup: Extract<Setup, { kind: "script" }>): string {
-  const dir = join(runDir, "setup");
-  mkdirSync(dir, { recursive: true });
-  if (isLink(dir) || realpathSync(dir) !== dir) throw new Stop(`${dir} resolves outside the run directory`, 1);
-  const copy = join(dir, `${setup.digest}${extname(setup.script)}`);
-  writeFileSync(`${copy}.tmp`, setup.bytes, { mode: 0o700 });
-  renameSync(`${copy}.tmp`, copy);
-  return copy;
+  const rel = `setup/${setup.digest}${extname(setup.script)}`;
+  const refused = writeInRun(runDir, rel, setup.bytes, 0o700);
+  if (refused !== null) throw new Stop(refused, 1);
+  return join(runDir, rel);
 }
 
 /** Runs the setup in the slot; any failure is a Stop with exit 1. A script runs from its approved copy: through its `#!` line when it has one, else with `sh`. */
@@ -404,7 +444,8 @@ function prepare(ctx: Context, args: Args): number {
     if (isLink(ok)) throw new Stop(`slot ${k}: ${ok} is a symbolic link`, 1);
     if (!isSetUp(slot, ok)) {
       runSetup(ctx, setup, slot, k);
-      writeFileSync(ok, identity(slot));
+      const refused = writeInRun(ctx.runDir, `slots/${k}.ok`, identity(slot));
+      if (refused !== null) throw new Stop(`slot ${k}: ${refused}`, 1);
     }
     slots.push({ slot: k, path: slot });
   }

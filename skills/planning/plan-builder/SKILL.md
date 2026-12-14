@@ -3,7 +3,7 @@ name: plan-builder
 description: Builds a reviewed plan from the main session, which coordinates while a fresh child session builds each todo, keeping a durable, resumable record of one receipt per todo. Captures a byte-exact baseline snapshot before touching anything, requires each todo's real Acceptance and QA, commits only that todo's owned paths, and never claims Done without a passed receipt. Resumes an interrupted build from its last record. Runs an independent result review with at most two rounds before reporting complete. Use when asked to build this plan, implement this reviewed plan, or resume this plan.
 license: CC-BY-ND-4.0
 metadata:
-  version: "4.4.1"
+  version: "4.4.2"
   category: planning
   suggested-model: anthropic/claude-opus-5-5
   suggested-effort: high
@@ -43,7 +43,7 @@ Do NOT use plan-builder when you:
    - `sliceReview` set: follow the reference's Slice review, ahead of the next line, so a resume after the writer's refresh runs it again.
    - `errors` holds `SPEC_CHANGED` or `APPROVAL_CHANGED`: the plan changed outside step 10. Go to its record part, ahead of `recoveryRequired`, which a changed plan can also set.
    - `sliceStart` true: follow the reference's Slices section before you launch a child.
-   - `receipt`, `ready`, `kept`, or `parallel` set: follow [references/parallel.md](references/parallel.md).
+   - `receipt`, `kept`, `launched`, `ready`, or `parallel`: follow [references/parallel.md](references/parallel.md).
    - `recoveryRequired`: launch a todo child for `nextTodo` in recovery mode, with the `drift` list.
    - The last receipt is `blocked`: stop with a CHECKPOINT that names what the child said is missing.
    - `nextTodo` is a todo: launch a todo child with the plan path, the project root, the todo id, the run directory, and any `requiredRechecks` for it. Nothing else.
