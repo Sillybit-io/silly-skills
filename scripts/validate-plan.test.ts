@@ -13,7 +13,28 @@ import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdte
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { main as recordMain } from "../skills/planning/plan-builder/scripts/record-receipt.ts";
-import { amendRefusal, canonicalJson, canonicalSpecDigest, FORMAT_1_MESSAGE, filePathWords, ownsEntriesOverlap, ownsOverlap, parsePlan, planIgnored, planScope, qaLabels, requiredCheckIds, requiredTargets, SCOPE_SUBSECTIONS, SECTIONS, TODO_FIELDS, type Todo, todoDigest, validatePlan } from "./validate-plan.ts";
+import {
+  amendRefusal,
+  canonicalJson,
+  canonicalSpecDigest,
+  FORMAT_1_MESSAGE,
+  filePathWords,
+  ownsEntriesOverlap,
+  ownsOverlap,
+  parsePlan,
+  planIgnored,
+  planScope,
+  qaLabels,
+  requiredCheckIds,
+  requiredTargets,
+  SCOPE_SUBSECTIONS,
+  SECTIONS,
+  TODO_FIELDS,
+  type Todo,
+  todoDigest,
+  validatePlan,
+  waveHint,
+} from "./validate-plan.ts";
 
 // Resume scenarios create git repositories and snapshots; each takes a few seconds.
 setDefaultTimeout(30_000);
@@ -1123,6 +1144,81 @@ describe("Owns field", () => {
     const plan = parsePlan(text);
     expect(plan.todos.every((t) => t.owns.length === 0 && !("Owns" in t.fields))).toBe(true);
     for (const todo of plan.todos) expect(todoDigest(todo)).toBe(fixtureTodoDigest(text, todo.id));
+  });
+});
+
+describe("wave hint", () => {
+  /** Six todos in four waves: T1; T2, T3, T4; T5 after T2; T6 after T3. */
+  const SIX: { id: string; deps: string; owns: string }[] = [
+    { id: "T1", deps: "T0", owns: "`src/t1.ts`" },
+    { id: "T2", deps: "T1", owns: "`src/t2.ts`" },
+    { id: "T3", deps: "T1", owns: "`src/t3.ts`" },
+    { id: "T4", deps: "T1", owns: "`src/shared.ts`" },
+    { id: "T5", deps: "T2", owns: "`src/shared.ts`, `src/t2.ts`" },
+    { id: "T6", deps: "T3", owns: "`src/`" },
+  ];
+  const sixPlan =
+    (withOwns: boolean) =>
+    (text: string): string => {
+      const blocks = SIX.map((t) =>
+        [
+          `### ${t.id} — Part ${t.id}`,
+          "",
+          "- [ ] Open",
+          `- Do: write part ${t.id}.`,
+          "- Must not: break register.",
+          `- Closes gap: ${t.id === "T1" ? "G1" : "G2"}.`,
+          `- Depends on: ${t.deps}.`,
+          "- References: `src/app.ts:1-3`.",
+          ...(withOwns ? [`- Owns: ${t.owns}.`] : []),
+          "- Acceptance: `bun test` passes.",
+          "- QA scenario: happy — works; failure — empty name.",
+          "- Strict: no.",
+          "- Commit: no.",
+          "",
+        ].join("\n"),
+      );
+      return text.replace("- Wave 1: T1\n- Wave 2: T2 — needs T1\n", "- Wave 1: T1\n- Wave 2: T2, T3, T4 — needs T1\n- Wave 3: T5 — needs T2\n- Wave 4: T6 — needs T3\n").replace(/### T1 — Add the greeting[\s\S]*?(?=## Final verification wave)/, `${blocks.join("\n")}\n`);
+    };
+  const cli = (args: string[]) => spawnSync("bun", [rootCli, ...args], { encoding: "utf8" });
+  const COUNTS = "Wave hint: 6 todos in 4 waves, the widest wave 2 with 3 todos";
+
+  test("happy: a plan with six todos in four waves and no Owns prints the counts only, after the summary", () => {
+    const root = makeProject();
+    writePlan(root, planText(root, { mutate: sixPlan(false) }));
+    expect(run(root).errors).toEqual([]);
+    const p = cli([PLAN, "--root", root]);
+    expect(p.status).toBe(0);
+    const out = p.stdout.trimEnd().split("\n");
+    expect(out.at(-2)).toContain(": plan mode; 0 errors");
+    expect(out.at(-1)).toBe(`${COUNTS}.`);
+    expect(p.stdout).toContain("6 todos in 4 waves");
+  });
+
+  test("Owns that overlap across consecutive waves name each pair with no dependency between it, and its shared entries", () => {
+    const root = makeProject();
+    writePlan(root, planText(root, { mutate: sixPlan(true) }));
+    const result = run(root);
+    expect(result.errors).toEqual([]);
+    expect(result.exitCode).toBe(0);
+    // T2 and T5 share `src/t2.ts`, but T5 depends on T2, so that pair is not named.
+    const hint = `${COUNTS}. Shared Owns keep apart T4 and T5 at \`src/shared.ts\`; T5 and T6 at \`src/shared.ts\` and \`src/\`.`;
+    expect(waveHint(parsePlan(read(root, PLAN)))).toBe(hint);
+    const p = cli([PLAN, "--root", root]);
+    expect(p.status).toBe(0);
+    expect(p.stdout.trimEnd().split("\n").at(-1)).toBe(hint);
+  });
+
+  test("the hint is advice: an invalid plan keeps exit 1, and review, resume, and JSON output print no hint", () => {
+    const root = makeProject();
+    writePlan(root, planText(root, { mutate: (t) => sixPlan(true)(t).replace("- Depends on: T2.", "- Depends on: T6.") }));
+    const p = cli([PLAN, "--root", root]);
+    expect(p.status).toBe(1);
+    expect(p.stdout).toContain("Wave hint: 6 todos in 4 waves");
+    for (const flags of [["--review"], ["--review", "--resume"], ["--json"]]) expect(cli([PLAN, "--root", root, ...flags]).stdout).not.toContain("Wave hint");
+    const plain = makeProject();
+    writePlan(plain, planText(plain));
+    expect(cli([PLAN, "--root", plain]).stdout.trimEnd().split("\n").at(-1)).toBe("Wave hint: 2 todos in 2 waves, the widest wave 1 with 1 todo.");
   });
 });
 

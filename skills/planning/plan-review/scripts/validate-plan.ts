@@ -535,12 +535,61 @@ export function ownsOverlapLines(plan: ParsedPlan): string[] {
     for (let i = 0; i < todos.length; i++) {
       for (let j = i + 1; j < todos.length; j++) {
         const hit = ownsOverlap(todos[i].owns, todos[j].owns);
-        if (hit) pairs.push(`${todos[i].id} and ${todos[j].id} at \`${hit[0]}\`${hit[0] === hit[1] ? "" : ` and \`${hit[1]}\``}`);
+        if (hit) pairs.push(ownsPair(todos[i].id, todos[j].id, hit));
       }
     }
     if (pairs.length > 0) out.push(`Owns overlap in wave ${wave.wave}: ${pairs.join("; ")}`);
   }
   return out;
+}
+
+/** `T<a> and T<b> at <entry>`, naming both entries when they differ. */
+function ownsPair(a: string, b: string, hit: [string, string]): string {
+  return `${a} and ${b} at \`${hit[0]}\`${hit[0] === hit[1] ? "" : ` and \`${hit[1]}\``}`;
+}
+
+/**
+ * The plan mode wave hint: how many todos the waves hold, how many waves, and
+ * the widest one. Each pair of todos in consecutive waves with no dependency
+ * between them whose `Owns` overlap is added with its shared entry, since that
+ * file is what keeps them apart. It is advice and never changes a verdict.
+ */
+export function waveHint(plan: ParsedPlan): string {
+  const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const todos = plan.todos.filter((t) => t.id !== "T0");
+  let line = `Wave hint: ${count(todos.length, "todo")} in ${count(plan.waves.length, "wave")}`;
+  const widest = plan.waves.reduce<(typeof plan.waves)[number] | null>((w, x) => (w === null || x.todos.length > w.todos.length ? x : w), null);
+  if (widest) line += `, the widest wave ${widest.wave} with ${count(widest.todos.length, "todo")}`;
+  const byId = new Map(plan.todos.map((t) => [t.id, t]));
+  // A todo reaches every todo it depends on, directly or through others.
+  const reaches = (from: string, to: string): boolean => {
+    const seen = new Set<string>();
+    const stack = [from];
+    while (stack.length > 0) {
+      const id = stack.pop() as string;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      for (const dep of byId.get(id)?.dependsOn ?? []) {
+        if (dep === to) return true;
+        stack.push(dep);
+      }
+    }
+    return false;
+  };
+  const pairs: string[] = [];
+  for (let i = 0; i + 1 < plan.waves.length; i++) {
+    for (const a of plan.waves[i].todos) {
+      for (const b of plan.waves[i + 1].todos) {
+        const ta = byId.get(a);
+        const tb = byId.get(b);
+        if (!ta || !tb || ta.owns.length === 0 || tb.owns.length === 0 || reaches(b, a) || reaches(a, b)) continue;
+        const hit = ownsOverlap(ta.owns, tb.owns);
+        if (hit) pairs.push(ownsPair(a, b, hit));
+      }
+    }
+  }
+  if (pairs.length > 0) line += `. Shared Owns keep apart ${pairs.join("; ")}`;
+  return `${line}.`;
 }
 
 /** Merged fenced json blocks of a whole sibling file, such as the evidence index or the build file. */
@@ -4156,6 +4205,13 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
     if (result.validationMode !== "plan") parts.push(`expected verdict ${result.expectedVerdict ?? "none"}`, `gateEligible ${result.gateEligible}`);
     if (result.validationMode === "resume") parts.push(`resumeEligible ${result.resumeEligible}`, `next ${result.nextTodo ?? "none"}`);
     write(parts.join("; "));
+    // The wave hint is advice for the writer: plan mode only, and it never changes the exit code.
+    if (result.validationMode === "plan" && result.exitCode !== 2) {
+      const base = resolve(root ?? process.cwd());
+      const absPlan = resolve(base, plan);
+      const text = readBytes(absPlan)?.toString("utf8");
+      if (text !== undefined) write(waveHint(parsePlan(text, readBytes(planFiles(absPlan).evidenceIndex)?.toString("utf8"))));
+    }
   }
   return result.exitCode;
 }
