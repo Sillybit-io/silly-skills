@@ -1112,7 +1112,7 @@ describe("merge-wave blocked handoff", () => {
   /* From the merge's first read of a blocked result until its handoff, every stop names the slot and the commit, and applies nothing of it. */
   const KEPT_END = "; nothing of it was applied";
 
-  test("blocked handoff: a first wave state save that fails, with a commit, without one, and with no slot named, stops with CHECKPOINT that names the slot and the commit, and changes neither the checkout nor the wave state", () => {
+  test("blocked slot named: a first wave state save that fails, with a commit, without one, and with no slot named, stops with CHECKPOINT that names the slot and the commit, and changes neither the checkout nor the wave state", () => {
     for (const [options, batch] of [
       [{ blocked: "stuck" }, true],
       [{ blocked: "stuck", commit: false }, true],
@@ -1137,7 +1137,7 @@ describe("merge-wave blocked handoff", () => {
     }
   });
 
-  test("blocked handoff: an earlier sibling's CHECKPOINT names the blocked todo's slot and commit after its own line, and applies nothing of it", () => {
+  test("blocked slot named: an earlier sibling's CHECKPOINT names the blocked todo's slot and commit after its own line, and applies nothing of it", () => {
     const f = fixture();
     launchedBatch(f);
     child(f, 1, "T1", { digest: false });
@@ -1148,7 +1148,7 @@ describe("merge-wave blocked handoff", () => {
     expect(stateOf(f)).toMatchObject({ serial: false, todos: { T2: { status: "blocked", commit: t2, slot: 2 } } });
   });
 
-  test("blocked handoff: a failure while an earlier sibling merges names the blocked todo's slot and commit, and applies nothing of it", () => {
+  test("blocked slot named: a failure while an earlier sibling merges names the blocked todo's slot and commit, and applies nothing of it", () => {
     const f = fixture();
     launchedBatch(f);
     child(f, 1, "T1");
@@ -1162,7 +1162,7 @@ describe("merge-wave blocked handoff", () => {
     expect(filesOf(f, head(f))).not.toContain("src/t2.ts");
   });
 
-  test("blocked handoff: a stop on a landed sibling without its receipt names the blocked todo's slot and commit, and applies nothing of it", () => {
+  test("blocked slot named: a stop on a landed sibling without its receipt names the blocked todo's slot and commit, and applies nothing of it", () => {
     const f = fixture();
     launchedBatch(f);
     child(f, 1, "T1", { files: { "src/t1.ts": 'export const part = "T1";\n// Added validation\n' } });
