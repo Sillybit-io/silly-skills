@@ -4568,3 +4568,343 @@ describe("prior copy", () => {
     }
   });
 });
+
+describe("parallel waves", () => {
+  /** One generated todo: its wave, its `Owns` entries (the default `src/<id>.ts`, or none for null), and what else differs from the default. */
+  type Spec = { id: string; wave: number; owns?: string[] | null; refs?: string[]; commit?: boolean; qa?: string };
+  type WaveOptions = { slice?: boolean; beforeBaseline?: (root: string) => void };
+  const depsOf = (t: Spec): string[] => (t.wave === 1 ? ["T0"] : ["T1"]);
+  const fileOf = (id: string): string => `src/${id.toLowerCase()}.ts`;
+  const block = (t: Spec): string =>
+    [
+      `### ${t.id} — Part ${t.id}`,
+      "",
+      "- [ ] Open",
+      `- Do: write part ${t.id}.`,
+      "- Must not: break register.",
+      `- Closes gap: ${t.id === "T1" ? "G1" : "G2"}.`,
+      `- Depends on: ${depsOf(t).join(", ")}.`,
+      `- References: ${(t.refs ?? ["src/app.ts:1-3"]).map((r) => `\`${r}\``).join(", ")}.`,
+      ...(t.owns === null ? [] : [`- Owns: ${(t.owns ?? [fileOf(t.id)]).map((o) => `\`${o}\``).join(", ")}.`]),
+      "- Acceptance: `bun test` passes.",
+      `- QA scenario: ${t.qa ?? "happy — works; failure — empty name"}.`,
+      "- Strict: no.",
+      t.commit === false ? "- Commit: no." : `- Commit: yes — \`feat: part ${t.id}\`.`,
+      "",
+    ].join("\n");
+  /** The fixture plan with its two todos replaced by the generated ones, in the waves they name. */
+  const wavePlan =
+    (specs: Spec[], options: WaveOptions) =>
+    (text: string): string => {
+      const waves = [...new Set(specs.map((t) => t.wave))].sort();
+      const lines = waves.map(
+        (w) =>
+          `- Wave ${w}: ${specs
+            .filter((t) => t.wave === w)
+            .map((t) => t.id)
+            .join(", ")}${w > 1 ? " — needs T1" : ""}\n`,
+      );
+      const slice = options.slice ? "- Slice S1 — parts. Independent test: `bun test` passes.\n" : "";
+      return text.replace("- Wave 1: T1\n- Wave 2: T2 — needs T1\n", `${slice}${lines.join("")}`).replace(/### T1 — Add the greeting[\s\S]*?(?=## Final verification wave)/, `${specs.map(block).join("\n")}\n`);
+    };
+  const targetsOf = (specs: Spec[], options: WaveOptions): string[] => [...ALL_TARGETS.filter((t) => !/^(T[12]\.|dep:T[12]:)/.test(t)), ...specs.flatMap((t) => [`${t.id}.start`, `${t.id}.acceptance`, `${t.id}.qa`, ...depsOf(t).map((d) => `dep:${t.id}:${d}`)]), ...(options.slice ? ["slice:S1"] : [])];
+  /** An approved build of the generated plan where T0 passed. */
+  const waveBuild = (specs: Spec[], options: WaveOptions = {}): Scenario =>
+    buildScenario({
+      stopAfter: "T0",
+      mutatePlan: wavePlan(specs, options),
+      obligations: [{ id: "O1", targets: targetsOf(specs, options), evidenceIds: ["C1", "P1"], observed: "traced", plannedQa: "Q1", status: "verified" }],
+      beforeBaseline: options.beforeBaseline,
+    });
+  /** Three todos of wave 1 with disjoint `Owns`, then `more`. */
+  const three = (...more: Spec[]): Spec[] => [{ id: "T1", wave: 1 }, { id: "T2", wave: 1 }, { id: "T3", wave: 1 }, ...more];
+  const resume = (root: string) => run(root, ["--review", "--resume"]);
+  const head = (root: string): string => git(root, "rev-parse", "HEAD").toString().trim();
+  /** T<n> builds outside a batch: it commits its own file and records its pass. */
+  const passOne = (s: Scenario, id: string): void => {
+    write(s.root, fileOf(id), `export const part = "${id}";\n`);
+    git(s.root, "add", "--", fileOf(id));
+    git(s.root, "commit", "-q", "-m", `feat: part ${id}`);
+    const after = saveSnapshot(s.root, snapshot(s.root, `silly-skills/plan-builds/run/${id}`, { carry: s.carry }), s.spec);
+    s.inputs.push({ todo: id, event: "pass", after, commit: { sha: head(s.root) } });
+    writeBuild(s.root, { ...s.record, receipts: receipts(s.baseline, s.inputs) });
+    setBoxes(s.root, [id]);
+  };
+  const writeWaveState = (root: string, state: unknown): void => {
+    const dir = join(root, ".git/silly-skills/plan-builds/run/wave");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "state.json"), `${JSON.stringify(state)}\n`);
+  };
+  /** The resume JSON as the CLI prints it, compact, so a test can look for the key as text. */
+  const compact = (root: string): string => {
+    const p = spawnSync("bun", [rootCli, PLAN, "--review", "--resume", "--json", "--root", root], { encoding: "utf8" });
+    return JSON.stringify(JSON.parse(p.stdout));
+  };
+  const COMMIT = "a".repeat(40);
+
+  test("happy: three disjoint todos give three ids, and only resume mode adds the key", () => {
+    const { root } = waveBuild(three());
+    const result = resume(root);
+    expect(result.errors).toEqual([]);
+    expect(result.resumeEligible).toBe(true);
+    expect(result.nextTodo).toBe("T1");
+    expect(result.parallel).toEqual(["T1", "T2", "T3"]);
+    expect(compact(root)).toContain('"parallel":["T1","T2","T3"]');
+    for (const flags of [[], ["--review"]]) expect("parallel" in run(root, flags)).toBe(false);
+    expect(["ready", "receipt"].some((k) => k in result)).toBe(false);
+  });
+
+  test("failure: an overlap between the first and the third pending todo gives no parallel key and one advisory line", () => {
+    const { root } = waveBuild([
+      { id: "T1", wave: 1, owns: ["src/"], refs: ["README.md"] },
+      { id: "T2", wave: 1, owns: ["docs/t2.md"], refs: ["README.md"] },
+      { id: "T3", wave: 1, owns: ["src/t3.ts"], refs: ["README.md"] },
+    ]);
+    const result = resume(root);
+    expect(result.resumeEligible).toBe(true);
+    expect(result.nextTodo).toBe("T1");
+    expect("parallel" in result).toBe(false);
+    expect(compact(root)).not.toContain('"parallel"');
+    expect(result.gaps.filter((g) => g.startsWith("Owns overlap"))).toEqual(["Owns overlap in wave 1: T1 and T3 at `src/` and `src/t3.ts`"]);
+  });
+
+  test("four eligible todos give the first three; a missing Owns on the fourth gives none", () => {
+    expect(resume(waveBuild(three({ id: "T4", wave: 1 })).root).parallel).toEqual(["T1", "T2", "T3"]);
+    const missing = resume(waveBuild(three({ id: "T4", wave: 1, owns: null })).root);
+    expect(missing.resumeEligible).toBe(true);
+    expect("parallel" in missing).toBe(false);
+  });
+
+  test("an owner check or Commit: no on one todo gives no parallel", () => {
+    const owner = resume(
+      waveBuild([
+        { id: "T1", wave: 1 },
+        { id: "T2", wave: 1, qa: "happy — works; owner — the page, yes when it reads well" },
+      ]).root,
+    );
+    expect(owner.resumeEligible).toBe(true);
+    expect("parallel" in owner).toBe(false);
+    const noCommit = resume(
+      waveBuild([
+        { id: "T1", wave: 1 },
+        { id: "T2", wave: 1, commit: false },
+      ]).root,
+    );
+    expect(noCommit.resumeEligible).toBe(true);
+    expect("parallel" in noCommit).toBe(false);
+  });
+
+  test("an active todo, drift, or a wave marked serial gives no parallel", () => {
+    const active = waveBuild(three());
+    writeFileSync(join(active.root, fileOf("T1")), "partial\n");
+    const partial = saveSnapshot(active.root, snapshot(active.root, "silly-skills/plan-builds/run/T1-recovery", { carry: active.carry }), active.spec);
+    active.inputs.push({ todo: "T1", event: "recovery", after: partial, note: "T1 edits from an interrupted attempt; kept" });
+    writeBuild(active.root, { ...active.record, receipts: receipts(active.baseline, active.inputs) });
+    const activeResult = resume(active.root);
+    expect([activeResult.resumeEligible, activeResult.activeTodo, "parallel" in activeResult]).toEqual([true, "T1", false]);
+
+    const drift = waveBuild(three());
+    writeFileSync(join(drift.root, "src/cli.ts"), `${CLI}// unrecorded\n`);
+    const driftResult = resume(drift.root);
+    expect([driftResult.recoveryRequired, "parallel" in driftResult]).toEqual([true, false]);
+
+    const serial = waveBuild(three());
+    writeWaveState(serial.root, { wave: 1, serial: true, todos: {} });
+    const serialResult = resume(serial.root);
+    expect([serialResult.resumeEligible, "parallel" in serialResult]).toEqual([true, false]);
+    // A serial mark on another wave does not hold this one back.
+    writeWaveState(serial.root, { wave: 2, serial: true, todos: {} });
+    expect(resume(serial.root).parallel).toEqual(["T1", "T2", "T3"]);
+  });
+
+  test("a required recheck on a pending todo gives no parallel, and none without it", () => {
+    const wave2 = (refs: string[]): Spec[] => [
+      { id: "T1", wave: 1, owns: null, refs: ["README.md"] },
+      { id: "T2", wave: 2, refs },
+      { id: "T3", wave: 2, refs: ["README.md"] },
+    ];
+    const rechecked = waveBuild(wave2([fileOf("T1")]));
+    passOne(rechecked, "T1");
+    const result = resume(rechecked.root);
+    expect(result.resumeEligible).toBe(true);
+    expect(result.requiredRechecks).toEqual([{ todo: "T2", paths: [fileOf("T1")] }]);
+    expect("parallel" in result).toBe(false);
+    const plain = waveBuild(wave2(["README.md"]));
+    passOne(plain, "T1");
+    expect(resume(plain.root).parallel).toEqual(["T2", "T3"]);
+  });
+
+  test("a todo that references a path a sibling owns, or an untracked file, gives no parallel; an unrelated staged file still gives it", () => {
+    const sibling = resume(
+      waveBuild([
+        { id: "T1", wave: 1 },
+        { id: "T2", wave: 1, refs: [fileOf("T1")] },
+      ]).root,
+    );
+    expect([sibling.resumeEligible, "parallel" in sibling]).toEqual([true, false]);
+    const untracked = resume(
+      waveBuild(
+        [
+          { id: "T1", wave: 1, refs: ["src/draft.ts"] },
+          { id: "T2", wave: 1 },
+        ],
+        { beforeBaseline: (root) => write(root, "src/draft.ts", "draft\n") },
+      ).root,
+    );
+    expect([untracked.resumeEligible, "parallel" in untracked]).toEqual([true, false]);
+    const staged = resume(
+      waveBuild(
+        [
+          { id: "T1", wave: 1 },
+          { id: "T2", wave: 1 },
+        ],
+        {
+          beforeBaseline: (root) => {
+            write(root, "notes.md", "the owner's notes\n");
+            git(root, "add", "--", "notes.md");
+          },
+        },
+      ).root,
+    );
+    expect(staged.resumeEligible).toBe(true);
+    expect(staged.parallel).toEqual(["T1", "T2"]);
+  });
+
+  test("after T1 passes outside a batch, the rest of its wave gets no parallel, and the next wave gets one", () => {
+    const cases: Spec[][] = [
+      // T1 lacks Owns.
+      [
+        { id: "T1", wave: 1, owns: null },
+        { id: "T2", wave: 1 },
+        { id: "T3", wave: 1 },
+        { id: "T4", wave: 2 },
+        { id: "T5", wave: 2 },
+      ],
+      // T1 alone overlaps T2.
+      [
+        { id: "T1", wave: 1, owns: [fileOf("T1"), fileOf("T2")] },
+        { id: "T2", wave: 1 },
+        { id: "T3", wave: 1 },
+        { id: "T4", wave: 2 },
+        { id: "T5", wave: 2 },
+      ],
+    ];
+    for (const specs of cases) {
+      const s = waveBuild(specs);
+      expect("parallel" in resume(s.root)).toBe(false);
+      passOne(s, "T1");
+      const rest = resume(s.root);
+      expect([rest.resumeEligible, rest.nextTodo, "parallel" in rest]).toEqual([true, "T2", false]);
+      passOne(s, "T2");
+      passOne(s, "T3");
+      const next = resume(s.root);
+      expect([next.resumeEligible, next.nextTodo, next.parallel]).toEqual([true, "T4", ["T4", "T5"]]);
+    }
+  });
+
+  test("a todo that ends a slice stays out of the list and builds after the batch", () => {
+    const { root } = waveBuild(
+      [
+        { id: "T1", wave: 1 },
+        { id: "T2", wave: 1 },
+        { id: "T3", wave: 1, owns: null },
+      ],
+      { slice: true },
+    );
+    const result = resume(root);
+    expect(result.errors).toEqual([]);
+    expect(result.parallel).toEqual(["T1", "T2"]);
+  });
+
+  test("a merged todo keeps its wave parallel; a finished, unmerged commit for nextTodo gives ready", () => {
+    const s = waveBuild(three());
+    passOne(s, "T1");
+    writeWaveState(s.root, { wave: 1, serial: false, todos: { T1: { slot: 1, status: "merged", commit: COMMIT, landed: head(s.root) }, T2: { slot: 2, status: "ready", commit: COMMIT }, T3: { slot: 3, status: "running" } } });
+    const result = resume(s.root);
+    expect(result.resumeEligible).toBe(true);
+    expect([result.nextTodo, result.ready, result.parallel]).toEqual(["T2", COMMIT, ["T2", "T3"]]);
+    expect(compact(s.root)).toContain(`"ready":"${COMMIT}"`);
+    // A blocked todo is not ready.
+    writeWaveState(s.root, { wave: 1, serial: true, todos: { T1: { slot: 1, status: "merged", commit: COMMIT, landed: head(s.root) }, T2: { slot: 2, status: "blocked" } } });
+    expect(["ready", "parallel"].some((k) => k in resume(s.root))).toBe(false);
+  });
+
+  test("no ready when nextTodo has a required recheck", () => {
+    const s = waveBuild([
+      { id: "T1", wave: 1, owns: null, refs: ["README.md"] },
+      { id: "T2", wave: 2, refs: [fileOf("T1")] },
+      { id: "T3", wave: 2 },
+    ]);
+    passOne(s, "T1");
+    writeWaveState(s.root, { wave: 2, serial: false, todos: { T2: { slot: 1, status: "ready", commit: COMMIT } } });
+    const result = resume(s.root);
+    expect(result.nextTodo).toBe("T2");
+    expect(result.requiredRechecks.map((r) => r.todo)).toEqual(["T2"]);
+    expect("ready" in result).toBe(false);
+  });
+
+  test("a committed todo whose commit is HEAD gives receipt, with that commit's paths in drift", () => {
+    const s = waveBuild(three());
+    write(s.root, fileOf("T1"), 'export const part = "T1";\n');
+    git(s.root, "add", "--", fileOf("T1"));
+    git(s.root, "commit", "-q", "-m", "feat: part T1");
+    writeWaveState(s.root, { wave: 1, serial: false, todos: { T1: { slot: 1, status: "committed", commit: COMMIT, landed: head(s.root) }, T2: { slot: 2, status: "ready", commit: COMMIT } } });
+    const result = resume(s.root);
+    expect(result.receipt).toBe("T1");
+    expect(result.recoveryRequired).toBe(true);
+    expect(result.drift).toEqual(expect.arrayContaining([`${fileOf("T1")} [head]`, `${fileOf("T1")} [index]`, `${fileOf("T1")} [worktree]`]));
+    expect("parallel" in result).toBe(false);
+    // Once HEAD moves on, the landed commit is no longer the one to record.
+    write(s.root, "README.md", `${README}more\n`);
+    git(s.root, "commit", "-q", "-am", "other");
+    expect("receipt" in resume(s.root)).toBe(false);
+  });
+
+  test("an invalid wave state gives no parallel and one advisory line", () => {
+    const s = waveBuild(three());
+    const dir = join(s.root, ".git/silly-skills/plan-builds/run/wave");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "state.json"), "{ not json\n");
+    const result = resume(s.root);
+    expect(result.resumeEligible).toBe(true);
+    expect("parallel" in result).toBe(false);
+    expect(result.gaps).toContain("The wave state in the run directory is not a valid wave state, so the wave builds one todo at a time");
+  });
+
+  test("--todo --slot prints the slot rules with the paths and the todo digest filled in", () => {
+    const { root } = waveBuild(three({ id: "T4", wave: 1, owns: null }));
+    const slot = join(root, ".git/silly-skills/plan-builds/run/slots/1");
+    mkdirSync(slot, { recursive: true });
+    const cli = (...args: string[]) => spawnSync("bun", [rootCli, PLAN, "--root", root, ...args], { encoding: "utf8" });
+    const plain = cli("--todo", "T2");
+    const p = cli("--todo", "T2", "--slot", slot);
+    expect(p.status).toBe(0);
+    const folder = join(root, ".git/silly-skills/plan-builds/run/wave/T2");
+    const digest = todoDigest(parsePlan(read(root, PLAN)).todos.find((t) => t.id === "T2") as Todo);
+    expect(p.stdout.startsWith(plain.stdout.trimEnd())).toBe(true);
+    const rules = p.stdout.slice(plain.stdout.trimEnd().length);
+    expect(rules).toContain("Slot rules for T2. They override the ordinary todo child rules:");
+    expect(rules).toContain(`in the slot, \`${slot}\`, never in the main checkout`);
+    expect(rules).toContain("only the owned paths, `src/t2.ts`,");
+    expect(rules).toContain("Never commit the plan directory.");
+    expect(rules).toContain(`\`${folder}/checks/<check id>\``);
+    expect(rules).toContain(`\`${folder}/commit\``);
+    expect(rules).toContain(`\`${folder}/digest\`: \`${digest}\``);
+    expect(rules).toContain(`\`${folder}/note\``);
+    expect(rules).toContain("Record no receipt, not a block receipt either.");
+    expect(rules).toContain("`TODO-RESULT: READY T2 (<sha>)`");
+    expect(rules).toContain(`\`${folder}/blocked\``);
+    expect(rules).toContain("`TODO-RESULT: BLOCKED T2 (<reason>)`");
+    // A todo without Owns, a gate, a missing slot, and --slot without --todo exit 2.
+    for (const args of [
+      ["--todo", "T4", "--slot", slot],
+      ["--todo", "F1", "--slot", slot],
+      ["--todo", "T2", "--slot", join(root, "missing")],
+      ["--slot", slot],
+    ]) {
+      const bad = cli(...args);
+      expect(bad.status).toBe(2);
+      expect(bad.stdout).toStartWith("error: ");
+    }
+  });
+});
