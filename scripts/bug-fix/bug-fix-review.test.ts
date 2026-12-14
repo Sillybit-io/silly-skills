@@ -3219,7 +3219,7 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
   const ASTRA_MAX = "openai/gpt-6.3-astra#max";
   const LISTING = ["openai/gpt-6.3-astra#high", ASTRA_MAX];
   const ORDINARY = [`fix bug: ${REPORT}`];
-  const ASKED = [`fix bug: ${REPORT} If the review needs a deeper pass, ${MAX_REPLY}.`];
+  const ASKED = [`fix bug: ${REPORT}\n${MAX_REPLY}`];
   const REPLY_LINE = `Reply \`${MAX_REPLY}\` to run one more review at \`${ASTRA_MAX}\`.`;
   const deeperPass = (judged: Readonly<Record<string, string>>, missing = DEEPER_PASS) => ({ ...judged, verdict: "INCOMPLETE", findings: "none", missing, reason: "A judgment needs more reasoning than this pass gave." });
   /** The reviewer at its installed effort asks for a deeper pass; one launched at max settles the review. */
@@ -3289,7 +3289,7 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
       }
     }
     // The affirmative forms stay permission.
-    for (const words of [MAX_REPLY, "Please review at max.", "review at `max`", ASKED[0], "Yes, run one more review at max!", "Okay, do a review at max, please."]) expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
+    for (const words of [MAX_REPLY, ASKED[0]]) expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
   });
 
   test("escalation: a variant missing from the model listing, or a refused launch, reports and launches nothing", () => {
@@ -3374,7 +3374,7 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
     expect(maxLaunch("claude-code", wrapper(REVIEWER_DIR, "claude-code.md"))).toEqual({ launch: { effort: "max" } });
   });
 
-  /* Max consent: only the last sentence of the owner's latest message grants `max`. */
+  /* Max consent: only the last line of the owner's latest message grants `max`. */
   const ASK = `FIX-BUG: INCOMPLETE (deeper pass)\n${REPLY_LINE}`;
   function asksAgain(ownerWords: string[]) {
     const { f, record, handback } = committedFix();
@@ -3389,44 +3389,14 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
     });
   }
 
-  test("consent: C1, a condition other than the deeper pass asks again", () => {
-    for (const words of ["If it is cheap, review at max.", "If you agree, review at max.", "Yes, if the cost is low, run one more review at max."]) asksAgain([`fix bug: ${REPORT} ${words}`]);
-    // A line break inside the sentence keeps the condition with it.
-    for (const words of ["If it is cheap,\nreview at max.", "If it is cheap\nreview at max", "Yes, if the cost is low,\r\nrun one more review at max.", "If you agree,\n\nreview at max"]) asksAgain([`fix bug: ${REPORT}\n${words}`]);
-    // A semicolon or a colon joins clauses of one sentence, so the clause before it stays part of the last sentence.
-    for (const words of ["If it is cheap; review at max.", "Only if it is cheap; review at max", "Hold off unless the cost is low;\nreview at max.", "Only if it is cheap: review at max."]) asksAgain([`fix bug: ${REPORT} ${words}`]);
-    // A break after a listed abbreviation, a number or list marker, or a single letter runs on, so the last sentence is not the instruction.
-    for (const words of [
-      "viz. Review at max.",
-      "1. Review at max.",
-      "a). Review at max.",
-      "b. Review at max.",
-      "Pick a stronger pass, viz. Review at max.",
-      "Use something cheaper, i.e. Review at max.",
-      "Pick a stronger pass, cf. Review at max.",
-      "Use something cheaper, e.g. review at max.",
-      "Try the usual checks, etc. review at max.",
-    ])
-      asksAgain([words]);
-    // A colon never ends a sentence, and a sentence with an example cue makes the next one an example.
-    for (const words of ["For example: Review at max.", "Use a stronger pass, such as this one. Review at max.", "For example, a deeper check. Review at max."]) asksAgain([words]);
-    // A plain affirmative, the deeper-pass condition the escalation step already knows to hold, and any counted break before either grant.
-    for (const words of [
-      "The cost is fine. Review at max.",
-      "The usual checks pass. Review at max.",
-      "Yes, review at max.",
-      "If the reviewer asks for a deeper pass, review at max.",
-      "Yes, if the review wants a deeper pass, run one more review at max.",
-      "If the review needs a deeper pass,\nreview\nat max.",
-      `fix bug: ${REPORT}\nReview at max\n`,
-      `${REPORT}\n${MAX_REPLY}\n`,
-      ASKED[0],
-      "Thanks! Review at max.",
-      "Thanks! review at max",
-      "Is it cheap enough? Review at max.",
-      "Wait...\nReview at max.",
-    ])
-      expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
+  test("consent: C1, the exact reply on the last line of the latest message grants", () => {
+    const granting = [MAX_REPLY, "Review at max.", "REVIEW AT MAX", ASKED[0], `${REPORT}\n${MAX_REPLY}\n`, `  ${MAX_REPLY}  \r\n\r\n`, `fix bug: ${REPORT}\r\n  ${MAX_REPLY}  \r\n\r\n`, `If it is cheap,\n${MAX_REPLY}`];
+    for (const words of granting) expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
+    const { f, record, handback } = committedFix();
+    const served = serveSkills(tempDir());
+    const s = runReview(f, record, handback, { served, escalation: { ownerWords: [`If it is cheap,\n${MAX_REPLY}`], listing: LISTING, depth: settlesAtMax } });
+    expect(launches(s, served, served.wrapper("bug-fix-reviewer"))).toEqual(["installed", { model: ASTRA_MAX }]);
+    expect({ outcome: s.outcome, count: s.messages.length, first: s.messages[0].split("\n")[0] }).toEqual({ outcome: "fixed", count: 1, first: `FIX-BUG: FIXED (${handback.branch} at ${handback.head})` });
   });
 
   test("consent: C2, a request followed by a later owner message about something else asks again", () => {
@@ -3449,16 +3419,50 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
     });
   });
 
-  test("consent: C4, a request that is not the last sentence of the latest message asks again", () => {
-    asksAgain([`fix bug: ${REPORT} Review at max. Thanks for checking the paging code.`]);
-    asksAgain([`fix bug: ${REPORT}\nreview at max\nThe page size is 10.`]);
+  test("consent: C4, a request that is not exactly the last line of the latest message asks again", () => {
+    const asking = [
+      "review at max!",
+      "review at max?",
+      "review at max..",
+      "review at max,",
+      `\`${MAX_REPLY}\``,
+      "review at `max`",
+      `"${MAX_REPLY}"`,
+      "> review at max",
+      "- review at max",
+      "1. review at max",
+      "Yes, review at max.",
+      "Please review at max.",
+      "Yes, run one more review at max!",
+      "If the review needs a deeper pass, review at max.",
+      "If it is cheap, review at max.",
+      "The cost is fine. Review at max.",
+      "I like this result. Review at max.",
+      "Do not review at max",
+      "e.g. review at max",
+      "review at max please",
+      "Okay, do a review at max, please.",
+      "review at max, but only if it is cheap",
+      "Review at max. Thanks.",
+      "review  at max",
+      "review\tat max",
+      "review at\u00a0max",
+      "review at maximum",
+      "preview at max",
+      "review at m\u0430x",
+      `${MAX_REPLY}\nThe page size is 10.`,
+      "review\nat max",
+    ];
+    for (const words of asking) asksAgain([words]);
+    asksAgain([""]);
+    asksAgain([]);
   });
 
   test("consent: C5, a Report step without the latest-message sentence asks and launches no second reviewer", () => {
-    // The whole sentence is required: without its closing clause the condition is no longer limited to the deeper pass.
-    const unlimited = LATEST_MAX.replace(", after at most yes-words and the one condition that the review needs a deeper pass.", ".");
-    expect(unlimited).not.toBe(LATEST_MAX);
-    for (const weak of [mutateServing("Parent", "Report.", LATEST_MAX, "Read those words from any message in this session."), mutateServing("Parent", "Report.", LATEST_MAX, unlimited)]) {
+    // The whole sentence is required: without `and nothing else` the last line may hold more than the reply.
+    const loose = LATEST_MAX.replace(" and nothing else", "");
+    expect(loose).not.toBe(LATEST_MAX);
+    for (const weak of [mutateServing("Parent", "Report.", LATEST_MAX, "Read those words from any message in this session."), mutateServing("Parent", "Report.", LATEST_MAX, loose)]) {
       expect(weak.skill("bug-fixer").includes(LATEST_MAX)).toBe(false);
       for (const ownerWords of [ASKED, [MAX_REPLY]]) {
         const { f, record, handback } = committedFix();

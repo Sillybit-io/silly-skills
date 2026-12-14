@@ -509,31 +509,17 @@ export const DEEPER_PASS = "deeper pass";
 export const ESCALATE_ONCE = "Act on it only when `missing` is exactly `deeper pass` and this review is not yet escalated";
 export const ESCALATE_ADMISSION = "Admit a fresh reviewer for the same package as in Check the reviewer, with a new invocation";
 export const OWNER_MAX = "the owner's own words in this session ask for a review at `max`";
-export const LATEST_MAX = "Read those words only from the owner's latest message: its last sentence must be, in whole, the reply `review at max` or a plain instruction to run that review, after at most yes-words and the one condition that the review needs a deeper pass.";
+export const LATEST_MAX = "Read those words only from the owner's latest message: its last line that is not blank, without the whitespace around it, must be `review at max` and nothing else, in any letter case, with or without one final period; the lines above it are not read.";
 export const MAX_REPLY = "review at max";
-/** The whole sentence is the reply or an imperative to run it; the only condition allowed is the deeper pass, which the escalation already knows to hold. */
-const ASKS_FOR_MAX = /^(?:(?:yes|ok|okay|sure|go ahead)\b[,!]?\s+)?(?:if the (?:review|reviewer) (?:needs|wants|asks for) a deeper pass,\s*)?(?:please\s+)?(?:(?:do|run|start|launch)\s+(?:(?:a|one|another)\s+)?(?:more\s+)?)?review at `?max`?(?:,?\s+please)?\s*[.!]?$/i;
 
-const BREAK = /[.!?]\s+/g;
-/** A break after one of these words runs on, as after `viz.`. Limit: an abbreviation outside this list counts as a sentence end. */
-const ABBREVIATIONS = ["e.g", "i.e", "viz", "cf", "etc", "vs", "ex", "approx", "incl", "esp"];
-const MARKER = /^(?:\d+|\p{L})\)?$/u;
-const EXAMPLE_CUE = /:$|\b(?:for example|such as|like)\b|\be\.g\./i;
-
-function endsSentence(before: string): boolean {
-  const token = (before.split(" ").at(-1) ?? "").replace(/^["'(\u2018\u201c]+(?=.)/u, "");
-  return !MARKER.test(token) && !ABBREVIATIONS.includes(token.toLowerCase());
-}
-
-/** Grants only when the last sentence of the latest message is the instruction and the sentence before it gives no example. */
+/** Grants only when the last line of the latest message, trimmed, is the reply, in any ASCII letter case, with at most one final period. Nothing above that line is read. */
 export function asksForMax(messages: readonly string[]): boolean {
-  const text = (messages.at(-1) ?? "").replace(/\s+/g, " ").trim();
-  const cuts = [...text.matchAll(BREAK)].filter((m) => endsSentence(text.slice(0, m.index)));
-  const last = cuts.at(-1);
-  const end = last === undefined ? 0 : last.index + last[0].length;
-  const before = cuts.at(-2);
-  const previous = last === undefined ? "" : text.slice(before === undefined ? 0 : before.index + before[0].length, last.index).trim();
-  return ASKS_FOR_MAX.test(text.slice(end)) && !EXAMPLE_CUE.test(previous);
+  const latest = messages.at(-1);
+  if (latest === undefined) return false;
+  const text = latest.trimEnd();
+  const line = text.slice(text.lastIndexOf("\n") + 1).trim();
+  const folded = line.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return folded === MAX_REPLY || folded === `${MAX_REPLY}.`;
 }
 export type EscalationLaunch = Readonly<{ model: string } | { effort: "max" }>;
 export type EscalationContext = { host: HostTool; wrapper: string; ownerWords: readonly string[]; listing?: readonly string[]; escalated: boolean };

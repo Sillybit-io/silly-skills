@@ -27,7 +27,7 @@ The run ends with one of these lines:
 The reviewer runs at `high` effort. When it needs more reasoning, it returns `INCOMPLETE` with `deeper pass`, and the main session runs one more fresh review at `max`, once:
 
 - Claude Code launches it with `effort: max` right away.
-- OpenCode launches it at the installed model with `#max`, such as `openai/gpt-6.3-astra#max`, when the model list shows that variant and your latest message ends by asking for a review at `max`. A request in an earlier message, one with another condition, or one followed by other words does not count. Otherwise the run ends with `FIX-BUG: INCOMPLETE (deeper pass)` and the line "Reply `review at max` to run one more review at `<model>#max`." That reply is your permission.
+- OpenCode launches it at the installed model with `#max`, such as `openai/gpt-6.3-astra#max`, when the model list shows that variant and the last line of your latest message that is not blank, without the whitespace around it, is `review at max` and nothing else, in any letter case, with or without one final period. Any other form, such as `Please review at max.`, asks again, and a request in an earlier message does not count. Otherwise the run ends with `FIX-BUG: INCOMPLETE (deeper pass)` and the line "Reply `review at max` to run one more review at `<model>#max`." That reply is your permission.
 - Grok Build ends with `FIX-BUG: INCOMPLETE (deeper pass)` and the installer command that pins the reviewer at `max`.
 
 A second deeper pass goes to you as `FIX-BUG: INCOMPLETE (deeper pass)`. The run never lowers an effort or edits an installed persona.
