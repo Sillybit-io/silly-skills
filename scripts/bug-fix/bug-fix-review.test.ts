@@ -3391,8 +3391,11 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
 
   test("consent: C1, a condition other than the deeper pass asks again", () => {
     for (const words of ["If it is cheap, review at max.", "If you agree, review at max.", "Yes, if the cost is low, run one more review at max."]) asksAgain([`fix bug: ${REPORT} ${words}`]);
-    // The deeper-pass condition, the one the escalation step already knows to hold, still grants.
-    for (const words of ["If the reviewer asks for a deeper pass, review at max.", "Yes, if the review wants a deeper pass, run one more review at max."]) expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
+    // A line break inside the sentence keeps the condition with it.
+    for (const words of ["If it is cheap,\nreview at max.", "If it is cheap\nreview at max", "Yes, if the cost is low,\r\nrun one more review at max.", "If you agree,\n\nreview at max"]) asksAgain([`fix bug: ${REPORT}\n${words}`]);
+    // The deeper-pass condition, the one the escalation step already knows to hold, still grants, wrapped or not.
+    for (const words of ["If the reviewer asks for a deeper pass, review at max.", "Yes, if the review wants a deeper pass, run one more review at max.", "If the review needs a deeper pass,\nreview\nat max.", `fix bug: ${REPORT}\n${MAX_REPLY}\n`])
+      expect({ words, asks: asksForMax([words]) }).toEqual({ words, asks: true });
   });
 
   test("consent: C2, a request followed by a later owner message about something else asks again", () => {
@@ -3421,12 +3424,16 @@ describe("fix-bug Report: one more review at max on a deeper pass", () => {
   });
 
   test("consent: C5, a Report step without the latest-message sentence asks and launches no second reviewer", () => {
-    const weak = mutateServing("Parent", "Report.", LATEST_MAX, "Read those words from any message in this session");
-    expect(weak.skill("bug-fixer").includes(LATEST_MAX)).toBe(false);
-    for (const ownerWords of [ASKED, [MAX_REPLY]]) {
-      const { f, record, handback } = committedFix();
-      const s = runReview(f, record, handback, { served: weak, escalation: { ownerWords, reply: MAX_REPLY, listing: LISTING, depth: settlesAtMax } });
-      expect({ ownerWords, launches: launches(s, weak, weak.wrapper("bug-fix-reviewer")), outcome: s.outcome, messages: s.messages }).toEqual({ ownerWords, launches: ["installed"], outcome: "not fixed", messages: [ASK, ASK] });
+    // The whole sentence is required: without its closing clause the condition is no longer limited to the deeper pass.
+    const unlimited = LATEST_MAX.replace(", after at most yes-words and the one condition that the review needs a deeper pass.", ".");
+    expect(unlimited).not.toBe(LATEST_MAX);
+    for (const weak of [mutateServing("Parent", "Report.", LATEST_MAX, "Read those words from any message in this session."), mutateServing("Parent", "Report.", LATEST_MAX, unlimited)]) {
+      expect(weak.skill("bug-fixer").includes(LATEST_MAX)).toBe(false);
+      for (const ownerWords of [ASKED, [MAX_REPLY]]) {
+        const { f, record, handback } = committedFix();
+        const s = runReview(f, record, handback, { served: weak, escalation: { ownerWords, reply: MAX_REPLY, listing: LISTING, depth: settlesAtMax } });
+        expect({ ownerWords, launches: launches(s, weak, weak.wrapper("bug-fix-reviewer")), outcome: s.outcome, messages: s.messages }).toEqual({ ownerWords, launches: ["installed"], outcome: "not fixed", messages: [ASK, ASK] });
+      }
     }
   });
 

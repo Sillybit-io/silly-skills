@@ -436,13 +436,16 @@ describe("wave-slots slot writes", () => {
   });
 
   test("slot writes: P2, a copy list entry whose parent in the slot is a regular file exits 1 and makes nothing", () => {
+    const outside = outsideDir();
     const { root, slot } = copyFixture();
     writeFileSync(join(slot, "cache"), "a file\n");
     const before = listing(slot);
+    const outsideBefore = listing(outside);
     const r = slots(root, "prepare", "--count", "1", "--todos", "T3");
     expect(r.code).toBe(1);
     expect(r.out).toContain("SLOTS: SERIAL");
     expect(r.out).toContain("is not a directory");
+    expect(listing(outside)).toEqual(outsideBefore);
     expect(listing(slot)).toEqual(before);
     expect(readFileSync(join(slot, "cache"), "utf8")).toBe("a file\n");
     expect(existsSync(join(runDir(root), "slots/1.ok"))).toBe(false);

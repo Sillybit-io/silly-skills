@@ -509,18 +509,19 @@ export const DEEPER_PASS = "deeper pass";
 export const ESCALATE_ONCE = "Act on it only when `missing` is exactly `deeper pass` and this review is not yet escalated";
 export const ESCALATE_ADMISSION = "Admit a fresh reviewer for the same package as in Check the reviewer, with a new invocation";
 export const OWNER_MAX = "the owner's own words in this session ask for a review at `max`";
-export const LATEST_MAX = "Read those words only from the owner's latest message: its last sentence must be, in whole, the reply `review at max` or a plain instruction to run that review";
+export const LATEST_MAX = "Read those words only from the owner's latest message: its last sentence must be, in whole, the reply `review at max` or a plain instruction to run that review, after at most yes-words and the one condition that the review needs a deeper pass.";
 export const MAX_REPLY = "review at max";
 /** The whole sentence is the reply or an imperative to run it; the only condition allowed is the deeper pass, which the escalation already knows to hold. */
 const ASKS_FOR_MAX = /^(?:(?:yes|ok|okay|sure|go ahead)\b[,!]?\s+)?(?:if the (?:review|reviewer) (?:needs|wants|asks for) a deeper pass,\s*)?(?:please\s+)?(?:(?:do|run|start|launch)\s+(?:(?:a|one|another)\s+)?(?:more\s+)?)?review at `?max`?(?:,?\s+please)?\s*[.!]?$/i;
 
-/** Permission comes only from the last sentence of the owner's latest message; anything else is a no, and the parent asks instead. */
+/** Permission comes only from the last sentence of the owner's latest message; anything else is a no, and the parent asks instead.
+ * A line break is only a space, so a condition wrapped onto the line before stays part of the sentence. */
 export function asksForMax(messages: readonly string[]): boolean {
   const latest = messages.at(-1);
   if (latest === undefined) return false;
   const last = latest
-    .split(/\r?\n|(?<=[.!?;])\s+/)
-    .map((raw) => raw.trim())
+    .split(/(?<=[.!?;])\s+/)
+    .map((raw) => raw.replace(/\s+/g, " ").trim())
     .filter((sentence) => sentence !== "")
     .at(-1);
   return last !== undefined && ASKS_FOR_MAX.test(last);

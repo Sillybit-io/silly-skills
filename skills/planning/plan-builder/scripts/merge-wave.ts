@@ -69,10 +69,12 @@ later run prints FALLBACK for a failed todo and applies nothing. Exit 2:
 check, a failed check, a landed commit whose receipt was refused, or a blocked
 child's work that cannot be handed over whole, which stays in the slot the
 reason names. A cherry-pick or a handoff apply that fails after a write says
-the main checkout may hold part of the work and names the paths; nothing is
-undone, and a retry is refused while those paths hold changes. A CHECKPOINT
-leaves the wave's serial flag and a blocked todo's status as they were. Exit 2
-also follows a bad argument or an unreadable input.`;
+the main checkout may hold part of the work and names every path; nothing is
+undone, and a retry is refused while those paths hold changes. A handoff whose
+wave state cannot be saved afterwards says the main checkout already holds the
+work and names its slot, its commit when there is one, and every path. A
+CHECKPOINT leaves the wave's serial flag and a blocked todo's status as they
+were. Exit 2 also follows a bad argument or an unreadable input.`;
 
 type V = typeof Validator;
 type Args = { plan: string; root: string; todos: string[]; confirmed: boolean };
@@ -330,7 +332,7 @@ function conversion(ctx: Context): string | null {
 }
 
 /** `applied` and `none` end in FALLBACK; `stop` is a CHECKPOINT, a refusal or a part-way failure, as its text says. */
-type HandOff = { kind: "applied" | "none" | "stop"; text: string };
+type HandOff = { kind: "none" | "stop"; text: string } | { kind: "applied"; text: string; source: string; paths: string[] };
 
 /** Slot reads take no optional lock, so git never writes the slot's index. */
 const SLOT_READS = { GIT_OPTIONAL_LOCKS: "0" };
@@ -356,7 +358,7 @@ const pathList = (paths: string[]): string => `${paths.slice(0, 5).join(", ")}${
 /** The line of a write that failed part-way: nothing is undone, and a retry is refused while the paths hold changes. */
 const partWay = (what: string, layers: string, paths: string[]): HandOff => ({
   kind: "stop",
-  text: `${what}; the main checkout's ${layers} may hold part of the work, on ${pathList(paths)}; nothing was undone, and a retry is refused while those paths hold changes`,
+  text: `${what}; the main checkout's ${layers} may hold part of the work, on ${paths.join(", ")}; nothing was undone, and a retry is refused while those paths hold changes`,
 });
 
 /** A blocked child's reported commit, applied only when it is all of the child's work; its own checks and digest are not asked for. */
@@ -383,7 +385,7 @@ function handCommit(ctx: Context, todo: Validator.Todo, sha: string, k: number |
   }
   const pick = git(ctx.root, ["cherry-pick", "--no-commit", sha]);
   if (pick.code !== 0) return partWay(`git cherry-pick --no-commit of ${where.slice("its ".length)} failed: ${lastLine(pick.err)}`, "index and working files", paths);
-  return { kind: "applied", text: "its changes stay in the main checkout, uncommitted" };
+  return { kind: "applied", text: "its changes stay in the main checkout, uncommitted", source: where.slice("its ".length), paths };
 }
 
 /** A blocked child without a commit, when the slot's HEAD is in the main checkout's history: its staged layer goes to the main index, its working layer to the working files. */
@@ -437,7 +439,7 @@ function handOff(ctx: Context, todo: Validator.Todo, k: number | null): HandOff 
       const after = toIndex === null ? "" : " after its staged edits reached the index";
       return partWay(`git apply of its working edits in slot ${k} failed${after}: ${lastLine(toFiles.err)}`, "index and working files", paths);
     }
-    return { kind: "applied", text: `its edits in slot ${k} stay in the main checkout, uncommitted` };
+    return { kind: "applied", text: `its edits in slot ${k} stay in the main checkout, uncommitted`, source: `slot ${k}`, paths };
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -505,15 +507,25 @@ function land(ctx: Context, state: Validator.WaveState, todo: Validator.Todo, sh
   return null;
 }
 
-/** A blocked child whose work is whole: it is left uncommitted, the todo failed, the wave serial. Otherwise a CHECKPOINT changes neither. */
+/** A blocked child whose work is whole: it is left uncommitted, the todo failed, the wave serial. Otherwise, or when that state cannot be saved, a CHECKPOINT changes neither. */
 function fallBack(ctx: Context, state: Validator.WaveState, todo: Validator.Todo): Outcome {
   const reason = (childFile(ctx, todo.id, "blocked") ?? "").replace(/\s+/g, " ").trim() || "the child is blocked";
   const entry = state.todos[todo.id];
   const handed = entry.commit === null ? handOff(ctx, todo, entry.slot) : handCommit(ctx, todo, entry.commit, entry.slot);
   if (handed.kind === "stop") return { kind: "checkpoint", lines: [`CHECKPOINT ${todo.id}: ${reason}; ${handed.text}`] };
+  try {
+    writeState(ctx, { ...state, serial: true, todos: { ...state.todos, [todo.id]: { ...entry, status: "failed" } } });
+  } catch (error) {
+    if (!(error instanceof Stop)) throw error;
+    const held = `the wave state still holds ${todo.id} as blocked, because it could not be saved: ${error.message}`;
+    const line =
+      handed.kind === "none"
+        ? `${handed.text}, but ${held}; nothing was applied, so run the merge again once the wave state can be written`
+        : `the main checkout already holds its work from ${handed.source}, uncommitted, on ${handed.paths.join(", ")}, but ${held}; nothing was undone. Do not merge ${todo.id} again: finish it from the main checkout, or reconcile those paths by hand first`;
+    return { kind: "checkpoint", lines: [`CHECKPOINT ${todo.id}: ${reason}; ${line}`] };
+  }
   state.todos[todo.id] = { ...entry, status: "failed" };
   state.serial = true;
-  writeState(ctx, state);
   return { kind: "fallback", lines: [`FALLBACK ${todo.id}: ${reason}; ${handed.text}`] };
 }
 

@@ -887,6 +887,17 @@ describe("merge-wave blocked handoff", () => {
     return f;
   };
   const TWO_FILES = { "src/t1.ts": "export const part = 1;\n", "src/t1/extra.ts": "export const extra = 1;\n" };
+  /** Merges T1 with a `git` first on PATH that runs the real one and, after the handoff's cherry-pick or apply, makes the wave folder read-only, so only the last state write fails. */
+  const mergeLockingWave = (f: Fixture): { code: number; out: string } => {
+    const real = spawnSync("sh", ["-c", "command -v git"], { env: GIT_ENV, encoding: "utf8" }).stdout.trim();
+    const bin = realpathSync(mkdtempSync(join(tmpdir(), "merge-wave-git-")));
+    dirs.push(bin);
+    const wave = join(f.runDir, "wave");
+    locked.push(wave);
+    writeFileSync(join(bin, "git"), `#!/bin/sh\n'${real}' "$@"\ncode=$?\ncase " $* " in *" --check "*) ;; *" cherry-pick "*|*" apply "*) chmod 555 '${wave}' ;; esac\nexit $code\n`, { mode: 0o755 });
+    const p = spawnSync("bun", [MERGE, PLAN, "--root", f.root, "--todos", "T1"], { cwd: f.root, env: { ...GIT_ENV, PATH: `${bin}:${GIT_ENV.PATH}` }, encoding: "utf8" });
+    return { code: p.status ?? 1, out: `${p.stdout}${p.stderr}`.trim() };
+  };
 
   test("blocked handoff: P1, a blocked commit that changes a path outside Owns stops with CHECKPOINT that names the commit", () => {
     const f = fixture();
@@ -1001,6 +1012,16 @@ describe("merge-wave blocked handoff", () => {
     expect(git(f.root, "show", ":src/t1.ts")).toBe(TWO_FILES["src/t1.ts"]);
     expect(stateOf(f)).toMatchObject({ serial: false, todos: { T1: { status: "blocked" } } });
     refuses(f, "CHECKPOINT T1: stuck; it made no commit, and its edits stay in slot 1: src/t1.ts holds uncommitted changes in the main checkout");
+
+    // More than five paths: the line names every one, so the owner can reconcile them all.
+    const g = readOnlyFixture();
+    launchedBatch(g);
+    const six = ["src/t1.ts", ...["a", "b", "c", "d", "e"].map((name) => `src/t1/${name}.ts`)];
+    child(g, 1, "T1", { commit: false, blocked: "stuck", files: Object.fromEntries(six.map((p) => [p, `export const at = "${p}";\n`])) });
+    git(slotPath(g, 1), "add", "--", "src/t1.ts");
+    const many = merge(g, "T1");
+    expect(many.code).toBe(2);
+    expect(many.out).toEndWith(`may hold part of the work, on ${six.join(", ")}; nothing was undone, and a retry is refused while those paths hold changes`);
   });
 
   test("blocked handoff: P12, no commit and no edits prints FALLBACK, holds the todo failed, and resume names it with no wave key and no recovery", () => {
@@ -1014,7 +1035,7 @@ describe("merge-wave blocked handoff", () => {
     expect(["launched", "ready", "kept", "receipt", "parallel"].filter((key) => key in r)).toEqual([]);
   });
 
-  test("blocked handoff: P13, a whole commit whose child recorded a failing check prints FALLBACK, holds the todo failed, and resume asks for recovery", () => {
+  test("blocked handoff: P13, a whole commit whose child recorded a failing check prints FALLBACK, holds the todo failed, and resume asks for recovery; when the wave state cannot be saved after the handoff, a CHECKPOINT says where the work is", () => {
     const f = fixture();
     launchedBatch(f);
     child(f, 1, "T1", { blocked: "qa:happy fails", failing: "qa:happy" });
@@ -1023,6 +1044,21 @@ describe("merge-wave blocked handoff", () => {
     expect(stateOf(f)).toMatchObject({ serial: true, todos: { T1: { status: "failed" } } });
     const r = resume(f);
     expect([r.nextTodo, r.recoveryRequired, "launched" in r]).toEqual(["T1", true, false]);
+
+    // The last state write fails after the work reached the main checkout, with a commit and without: nothing is rolled back.
+    for (const options of [{ blocked: "stuck" }, { blocked: "stuck", commit: false }] as Child[]) {
+      const g = fixture();
+      launchedBatch(g);
+      const sha = child(g, 1, "T1", options);
+      const source = sha === "" ? "slot 1" : `commit ${sha} in slot 1`;
+      const failed = mergeLockingWave(g);
+      expect(() => writeFileSync(join(g.runDir, "wave", "probe"), "x\n")).toThrow();
+      expect(failed.code).toBe(2);
+      expect(failed.out).toStartWith(`CHECKPOINT T1: stuck; the main checkout already holds its work from ${source}, uncommitted, on src/t1.ts, but the wave state still holds T1 as blocked, because it could not be saved: `);
+      expect(failed.out).toEndWith("; nothing was undone. Do not merge T1 again: finish it from the main checkout, or reconcile those paths by hand first");
+      expect(git(g.root, "status", "--porcelain", "--", "src")).toBe(sha === "" ? "?? src/t1.ts\n" : "A  src/t1.ts\n");
+      expect(stateOf(g)).toMatchObject({ serial: false, todos: { T1: { status: "blocked" } } });
+    }
   });
 
   test("blocked handoff: P14, after the first of two blocked children is handed over and passes, the second, with an edit beside its commit, stops with CHECKPOINT in a wave that stays serial", () => {
