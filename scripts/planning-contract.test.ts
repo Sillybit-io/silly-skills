@@ -184,6 +184,41 @@ describe("plan-writer: scout fan-out", () => {
   });
 });
 
+/** Each rule the `## A research note` section must hold, with the text that states it. */
+const RESEARCH_NOTE_RULES: [string, RegExp][] = [
+  ["no-note", /Without a note, the rest of this file applies as written/],
+  ["verified-cited", /`verified` and its handle names the version the project uses\. Cite a matching row as an `external` citation with the ledger's link, read time, and quote/],
+  ["no-second-fetch", /A matching row that no todo's Acceptance depends on needs no second fetch/],
+  ["version-unverified", /handle names no version, such as `rolling <date>`, or a version other than the one the project uses, as `unverified`/],
+  ["reopen", /Open a source again only for a claim that a todo's Acceptance depends on, and for every `unverified` row/],
+  ["no-search-rerun", /Never rerun a search the note lists/],
+  ["named", /Name the note under `## Research`/],
+  ["code-citation", /A ledger row never stands in for a code citation/],
+];
+
+/** Returns the rules the `## A research note` section of an external-research reference lacks. */
+function researchNoteGaps(reference: string): string[] {
+  const start = reference.indexOf("## A research note");
+  if (start < 0) return ["section"];
+  const end = reference.indexOf("\n## ", start + 1);
+  const section = reference.slice(start, end < 0 ? undefined : end);
+  return RESEARCH_NOTE_RULES.filter(([, rule]) => !rule.test(section)).map(([id]) => id);
+}
+
+describe("plan-writer: research note", () => {
+  const reference = readFileSync(join(repo, "skills/planning/plan-writer/references/external-research.md"), "utf8");
+
+  test("the section holds every rule: a matching verified row needs no second fetch, and a row with a missing or other version is opened again", () => {
+    expect(researchNoteGaps(reference)).toEqual([]);
+  });
+
+  test("a copy that refetches a matching row or trusts a row with a missing or other version is reported", () => {
+    const broken = reference.replace("that no todo's Acceptance depends on needs no second fetch", "is fetched again").replace("names no version, such as `rolling <date>`, or a version other than the one the project uses, as `unverified`", "names any version as `verified`");
+    expect(researchNoteGaps(broken)).toEqual(["no-second-fetch", "version-unverified"]);
+    expect(researchNoteGaps(reference.replace("## A research note", "## Notes"))).toEqual(["section"]);
+  });
+});
+
 describe("SKILL.md byte budget", () => {
   for (const [skill, cap] of Object.entries(BODY_BYTE_CAPS)) {
     test(`${skill}: SKILL.md body stays within its byte budget`, () => {
