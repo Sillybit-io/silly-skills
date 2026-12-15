@@ -9,7 +9,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { main as recordMain } from "../skills/planning/plan-builder/scripts/record-receipt.ts";
@@ -17,9 +17,11 @@ import {
   amendRefusal,
   canonicalJson,
   canonicalSpecDigest,
+  citedSources,
   conversionRefusal,
   FORMAT_1_MESSAGE,
   filePathWords,
+  lateIncluded,
   ownsEntriesOverlap,
   ownsOverlap,
   parsePlan,
@@ -28,6 +30,7 @@ import {
   qaLabels,
   requiredCheckIds,
   requiredTargets,
+  resolveLinks,
   SCOPE_SUBSECTIONS,
   SECTIONS,
   TODO_FIELDS,
@@ -495,7 +498,19 @@ function codes(result: { errors: { code: string }[] }): string[] {
 
 type TLayer = Record<string, unknown>;
 
-function snapshot(root: string, rel: string, options: { carry?: string[]; reports?: string[] } = {}) {
+/** Independent include walk: a file or link is one path, and a directory adds every path below it, without following links. */
+function walkIncluded(root: string, rel: string): string[] {
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(join(root, rel));
+  } catch {
+    return [rel];
+  }
+  if (!st.isDirectory()) return [rel];
+  return readdirSync(join(root, rel)).flatMap((name) => walkIncluded(root, `${rel}/${name}`));
+}
+
+function snapshot(root: string, rel: string, options: { carry?: string[]; reports?: string[]; include?: string[] } = {}) {
   const out = join(root, ".git", rel);
   mkdirSync(join(out, "objects"), { recursive: true });
   const objects = new Map<string, Buffer>();
@@ -517,7 +532,8 @@ function snapshot(root: string, rel: string, options: { carry?: string[]; report
   const head = parse(git(root, "ls-tree", "-r", "-z", "HEAD"), false);
   const index = parse(git(root, "ls-files", "--stage", "-z"), true);
   const untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z").toString("utf8").split("\0").filter(Boolean);
-  const all = [...new Set([...head.keys(), ...index.keys(), ...untracked, ...(options.carry ?? [])])].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  const included = (options.include ?? []).flatMap((inc) => walkIncluded(root, inc));
+  const all = [...new Set([...head.keys(), ...index.keys(), ...untracked, ...(options.carry ?? []), ...included])].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   const paths = all.map((path) => {
     let worktree: TLayer = { state: "absent" };
     try {
@@ -545,7 +561,7 @@ function snapshot(root: string, rel: string, options: { carry?: string[]; report
     approvedSpecDigest: "",
     plan: { path: PLAN, sha256: "", specDigest: "" },
     administrative: { plan: PLAN, reports },
-    includes: [],
+    includes: options.include ?? [],
     stateDigest,
     paths,
   };
@@ -702,6 +718,8 @@ type ScenarioOptions = {
   project?: (root: string) => void;
   /** Changes the evidence index before it is written. */
   mutateIndex?: (index: Record<string, unknown>) => void;
+  /** Paths the baseline and T1's snapshot include, as `--include` gives them. */
+  include?: string[];
 };
 
 function buildScenario(options: ScenarioOptions = {}) {
@@ -715,14 +733,14 @@ function buildScenario(options: ScenarioOptions = {}) {
   const spec = specOf(root, text);
   const gateDigest = sha(canon(JSON.parse(read(root, GATE))));
   options.beforeBaseline?.(root);
-  const baseline = saveSnapshot(root, snapshot(root, "silly-skills/plan-builds/run/baseline", { reports: options.reports }), spec);
+  const baseline = saveSnapshot(root, snapshot(root, "silly-skills/plan-builds/run/baseline", { reports: options.reports, include: options.include }), spec);
   const carry = JSON.parse(readFileSync(join(root, ".git", baseline.snapshot, "manifest.json"), "utf8")).paths.map((p: { path: string }) => p.path);
   const inputs: ReceiptInput[] = [{ todo: "T0", event: "pass", after: "same", checks: [check("acceptance"), check("qa:happy")] }];
   let after: Ref | null = null;
   if (options.stopAfter !== "T0") {
     writeFileSync(join(root, "src/app.ts"), APP.replace("return register(config);", "return register(`hello ${config}`);"));
     if (options.t1Commit) git(root, "commit", "-q", "-am", "T1");
-    after = saveSnapshot(root, snapshot(root, "silly-skills/plan-builds/run/T1", { carry, reports: options.reports }), spec);
+    after = saveSnapshot(root, snapshot(root, "silly-skills/plan-builds/run/T1", { carry, reports: options.reports, include: options.include }), spec);
     const commit = options.t1Commit && !options.omitCommit ? { sha: git(root, "rev-parse", "HEAD").toString().trim() } : undefined;
     const prerequisites = [{ targets: ["T1.start"], sources: [{ path: "src/app.ts", sha256: sha(APP) }], status: "holds", observed: "unchanged since baseline" }];
     inputs.push({ todo: "T1", event: "pass", after, commit, prerequisites, checks: options.t1Checks });
@@ -761,8 +779,12 @@ function digestedScenario(options: ScenarioOptions = {}): Scenario {
  * `restamp` is false, and round 2 on the changed plan becomes the latest.
  * `obligations` covers a changed plan with more targets than ALL_TARGETS.
  */
-function reviewChange(root: string, mutate: (t: string) => string, options: { restamp?: boolean; obligations?: Obligation[] } = {}): void {
-  if (options.restamp !== false) write(root, EVIDENCE, evidenceText([evidenceIndex(root)]));
+function reviewChange(root: string, mutate: (t: string) => string, options: { restamp?: boolean; obligations?: Obligation[]; mutateIndex?: (index: Record<string, unknown>) => void } = {}): void {
+  if (options.restamp !== false) {
+    const index = evidenceIndex(root);
+    options.mutateIndex?.(index);
+    write(root, EVIDENCE, evidenceText([index]));
+  }
   const text = mutate(read(root, PLAN)).replace("review_round: 1", "review_round: 2");
   writePlan(root, text);
   const gate = gateRecord(root, specOf(root, text), { round: 2, obligations: options.obligations });
@@ -781,9 +803,10 @@ function reviewChange(root: string, mutate: (t: string) => string, options: { re
 let amendSnapshots = 0;
 
 /** Takes the snapshot after a plan change and appends its amend receipt to `inputs`; returns the new inputs. */
-function recordAmend(s: Scenario, inputs: ReceiptInput[], options: AmendOptions = {}): ReceiptInput[] {
-  const after = saveSnapshot(s.root, snapshot(s.root, `silly-skills/plan-builds/run/amend-${++amendSnapshots}`, { carry: s.carry }), specOf(s.root, read(s.root, PLAN)));
-  const next = [...inputs, amendInput(s.root, after, options)];
+function recordAmend(s: Scenario, inputs: ReceiptInput[], options: AmendOptions & { include?: string[] } = {}): ReceiptInput[] {
+  const { include, ...amend } = options;
+  const after = saveSnapshot(s.root, snapshot(s.root, `silly-skills/plan-builds/run/amend-${++amendSnapshots}`, { carry: s.carry, include }), specOf(s.root, read(s.root, PLAN)));
+  const next = [...inputs, amendInput(s.root, after, amend)];
   writeBuild(s.root, { ...s.record, receipts: receipts(s.baseline, next) });
   return next;
 }
@@ -3007,6 +3030,177 @@ describe("plan change during a build", () => {
     write(sliced.root, BUILD, "# Build: Fixture plan\n\n```json\n{ not json\n```\n");
     expect(run(sliced.root).errors).toEqual([]);
     expect(codes(resume(sliced.root))).toContain("BUILD_RECORD");
+  });
+});
+
+describe("snapshots that take in cited ignored sources", () => {
+  const VENDOR = "vendor/lib.d.ts";
+  const VENDOR_TEXT = "export declare const lib: string;\n";
+  const LINK = "node_modules/pkg";
+  const REAL = "node_modules/.pnpm/pkg/index.d.ts";
+  const T2_HELP = (t: string): string => t.replace("- Do: add the flag.", "- Do: add the flag and its help text.");
+  const resume = (root: string) => run(root, ["--review", "--resume"]);
+  const found = (result: { errors: { code: string; message: string }[] }, ...wanted: string[]) => result.errors.filter((e) => wanted.includes(e.code)).map((e) => [e.code, e.message]);
+  /** Ignore rules that live outside the working tree, so writing them is no change. */
+  const ignore = (root: string, ...patterns: string[]): void => writeFileSync(join(root, ".git/info/exclude"), patterns.map((p) => `${p}\n`).join(""));
+  const put = (root: string, rel: string, text: string): void => {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), text);
+  };
+  /** A source citation of line 1 of `path`, added to the evidence index. */
+  const cite =
+    (root: string, path: string, id = "C7") =>
+    (index: Record<string, unknown>) => {
+      (index.citations as unknown[]).push({ id, kind: "source", path, startLine: 1, endLine: 1, sha256: sha(readFileSync(join(root, path))) });
+    };
+  const liveLinkAt =
+    (root: string) =>
+    (p: string): string | null => {
+      try {
+        return lstatSync(join(root, p)).isSymbolicLink() ? readlinkSync(join(root, p), "utf8") : null;
+      } catch {
+        return null;
+      }
+    };
+  const manifestOf = (root: string, ref: Ref) => JSON.parse(readFileSync(join(root, ".git", ref.snapshot, "manifest.json"), "utf8"));
+
+  test("late include: an amend takes in a cited ignored file", () => {
+    const s = digestedScenario({ project: (root) => ignore(root, "/vendor/") });
+    put(s.root, VENDOR, VENDOR_TEXT);
+    // The new round cites the ignored file, and T2 now references it.
+    const t2Vendor = (t: string): string => T2_HELP(t).replace("`src/new.ts`.", `\`src/new.ts\`, \`${VENDOR}:1\`.`);
+    reviewChange(s.root, t2Vendor, { mutateIndex: cite(s.root, VENDOR) });
+    const inputs = recordAmend(s, s.inputs, { include: [VENDOR] });
+    const manifest = manifestOf(s.root, inputs[inputs.length - 1].after as Ref);
+    expect(manifest.includes).toEqual([VENDOR]);
+    expect(manifest.paths.find((p: { path: string }) => p.path === VENDOR)?.worktree.state).toBe("file");
+    const result = resume(s.root);
+    expect(result.errors).toEqual([]);
+    expect([result.resumeEligible, result.nextTodo, result.requiredRechecks]).toEqual([true, "T2", []]);
+  });
+
+  test("late include: a new row that no new include covers", () => {
+    // The baseline already includes vendor/, so a new file there is a change; the newly included cache file is not.
+    const s = digestedScenario({
+      project: (root) => {
+        ignore(root, "/vendor/", "/cache/");
+        put(root, VENDOR, VENDOR_TEXT);
+      },
+      include: ["vendor"],
+    });
+    put(s.root, "vendor/stray.d.ts", "stray\n");
+    put(s.root, "cache/lib.d.ts", "cached\n");
+    reviewChange(s.root, T2_HELP, { mutateIndex: cite(s.root, "cache/lib.d.ts") });
+    recordAmend(s, s.inputs, { include: ["vendor", "cache/lib.d.ts"] });
+    const result = resume(s.root);
+    expect(found(result, ...codes(result))).toEqual([["AMENDMENT", "receipt 3: a plan change may change only the plan directory and HEAD, but vendor/stray.d.ts [worktree] changed"]]);
+    expect(result.resumeEligible).toBe(false);
+  });
+
+  test("late include: a later edit of the file asks for a recheck", () => {
+    const s = buildScenario({
+      stopAfter: "T0",
+      project: (root) => {
+        ignore(root, "/node_modules/");
+        put(root, REAL, VENDOR_TEXT);
+        symlinkSync(".pnpm/pkg", join(root, LINK));
+      },
+      mutatePlan: (t) => t.replace("- References: `src/app.ts:1-3`.", `- References: \`src/app.ts:1-3\`, \`${REAL}\`.`),
+    });
+    // A receipt takes in the link and the file at its real path: no recheck.
+    const taken = saveSnapshot(s.root, snapshot(s.root, "silly-skills/plan-builds/run/T1-take", { carry: s.carry, include: [LINK, REAL] }), s.spec);
+    expect(
+      manifestOf(s.root, taken)
+        .paths.filter((p: { path: string }) => p.path === LINK || p.path === REAL)
+        .map((p: { worktree: { state: string } }) => p.worktree.state),
+    ).toEqual(["file", "symlink"]);
+    const first: ReceiptInput[] = [...s.inputs, { todo: "T1", event: "recovery", after: taken, note: "took in the linked source" }];
+    writeBuild(s.root, { ...s.record, receipts: receipts(s.baseline, first) });
+    const result = resume(s.root);
+    expect(result.errors).toEqual([]);
+    expect([result.activeTodo, result.requiredRechecks]).toEqual(["T1", []]);
+    // A later receipt that changes the file asks T1, which references its real path, for a recheck.
+    writeFileSync(join(s.root, REAL), "export declare const lib: number;\n");
+    const changed = saveSnapshot(s.root, snapshot(s.root, "silly-skills/plan-builds/run/T1-edit", { carry: [...s.carry, LINK, REAL], include: [LINK, REAL] }), s.spec);
+    writeBuild(s.root, { ...s.record, receipts: receipts(s.baseline, [...first, { todo: "T1", event: "recovery", after: changed, note: "the package changed" }]) });
+    const later = resume(s.root);
+    expect(later.errors).toEqual([]);
+    expect(later.requiredRechecks).toEqual([{ todo: "T1", paths: [REAL] }]);
+  });
+
+  test("late include: only a file or link row under an include the previous manifest lacks", () => {
+    const row = (path: string, state: string) => ({ path, head: { state: "absent" }, index: { state: "absent" }, worktree: { state } });
+    const manifest = (includes: string[], rows: ReturnType<typeof row>[]) => ({ includes, paths: rows }) as unknown as Parameters<typeof lateIncluded>[0];
+    const before = manifest(["vendor"], [row("vendor/a.ts", "file")]);
+    const after = manifest(["vendor", "cache/", "pkg"], [row("vendor/a.ts", "file"), row("vendor/b.ts", "file"), row("cache/c.ts", "file"), row("cachex/d.ts", "file"), row("pkg", "symlink"), row("cache/gone.ts", "absent"), row("src/e.ts", "file")]);
+    expect([...lateIncluded(before, after)].sort()).toEqual(["cache/c.ts", "pkg"]);
+    expect(lateIncluded(after, after).size).toBe(0);
+  });
+
+  test("cited sources: ignored files, linked files, and the links on their way", () => {
+    const root = makeProject();
+    ignore(root, "/vendor/", "/node_modules/");
+    for (const rel of [VENDOR, "vendor/real.d.ts", "vendor/gate.txt", REAL]) put(root, rel, VENDOR_TEXT);
+    symlinkSync(".pnpm/pkg", join(root, LINK));
+    symlinkSync("real.d.ts", join(root, "vendor/alias.d.ts"));
+    symlinkSync("/etc", join(root, "vendor/out"));
+    put(root, "notes.txt", "untracked, not ignored\n");
+    const source = (path: string) => ({ kind: "source", path, startLine: 1, endLine: 1 });
+    write(root, EVIDENCE, evidenceText([{ schemaVersion: 2, citations: [source("src/app.ts"), source(VENDOR), source(`${LINK}/index.d.ts`), source("vendor/alias.d.ts"), source("notes.txt"), source("vendor/out/hostname"), source("../outside.ts"), { kind: "planned", path: "vendor/planned.d.ts" }] }]));
+    writeGate(root, { sources: [{ path: "vendor/gate.txt" }, { path: "README.md" }] });
+    expect(citedSources(root, PLAN)).toEqual([REAL, LINK, "vendor/alias.d.ts", "vendor/gate.txt", VENDOR, "vendor/real.d.ts"]);
+  });
+
+  test("cited sources: empty outside git and for a missing or malformed file", () => {
+    const root = makeProject();
+    ignore(root, "/vendor/");
+    put(root, VENDOR, VENDOR_TEXT);
+    put(root, "vendor/gate.txt", VENDOR_TEXT);
+    expect(citedSources(root, PLAN)).toEqual([]);
+    write(root, EVIDENCE, "# Evidence index\n\n```json\n{ not json\n```\n");
+    write(root, GATE, "{ not json");
+    expect(citedSources(root, PLAN)).toEqual([]);
+    // Each file stands alone: a malformed gate record leaves the evidence index's sources.
+    write(root, EVIDENCE, evidenceText([{ citations: [{ kind: "source", path: VENDOR }] }]));
+    expect(citedSources(root, PLAN)).toEqual([VENDOR]);
+    writeGate(root, { sources: [{ path: "vendor/gate.txt" }] });
+    expect(citedSources(root, PLAN)).toEqual(["vendor/gate.txt", VENDOR]);
+    // Outside git nothing is ignored.
+    const plain = tempDir();
+    cpSync(join(root, "docs"), join(plain, "docs"), { recursive: true });
+    cpSync(join(root, "vendor"), join(plain, "vendor"), { recursive: true });
+    expect(citedSources(plain, PLAN)).toEqual([]);
+  });
+
+  test("resolve links: relative, absolute, and chained targets resolve; a loop and an escape give null", () => {
+    const root = "/project";
+    const links = (map: Record<string, string>) => (p: string) => map[p] ?? null;
+    expect(resolveLinks("src/x.ts", links({}), root)).toEqual({ real: "src/x.ts", links: [] });
+    expect(resolveLinks("a/x", links({ a: "b" }), root)).toEqual({ real: "b/x", links: ["a"] });
+    expect(resolveLinks("d/a/x", links({ "d/a": "../b" }), root)).toEqual({ real: "b/x", links: ["d/a"] });
+    expect(resolveLinks("a/x", links({ a: "/project/c" }), root)).toEqual({ real: "c/x", links: ["a"] });
+    expect(resolveLinks("a/x", links({ a: "b", b: "c/d" }), root)).toEqual({ real: "c/d/x", links: ["a", "b"] });
+    expect(resolveLinks("a/x", links({ a: "b", b: "a" }), root)).toBeNull();
+    expect(resolveLinks("a/x", links({ a: "../out" }), root)).toBeNull();
+    expect(resolveLinks("a/x", links({ a: "/projectx/c" }), root)).toBeNull();
+    expect(resolveLinks("a/x", links({ a: "/etc" }), root)).toBeNull();
+    const chain = (n: number) => links(Object.fromEntries(Array.from({ length: n }, (_, i) => [`l${i}`, `l${i + 1}`])));
+    expect(resolveLinks("l0", chain(40), root)?.real).toBe("l40");
+    expect(resolveLinks("l0", chain(41), root)).toBeNull();
+  });
+
+  test("resolve links: with live links, the real path is the file system's", () => {
+    const root = tempDir();
+    put(root, "store/pkg/lib/index.d.ts", VENDOR_TEXT);
+    mkdirSync(join(root, "node_modules"));
+    symlinkSync("../store/pkg", join(root, LINK));
+    symlinkSync(join(root, LINK), join(root, "abs"));
+    symlinkSync("abs/lib/index.d.ts", join(root, "types.d.ts"));
+    for (const path of [`${LINK}/lib/index.d.ts`, "abs/lib/index.d.ts", "types.d.ts", "store/pkg/lib/index.d.ts"]) {
+      const walked = resolveLinks(path, liveLinkAt(root), root);
+      expect(join(realpathSync(root), walked?.real ?? "")).toBe(realpathSync(join(root, path)));
+    }
+    expect(resolveLinks("types.d.ts", liveLinkAt(root), root)?.links).toEqual(["types.d.ts", "abs", LINK]);
   });
 });
 

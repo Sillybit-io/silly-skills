@@ -1108,6 +1108,109 @@ export function planIgnored(root: string, planRel: string): boolean {
   return git(root, ["check-ignore", "-q", "--", planRel]).code === 0;
 }
 
+/** A walk through more links than this is a loop. */
+const MAX_LINKS = 40;
+
+/**
+ * Walks a project path one component at a time and replaces each component
+ * that `linkAt` reports as a link by its target: relative to the link's
+ * directory, or absolute under `root`. Returns the link-free path and the
+ * links met, each at its own link-free path. A target outside the project, or
+ * more than 40 links, gives null. `linkAt` takes a project-relative path and
+ * returns its link text, or null when it is no link. Pure.
+ */
+export function resolveLinks(path: string, linkAt: (p: string) => string | null, root: string): { real: string; links: string[] } | null {
+  const done: string[] = [];
+  let pending = path.split("/");
+  const links: string[] = [];
+  let hops = 0;
+  while (pending.length > 0) {
+    const part = pending.shift() as string;
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (done.length === 0) return null;
+      done.pop();
+      continue;
+    }
+    const at = [...done, part].join("/");
+    const target = linkAt(at);
+    if (target === null) {
+      done.push(part);
+      continue;
+    }
+    if (++hops > MAX_LINKS) return null;
+    if (!links.includes(at)) links.push(at);
+    if (isAbsolute(target)) {
+      const base = resolve(root);
+      const abs = resolve(target);
+      if (abs !== base && !abs.startsWith(base + sep)) return null;
+      done.length = 0;
+      pending = [...abs.slice(base.length).split(sep), ...pending];
+    } else pending = [...target.split("/"), ...pending];
+  }
+  return { real: done.join("/"), links };
+}
+
+/**
+ * The cited sources git ignores: each `source` citation path of the evidence
+ * index and each gate record `sources` path that `safeResolve` accepts,
+ * resolved through the live links. Each link on the way, and the regular file
+ * the path reaches at its real path, is listed when `git check-ignore -q`
+ * exits 0 for it. Sorted and unique; empty outside git and for a missing or
+ * malformed file. Read-only.
+ */
+export function citedSources(root: string, planRel: string): string[] {
+  if (!isGitRoot(root)) return [];
+  const files = planFiles(planRel);
+  const textOf = (rel: string): string | null => {
+    const safe = safeResolve(root, rel);
+    return "error" in safe ? null : (readBytes(safe.abs)?.toString("utf8") ?? null);
+  };
+  const cited = new Set<string>();
+  const indexText = textOf(files.evidenceIndex);
+  const index = indexText === null ? null : jsonBlocksOf(indexText);
+  if (index && "value" in index && isObject(index.value) && Array.isArray(index.value.citations)) {
+    for (const c of index.value.citations) if (isObject(c) && c.kind === "source" && typeof c.path === "string") cited.add(c.path);
+  }
+  const gateText = textOf(files.gateRecord);
+  let gate: unknown = null;
+  try {
+    gate = gateText === null ? null : JSON.parse(gateText);
+  } catch {
+    gate = null;
+  }
+  if (isObject(gate) && Array.isArray(gate.sources)) {
+    for (const s of gate.sources) if (isObject(s) && typeof s.path === "string") cited.add(s.path);
+  }
+  const linkAt = (p: string): string | null => {
+    try {
+      return lstatSync(join(root, p)).isSymbolicLink() ? readlinkSync(join(root, p), "utf8") : null;
+    } catch {
+      return null;
+    }
+  };
+  const asked = new Map<string, boolean>();
+  const ignoredPath = (p: string): boolean => {
+    if (!asked.has(p)) asked.set(p, git(root, ["check-ignore", "-q", "--", p]).code === 0);
+    return asked.get(p) as boolean;
+  };
+  const out = new Set<string>();
+  for (const path of cited) {
+    if ("error" in safeResolve(root, path)) continue;
+    const walked = resolveLinks(path, linkAt, root);
+    if (walked === null) continue;
+    for (const link of walked.links) if (ignoredPath(link)) out.add(link);
+    let file = false;
+    try {
+      file = lstatSync(join(root, walked.real)).isFile();
+    } catch {
+      file = false;
+    }
+    if (file && ignoredPath(walked.real)) out.add(walked.real);
+  }
+  return [...out].sort(byteCompare);
+}
+
 /** The line `--todo` prints under the branch when git ignores the plan directory. */
 const PLAN_IGNORED_LINE = "Plan directory: ignored by git. Leave it out of every commit.";
 
@@ -1398,6 +1501,25 @@ export function diffStates(a: StateBody, b: StateBody, ignore: string[] = []): s
     for (const layer of ["head", "index", "worktree"] as const) {
       if (!layerEqual(ra.get(path)?.[layer], rb.get(path)?.[layer])) out.push(`${path} [${layer}]`);
     }
+  }
+  return out;
+}
+
+/**
+ * The paths `after` takes in late: each one with a `file` or `symlink`
+ * working-tree row in `after` and no row in `before` that lies at or under an
+ * `after.includes` entry `before.includes` lacks. Such a row records a file
+ * the snapshot newly includes, not a change. Pure.
+ */
+export function lateIncluded(before: Manifest, after: Manifest): Set<string> {
+  const had = new Set((before.includes ?? []).map((inc) => inc.replace(/\/+$/, "")));
+  const fresh = (after.includes ?? []).map((inc) => inc.replace(/\/+$/, "")).filter((inc) => inc !== "" && !had.has(inc));
+  const out = new Set<string>();
+  if (fresh.length === 0) return out;
+  const known = new Set(before.paths.map((row) => row.path));
+  for (const row of after.paths) {
+    if (known.has(row.path) || (row.worktree.state !== "file" && row.worktree.state !== "symlink")) continue;
+    if (fresh.some((inc) => row.path === inc || row.path.startsWith(`${inc}/`))) out.add(row.path);
   }
   return out;
 }
@@ -2918,6 +3040,9 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     const afterSnap = r.after ? load(r.after, `${label} after`) : null;
     if (!r.after) err(ctx, "RECEIPT_CHAIN", line, `${label} (${r.event}) has no after state`);
     const planTodo = todoById.get(r.todo);
+    // A path this receipt's snapshot first takes in under a new include is no change.
+    const late = afterSnap ? lateIncluded(prevManifest, afterSnap.manifest) : new Set<string>();
+    const pathOf = (d: string): string => d.replace(/ \[(head|index|worktree)\]$/, "");
     if (amend) {
       // An approved plan change: the new approval, with only the plan directory and HEAD changed.
       if (active) err(ctx, "RECEIPT_ORDER", line, `${label} records a plan change while ${active} is still active`);
@@ -2940,7 +3065,7 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
         // HEAD may move; diffStates names that move in this one line, and every path change ends with its layer.
         // Only the reports the baseline declares are left out, so a later snapshot cannot excuse a source file.
         const headMove = `HEAD ${prevManifest.headRevision ?? "none"} → ${afterSnap.manifest.headRevision ?? "none"}`;
-        const outside = diffStates(prevManifest, afterSnap.manifest, declared).filter((d) => d !== headMove && !d.startsWith(planDir));
+        const outside = diffStates(prevManifest, afterSnap.manifest, declared).filter((d) => d !== headMove && !d.startsWith(planDir) && !late.has(pathOf(d)));
         if (outside.length > 0) {
           err(ctx, "AMENDMENT", line, `${label}: a plan change may change only the plan directory and HEAD, but ${outside.slice(0, 5).join(", ")}${outside.length > 5 ? ", …" : ""} changed`);
         }
@@ -2978,8 +3103,8 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     const end = afterSnap ?? beforeSnap;
     if (end && afterSnap) {
       for (const d of diffStates(prevManifest, afterSnap.manifest, [planRel, ...siblingReports, ...(afterSnap.manifest.administrative?.reports ?? [])])) {
-        const path = d.replace(/ \[(head|index|worktree)\]$/, "");
-        changedByDone.set(path, r.seq);
+        const path = pathOf(d);
+        if (!late.has(path)) changedByDone.set(path, r.seq);
       }
     }
     if (r.event === "pass" || r.event === "fix") {
