@@ -2957,17 +2957,26 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     const rows = new Map(reference.manifest.paths.map((r) => [r.path, r]));
     // A path the snapshot has no row for may lie inside a submodule, which it records by commit.
     const layers = new Map<string, Layer | null>();
+    // A path with no `file` row is read through the links the snapshot recorded, never the live ones.
+    const recordedLink = (p: string): string | null => {
+      const w = rows.get(p)?.worktree;
+      return w?.state === "symlink" ? readSnapshotBlob(reference.dir, w.sha256).toString("utf8") : null;
+    };
+    const sourcePath = (path: string): string | null => (rows.get(path)?.worktree.state === "file" ? path : (resolveLinks(path, recordedLink, ctx.root)?.real ?? null));
     const reader: SourceReader = (path) => {
-      const row = rows.get(path);
-      if (!row) return checkoutBytes(ctx.root, rows, path, layers);
+      const real = sourcePath(path);
+      if (real === null) return null;
+      const row = rows.get(real);
+      if (!row) return checkoutBytes(ctx.root, rows, real, layers);
       if (row.worktree.state !== "file") return null;
       return readSnapshotBlob(reference.dir, row.worktree.sha256);
     };
     if (latest?.record) {
       for (const s of Array.isArray(latest.record.sources) ? latest.record.sources : []) {
         if (!isObject(s)) continue;
-        const row = rows.get(str(s.path));
-        const inside = row ? null : checkoutBytes(ctx.root, rows, str(s.path), layers);
+        const real = sourcePath(str(s.path));
+        const row = real === null ? undefined : rows.get(real);
+        const inside = row || real === null ? null : checkoutBytes(ctx.root, rows, real, layers);
         const digest = row ? (row.worktree.state === "file" ? row.worktree.sha256 : null) : inside && sha256(inside);
         if (digest !== s.sha256) {
           err(ctx, "APPROVAL_BASELINE_MISMATCH", line, `approved source ${str(s.path)} does not match ${name}`);

@@ -3202,6 +3202,53 @@ describe("snapshots that take in cited ignored sources", () => {
     }
     expect(resolveLinks("types.d.ts", liveLinkAt(root), root)?.links).toEqual(["types.d.ts", "abs", LINK]);
   });
+
+  const TYPES = "export type Name = string;\n";
+  /** Tracked links: types.ts, a gate record source, and cli.ts and lib, cited through. */
+  const linkedScenario = (options: { stopAfter?: "T0"; beforeBaseline?: (root: string) => void } = {}): Scenario => {
+    let root = "";
+    return buildScenario({
+      stopAfter: options.stopAfter,
+      project: (r) => {
+        root = r;
+        put(r, "src/types.ts", TYPES);
+        symlinkSync("src/types.ts", join(r, "types.ts"));
+        symlinkSync("src/cli.ts", join(r, "cli.ts"));
+        symlinkSync("src", join(r, "lib"));
+        git(r, "add", "-A");
+        git(r, "commit", "-q", "-m", "links");
+      },
+      mutateIndex: (index) => {
+        cite(root, "cli.ts")(index);
+        cite(root, "lib/types.ts", "C8")(index);
+      },
+      mutateGate: (g) => g.sources.push({ path: "types.ts", sha256: sha(TYPES) }),
+      beforeBaseline: options.beforeBaseline,
+    });
+  };
+
+  test("linked source: a cited path through a recorded link", () => {
+    const { root } = linkedScenario();
+    const result = resume(root);
+    expect(result.errors).toEqual([]);
+    expect([result.resumeEligible, result.nextTodo]).toEqual([true, "T2"]);
+  });
+
+  test("linked source: a link retargeted after the baseline", () => {
+    const { root } = linkedScenario({ stopAfter: "T0" });
+    rmSync(join(root, "types.ts"));
+    symlinkSync("src/cli.ts", join(root, "types.ts"));
+    const result = resume(root);
+    expect([...new Set(codes(result))]).toEqual(["STATE_DRIFT"]);
+    expect(result.drift).toEqual(["types.ts [worktree]"]);
+  });
+
+  test("linked source: a target with other bytes", () => {
+    const { root } = linkedScenario({ stopAfter: "T0", beforeBaseline: (r) => writeFileSync(join(r, "src/types.ts"), "export type Name = number;\n") });
+    const result = resume(root);
+    expect(found(result, "APPROVAL_BASELINE_MISMATCH")).toEqual([["APPROVAL_BASELINE_MISMATCH", "approved source types.ts does not match the baseline snapshot"]]);
+    expect(result.resumeEligible).toBe(false);
+  });
 });
 
 describe("ignored plan directory", () => {
