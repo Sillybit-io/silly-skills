@@ -3249,6 +3249,118 @@ describe("snapshots that take in cited ignored sources", () => {
     expect(found(result, "APPROVAL_BASELINE_MISMATCH")).toEqual([["APPROVAL_BASELINE_MISMATCH", "approved source types.ts does not match the baseline snapshot"]]);
     expect(result.resumeEligible).toBe(false);
   });
+
+  const CAPTURE = join(repo, "skills/planning/plan-builder/scripts/capture-build-state.ts");
+  const RECORD = join(repo, "skills/planning/plan-builder/scripts/record-receipt.ts");
+  const T0_LINE = "RECEIPT: T0 pass seq 1; resumeEligible true; next T1";
+  const AMEND_LINE = "RECEIPT: plan amend seq 2; resumeEligible true; next T1";
+  /** Runs the receipt command and returns what it printed. */
+  const receipt = (root: string, ...args: string[]): string => {
+    const p = spawnSync("bun", [RECORD, PLAN, "--root", root, ...args], { encoding: "utf8" });
+    return `${p.stdout}${p.stderr}`.trim();
+  };
+  /** The baseline from the real capture, with `flags` and no include of its own, and T0's pass from the receipt command. */
+  const realBuild = (root: string, flags: string[] = []): { line: string; baseline: Ref } => {
+    const spec = specOf(root, read(root, PLAN));
+    const head = git(root, "rev-parse", "HEAD").toString().trim();
+    const p = spawnSync("bun", [CAPTURE, PLAN, "--root", root, "--output", "silly-skills/plan-builds/run/baseline", "--run-id", "fixture-run", "--base-revision", head, "--approved-spec", spec, ...flags], { encoding: "utf8" });
+    expect(p.status).toBe(0);
+    const out = JSON.parse(p.stdout);
+    const baseline = { snapshot: out.snapshot, manifestSha256: out.manifestSha256, stateDigest: out.stateDigest };
+    const approval = { specDigest: spec, round: 1, verdict: "OKAY", gateRecordDigest: sha(canon(JSON.parse(read(root, GATE)))) };
+    const skill = { name: "plan-builder", version: "1.0.0", sha256: "0".repeat(64) };
+    writeBuild(root, { schemaVersion: 2, runId: "fixture-run", runDir: "silly-skills/plan-builds/run", repository: manifestOf(root, baseline).repository, baseRevision: head, approval, baseline, skill, receipts: [] });
+    const checks = ["acceptance", "qa:happy"].flatMap((id) => ["--check", JSON.stringify({ id, command: "bun test", exit: 0 })]);
+    return { line: receipt(root, "--todo", "T0", "--event", "pass", ...checks), baseline };
+  };
+  /** Round 2 on T2's changed Do, with `mutateIndex` applied, committed, and recorded by an amend receipt; returns its line and snapshot. */
+  const amendCiting = (root: string, mutateIndex: (index: Record<string, unknown>) => void): { line: string; after: Ref } => {
+    reviewChange(root, T2_HELP, { mutateIndex });
+    git(root, "add", "--", DIR);
+    git(root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
+    const line = receipt(root, "--event", "amend", "--note", "T2 also prints its help text", "--commit", "HEAD");
+    const amend = [...read(root, BUILD).matchAll(/```json\n([\s\S]*?)\n```/g)].flatMap((m) => JSON.parse(m[1]).receipts ?? []).pop();
+    return { line, after: amend.after };
+  };
+
+  test("cited ignored source: a baseline without an include flag", () => {
+    const root = makeProject();
+    ignore(root, "/vendor/");
+    put(root, VENDOR, VENDOR_TEXT);
+    reviewedPlan(root, { mutateIndex: cite(root, VENDOR) });
+    const { line, baseline } = realBuild(root);
+    expect(line).toBe(T0_LINE);
+    const manifest = manifestOf(root, baseline);
+    expect(manifest.includes).toEqual([VENDOR]);
+    expect(manifest.paths.find((p: { path: string }) => p.path === VENDOR)?.worktree).toMatchObject({ state: "file", sha256: sha(VENDOR_TEXT) });
+    const result = resume(root);
+    expect(result.errors).toEqual([]);
+    expect([result.resumeEligible, result.nextTodo]).toEqual([true, "T1"]);
+  });
+
+  test("cited ignored source: an amend takes in a newly cited file", () => {
+    const root = makeProject();
+    ignore(root, "/vendor/");
+    reviewedPlan(root);
+    const { line, baseline } = realBuild(root);
+    expect(line).toBe(T0_LINE);
+    expect(manifestOf(root, baseline).includes).toEqual([]);
+    put(root, VENDOR, VENDOR_TEXT);
+    const amend = amendCiting(root, cite(root, VENDOR));
+    expect(amend.line).toBe(AMEND_LINE);
+    expect(manifestOf(root, amend.after).includes).toEqual([VENDOR]);
+    expect(resume(root).errors).toEqual([]);
+  });
+
+  test("cited ignored source: a linked source", () => {
+    const ALIAS = "vendor/alias.d.ts";
+    const TARGET = "vendor/real.d.ts";
+    /** An ignored link to a file, and a file under an ignored linked directory. */
+    const linked = (root: string): void => {
+      ignore(root, "/vendor/", "/node_modules/");
+      put(root, REAL, VENDOR_TEXT);
+      symlinkSync(".pnpm/pkg", join(root, LINK));
+      put(root, TARGET, VENDOR_TEXT);
+      symlinkSync("real.d.ts", join(root, ALIAS));
+    };
+    const citeLinked = (root: string) => (index: Record<string, unknown>) => {
+      cite(root, `${LINK}/index.d.ts`)(index);
+      cite(root, ALIAS, "C8")(index);
+    };
+    const WANT = { [REAL]: "file", [LINK]: "symlink", [ALIAS]: "symlink", [TARGET]: "file" };
+    const rows = (root: string, ref: Ref) =>
+      Object.fromEntries(
+        manifestOf(root, ref)
+          .paths.filter((p: { path: string }) => p.path in WANT)
+          .map((p: { path: string; worktree: { state: string } }) => [p.path, p.worktree.state]),
+      );
+
+    const atBaseline = makeProject();
+    linked(atBaseline);
+    reviewedPlan(atBaseline, { mutateIndex: citeLinked(atBaseline) });
+    const built = realBuild(atBaseline);
+    expect(built.line).toBe(T0_LINE);
+    expect(rows(atBaseline, built.baseline)).toEqual(WANT);
+    expect(manifestOf(atBaseline, built.baseline).includes).toEqual([REAL, LINK, ALIAS, TARGET]);
+    // No row holds a file's bytes under a link's path.
+    expect(manifestOf(atBaseline, built.baseline).paths.some((p: { path: string }) => p.path.startsWith(`${LINK}/`))).toBe(false);
+
+    const atAmend = makeProject();
+    reviewedPlan(atAmend);
+    expect(realBuild(atAmend).line).toBe(T0_LINE);
+    linked(atAmend);
+    const amend = amendCiting(atAmend, citeLinked(atAmend));
+    expect(amend.line).toBe(AMEND_LINE);
+    expect(rows(atAmend, amend.after)).toEqual(WANT);
+
+    // The link already lies under an explicit include of its directory.
+    const underInclude = makeProject();
+    linked(underInclude);
+    reviewedPlan(underInclude, { mutateIndex: citeLinked(underInclude) });
+    const included = realBuild(underInclude, ["--include", "node_modules"]);
+    expect(included.line).toBe(T0_LINE);
+    expect(rows(underInclude, included.baseline)).toEqual(WANT);
+  });
 });
 
 describe("ignored plan directory", () => {

@@ -28,6 +28,10 @@
  * `--approved-spec` are recorded as given; the builder is responsible for
  * their correctness.
  *
+ * Every capture also includes the validator's `citedSources`: each cited
+ * source git ignores, at its real path, and each ignored link on its way.
+ * `--include` is for other ignored paths.
+ *
  * A submodule, or another repository nested in the project, is recorded by
  * its commit, as the validator's `commit` layer, and its files are not
  * copied.
@@ -117,6 +121,10 @@ export function run(argv: string[], write: (text: string) => void = (t) => conso
   }
   const planRel = planAbs.slice(root.length + 1);
   const v = require(VALIDATOR);
+  if (typeof v.citedSources !== "function") {
+    write(`error: the plan-review skill beside this skill is older than 5.1.0 and lacks citedSources (${VALIDATOR}); update the planning skills together`);
+    return 2;
+  }
   const inGit: boolean = v.isGitRoot(root);
   const outputArg = String(args.output);
   let destAbs: string;
@@ -160,6 +168,7 @@ export function run(argv: string[], write: (text: string) => void = (t) => conso
     for (const row of verified.manifest.paths as { path: string }[]) carryPaths.add(row.path);
     for (const inc of verified.manifest.includes ?? []) includes.add(inc);
   }
+  for (const inc of v.citedSources(root, planRel) as string[]) includes.add(inc);
 
   let inv: { body: { headRevision: string | null; paths: unknown[] }; blobs: Map<string, Buffer> };
   try {
