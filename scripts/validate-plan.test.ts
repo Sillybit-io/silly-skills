@@ -3361,6 +3361,160 @@ describe("snapshots that take in cited ignored sources", () => {
     expect(included.line).toBe(T0_LINE);
     expect(rows(underInclude, included.baseline)).toEqual(WANT);
   });
+
+  const GATE_SOURCE = "vendor/gate.txt";
+  const unrecorded = (path: string): string => `${path} [unrecorded: bytes match the approval]`;
+  /** The after snapshot of the last receipt in the build file. */
+  const lastAfter = (root: string): Ref => [...read(root, BUILD).matchAll(/```json\n([\s\S]*?)\n```/g)].flatMap((m) => JSON.parse(m[1]).receipts ?? []).pop().after;
+  /** Adds each path to the gate record's sources, with the digest of its current bytes. */
+  const gateSources = (root: string, ...paths: string[]): void => {
+    const gate = JSON.parse(read(root, GATE));
+    for (const path of paths) gate.sources.push({ path, sha256: sha(readFileSync(join(root, path))) });
+    writeGate(root, gate);
+  };
+  /**
+   * A build stopped after an amend that the older skills recorded: round 2
+   * cites each `index` path in the evidence index and names each `gate` path
+   * as a gate record source, and the test's snapshot writer, which takes in
+   * no cited ignored source, records the amend.
+   */
+  const stoppedBuild = (options: { project: (root: string) => void; gate?: string[]; index?: string[] }): Scenario => {
+    const s = digestedScenario({
+      project: (root) => {
+        ignore(root, "/vendor/", "/node_modules/");
+        options.project(root);
+      },
+    });
+    reviewChange(s.root, T2_HELP, {
+      mutateIndex: (index) => {
+        for (const [n, path] of (options.index ?? []).entries()) cite(s.root, path, `C${7 + n}`)(index);
+      },
+    });
+    gateSources(s.root, ...(options.gate ?? []));
+    recordAmend(s, s.inputs);
+    return s;
+  };
+
+  test("unrecorded source: a stopped build resumes through a recovery receipt", () => {
+    const s = stoppedBuild({
+      project: (root) => {
+        put(root, VENDOR, VENDOR_TEXT);
+        put(root, GATE_SOURCE, "gate\n");
+      },
+      gate: [GATE_SOURCE],
+      index: [VENDOR],
+    });
+    const stopped = resume(s.root);
+    expect(stopped.drift).toEqual([unrecorded(GATE_SOURCE), unrecorded(VENDOR)]);
+    expect([stopped.recoveryRequired, [...new Set(codes(stopped))]]).toEqual([true, ["STATE_DRIFT"]]);
+    expect(stopped.unresolvedAction).toContain("record a recovery receipt");
+    expect(receipt(s.root, "--todo", "T2", "--event", "recovery", "--note", "took in the unrecorded sources")).toBe("RECEIPT: T2 recovery seq 4; resumeEligible true; next T2");
+    const resumed = resume(s.root);
+    expect(resumed.errors).toEqual([]);
+    expect([resumed.resumeEligible, resumed.activeTodo]).toEqual([true, "T2"]);
+  });
+
+  test("unrecorded source: a baseline that lacks a cited ignored file", () => {
+    let root = "";
+    const s = buildScenario({
+      stopAfter: "T0",
+      project: (r) => {
+        root = r;
+        ignore(r, "/vendor/");
+        put(r, VENDOR, VENDOR_TEXT);
+      },
+      mutateIndex: (index) => cite(root, VENDOR)(index),
+    });
+    const stopped = resume(s.root);
+    expect([stopped.drift, [...new Set(codes(stopped))]]).toEqual([[unrecorded(VENDOR)], ["STATE_DRIFT"]]);
+    expect(receipt(s.root, "--todo", "T1", "--event", "recovery", "--note", "took in the unrecorded source")).toBe("RECEIPT: T1 recovery seq 2; resumeEligible true; next T1");
+    expect(resume(s.root).errors).toEqual([]);
+  });
+
+  test("unrecorded source: a changed gate record source", () => {
+    const s = stoppedBuild({ project: (root) => put(root, GATE_SOURCE, "gate\n"), gate: [GATE_SOURCE] });
+    writeFileSync(join(s.root, GATE_SOURCE), "changed\n");
+    const result = resume(s.root);
+    expect([...new Set(codes(result))]).toEqual(["APPROVAL_BASELINE_MISMATCH"]);
+    expect([result.resumeEligible, result.drift, result.recoveryRequired]).toEqual([false, [], false]);
+  });
+
+  test("unrecorded source: a changed index citation", () => {
+    const s = stoppedBuild({ project: (root) => put(root, VENDOR, VENDOR_TEXT), index: [VENDOR] });
+    writeFileSync(join(s.root, VENDOR), "export declare const lib: number;\n");
+    const result = resume(s.root);
+    expect([...new Set(codes(result))]).toEqual(["CITATION_DRIFT"]);
+    expect([result.resumeEligible, result.drift, result.recoveryRequired]).toEqual([false, [], false]);
+  });
+
+  test("unrecorded source: a linked path", () => {
+    const CITED = `${LINK}/index.d.ts`;
+    const s = stoppedBuild({
+      project: (root) => {
+        put(root, REAL, VENDOR_TEXT);
+        symlinkSync(".pnpm/pkg", join(root, LINK));
+      },
+      index: [CITED],
+    });
+    const stopped = resume(s.root);
+    expect([stopped.drift, [...new Set(codes(stopped))]]).toEqual([[unrecorded(CITED)], ["STATE_DRIFT"]]);
+    expect(receipt(s.root, "--todo", "T2", "--event", "recovery", "--note", "took in the linked source")).toBe("RECEIPT: T2 recovery seq 4; resumeEligible true; next T2");
+    const rows = manifestOf(s.root, lastAfter(s.root))
+      .paths.filter((p: { path: string }) => p.path === LINK || p.path === REAL)
+      .map((p: { path: string; worktree: { state: string } }) => [p.path, p.worktree.state]);
+    expect(rows).toEqual([
+      [REAL, "file"],
+      [LINK, "symlink"],
+    ]);
+    expect(resume(s.root).errors).toEqual([]);
+  });
+
+  test("unrecorded source: a chain a snapshot holds in part", () => {
+    // An ignored link to the tracked directory src, and a tracked link to an ignored file.
+    const DIR_LINK = "srclink";
+    const FILE_LINK = "types.d.ts";
+    const s = stoppedBuild({
+      project: (root) => {
+        ignore(root, "/vendor/", `/${DIR_LINK}`);
+        put(root, "vendor/types.d.ts", VENDOR_TEXT);
+        symlinkSync("vendor/types.d.ts", join(root, FILE_LINK));
+        git(root, "add", "--", FILE_LINK);
+        git(root, "commit", "-q", "-m", "types link");
+        symlinkSync("src", join(root, DIR_LINK));
+      },
+      gate: [`${DIR_LINK}/app.ts`, FILE_LINK],
+    });
+    const stopped = resume(s.root);
+    expect(found(stopped, ...codes(stopped))).toEqual([
+      ["APPROVAL_BASELINE_MISMATCH", `approved source ${DIR_LINK}/app.ts does not match the amend snapshot of receipt 3`],
+      ["APPROVAL_BASELINE_MISMATCH", `approved source ${FILE_LINK} does not match the amend snapshot of receipt 3`],
+    ]);
+    expect([stopped.drift, stopped.recoveryRequired]).toEqual([[], false]);
+
+    // A new OKAY round on the plan as it is, recorded by the receipt command, takes in the rest of each chain.
+    const gate = gateRecord(s.root, specOf(s.root, read(s.root, PLAN).replace("review_round: 2", "review_round: 3")), { round: 3 });
+    writePlan(s.root, read(s.root, PLAN).replace("review_round: 2", "review_round: 3"));
+    writeGate(s.root, gate);
+    gateSources(s.root, `${DIR_LINK}/app.ts`, FILE_LINK);
+    const older = read(s.root, REVIEWS)
+      .split("\n### Round ")
+      .slice(1)
+      .map((r) => `### Round ${r}`);
+    writeReviews(
+      s.root,
+      historyTable([
+        [1, "OKAY", 0],
+        [2, "OKAY", 0],
+        [3, "OKAY", 0],
+      ]),
+      [renderRound(gate), ...older],
+    );
+    git(s.root, "add", "--", DIR);
+    git(s.root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
+    const line = receipt(s.root, "--event", "amend", "--note", "round 3 on the plan as it is", "--commit", "HEAD");
+    expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
+    expect(line).not.toContain("errors:");
+  });
 });
 
 describe("ignored plan directory", () => {

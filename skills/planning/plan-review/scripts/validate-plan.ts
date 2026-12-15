@@ -1151,6 +1151,17 @@ export function resolveLinks(path: string, linkAt: (p: string) => string | null,
   return { real: done.join("/"), links };
 }
 
+/** A `linkAt` for `resolveLinks` that reads the live links under `root`. Read-only. */
+function liveLinkAt(root: string): (p: string) => string | null {
+  return (p) => {
+    try {
+      return lstatSync(join(root, p)).isSymbolicLink() ? readlinkSync(join(root, p), "utf8") : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
 /**
  * The cited sources git ignores: each `source` citation path of the evidence
  * index and each gate record `sources` path that `safeResolve` accepts,
@@ -1182,13 +1193,7 @@ export function citedSources(root: string, planRel: string): string[] {
   if (isObject(gate) && Array.isArray(gate.sources)) {
     for (const s of gate.sources) if (isObject(s) && typeof s.path === "string") cited.add(s.path);
   }
-  const linkAt = (p: string): string | null => {
-    try {
-      return lstatSync(join(root, p)).isSymbolicLink() ? readlinkSync(join(root, p), "utf8") : null;
-    } catch {
-      return null;
-    }
-  };
+  const linkAt = liveLinkAt(root);
   const asked = new Map<string, boolean>();
   const ignoredPath = (p: string): boolean => {
     if (!asked.has(p)) asked.set(p, git(root, ["check-ignore", "-q", "--", p]).code === 0);
@@ -1474,6 +1479,30 @@ export function checkoutBytes(root: string, rows: Map<string, PathRow>, path: st
     return blob.code === 0 ? blob.out : null;
   }
   return null;
+}
+
+/**
+ * What a snapshot supplies at a cited path: the bytes of the `file` row the
+ * path reaches, by its own row or through the snapshot's `symlink` rows,
+ * never the live links, or else by the checkout rule of `checkoutBytes`.
+ * `read` gives null when the snapshot supplies none. Read-only.
+ */
+function snapshotSource(root: string, snap: { manifest: Manifest; dir: string }): { rows: Map<string, PathRow>; read: (path: string) => Buffer | null } {
+  const rows = new Map(snap.manifest.paths.map((r) => [r.path, r]));
+  // A path the snapshot has no row for may lie inside a submodule, which it records by commit.
+  const layers = new Map<string, Layer | null>();
+  const linkAt = (p: string): string | null => {
+    const w = rows.get(p)?.worktree;
+    return w?.state === "symlink" ? readSnapshotBlob(snap.dir, w.sha256).toString("utf8") : null;
+  };
+  const read = (path: string): Buffer | null => {
+    const real = rows.get(path)?.worktree.state === "file" ? path : (resolveLinks(path, linkAt, root)?.real ?? null);
+    if (real === null) return null;
+    const row = rows.get(real);
+    if (!row) return checkoutBytes(root, rows, real, layers);
+    return row.worktree.state === "file" ? readSnapshotBlob(snap.dir, row.worktree.sha256) : null;
+  };
+  return { rows, read };
 }
 
 /** Resolves a snapshot location recorded in a Build record. */
@@ -2952,33 +2981,47 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
 
   // The approval in force must describe the reference snapshot's bytes: the
   // baseline, or after a plan change the last amend receipt's after snapshot,
-  // which is checked once the receipt chain has loaded it.
-  const checkReference = (reference: { manifest: Manifest; dir: string }, name: string, prefix: string): void => {
-    const rows = new Map(reference.manifest.paths.map((r) => [r.path, r]));
-    // A path the snapshot has no row for may lie inside a submodule, which it records by commit.
-    const layers = new Map<string, Layer | null>();
-    // A path with no `file` row is read through the links the snapshot recorded, never the live ones.
-    const recordedLink = (p: string): string | null => {
-      const w = rows.get(p)?.worktree;
-      return w?.state === "symlink" ? readSnapshotBlob(reference.dir, w.sha256).toString("utf8") : null;
+  // checked once the receipt chain has loaded every snapshot. A source it
+  // cannot supply comes from a later snapshot, or else from the working tree.
+  const unrecorded = new Set<string>();
+  const checkReference = (reference: { manifest: Manifest; dir: string }, later: { manifest: Manifest; dir: string }[], name: string, prefix: string): void => {
+    const supply = [reference, ...later].map((snap) => snapshotSource(ctx.root, snap));
+    const rows = supply[0].rows;
+    let cited: Set<string> | null = null;
+    const treePath = (path: string): string | null => {
+      const live = "error" in safeResolve(ctx.root, path) ? null : resolveLinks(path, liveLinkAt(ctx.root), ctx.root);
+      if (live === null) return null;
+      // A row at any of these paths or above one: a chain the reference holds in part, or a recorded checkout.
+      const held = (p: string): boolean => p.split("/").some((_, n, parts) => rows.has(parts.slice(0, n + 1).join("/")));
+      if ([path, ...live.links, live.real].some(held)) return null;
+      cited ??= new Set(citedSources(ctx.root, planRel));
+      const listed = cited;
+      return [...live.links, live.real].every((p) => listed.has(p)) ? live.real : null;
     };
-    const sourcePath = (path: string): string | null => (rows.get(path)?.worktree.state === "file" ? path : (resolveLinks(path, recordedLink, ctx.root)?.real ?? null));
+    const fromTree = new Map<string, Buffer>();
     const reader: SourceReader = (path) => {
-      const real = sourcePath(path);
-      if (real === null) return null;
-      const row = rows.get(real);
-      if (!row) return checkoutBytes(ctx.root, rows, real, layers);
-      if (row.worktree.state !== "file") return null;
-      return readSnapshotBlob(reference.dir, row.worktree.sha256);
+      for (const s of supply) {
+        const bytes = s.read(path);
+        if (bytes !== null) return bytes;
+      }
+      const known = fromTree.get(path);
+      if (known) return known;
+      const real = treePath(path);
+      const bytes = real === null ? null : readBytes(join(ctx.root, real));
+      if (bytes !== null) fromTree.set(path, bytes);
+      return bytes;
+    };
+    const matches = new Map<string, boolean>();
+    const compare = (path: string, digest: unknown): void => {
+      const bytes = fromTree.get(path);
+      if (bytes) matches.set(path, (matches.get(path) ?? true) && sha256(bytes) === digest);
     };
     if (latest?.record) {
       for (const s of Array.isArray(latest.record.sources) ? latest.record.sources : []) {
         if (!isObject(s)) continue;
-        const real = sourcePath(str(s.path));
-        const row = real === null ? undefined : rows.get(real);
-        const inside = row || real === null ? null : checkoutBytes(ctx.root, rows, real, layers);
-        const digest = row ? (row.worktree.state === "file" ? row.worktree.sha256 : null) : inside && sha256(inside);
-        if (digest !== s.sha256) {
+        const bytes = reader(str(s.path));
+        compare(str(s.path), s.sha256);
+        if ((bytes && sha256(bytes)) !== s.sha256) {
           err(ctx, "APPROVAL_BASELINE_MISMATCH", line, `approved source ${str(s.path)} does not match ${name}`);
           blocked = true;
         }
@@ -2989,8 +3032,12 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     for (const e of refCtx.errors) {
       if (["CITATION", "EXCERPT", "CITATION_DRIFT"].includes(e.code)) err(inFile(ctx, e.file), e.code, e.line, `${prefix}: ${e.message}`);
     }
+    const index = plan.evidenceIndex;
+    if (index && "value" in index && isObject(index.value) && Array.isArray(index.value.citations)) {
+      for (const c of index.value.citations) if (isObject(c) && c.kind === "source") compare(str(c.path), c.sha256);
+    }
+    for (const [path, same] of matches) if (same) unrecorded.add(`${path} [unrecorded: bytes match the approval]`);
   };
-  if (lastAmend === -1) checkReference(baseline, "the baseline snapshot", "against the baseline");
 
   // Receipt chain.
   const todoById = new Map(plan.todos.map((t) => [t.id, t]));
@@ -3006,6 +3053,7 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
   // The approval each amend receipt must rise above, and the last amend receipt's after snapshot.
   let prevApproval: Record<string, unknown> = approval;
   let reference: { manifest: Manifest; dir: string } | null = null;
+  const afters: { at: number; snap: { manifest: Manifest; dir: string } }[] = [];
   const planDir = `${mainCtx.files.dir}/`;
   for (let i = 0; i < receipts.length; i++) {
     const r = receipts[i];
@@ -3047,6 +3095,7 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     }
     const beforeSnap = load(r.before, `${label} before`);
     const afterSnap = r.after ? load(r.after, `${label} after`) : null;
+    if (afterSnap) afters.push({ at: i, snap: afterSnap });
     if (!r.after) err(ctx, "RECEIPT_CHAIN", line, `${label} (${r.event}) has no after state`);
     const planTodo = todoById.get(r.todo);
     // A path this receipt's snapshot first takes in under a new include is no change.
@@ -3156,7 +3205,9 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
       prevManifest = end.manifest;
     }
   }
-  if (reference) checkReference(reference, `the amend snapshot of receipt ${lastAmend + 1}`, `against the amend snapshot of receipt ${lastAmend + 1}`);
+  const laterThan = (at: number) => afters.filter((a) => a.at > at).map((a) => a.snap);
+  if (lastAmend === -1) checkReference(baseline, laterThan(-1), "the baseline snapshot", "against the baseline");
+  else if (reference) checkReference(reference, laterThan(lastAmend), `the amend snapshot of receipt ${lastAmend + 1}`, `against the amend snapshot of receipt ${lastAmend + 1}`);
 
   // Boxes.
   for (const todo of plan.todos) {
@@ -3178,13 +3229,17 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     if (digest !== prevEnd.stateDigest) {
       out.drift = diffStates(prevManifest, inv.body, [planRel, ...siblingReports, ...reports]);
       if (out.drift.length === 0) out.drift = [`${planRel} [spec]`];
-      out.recoveryRequired = true;
-      out.unresolvedAction = `investigate unrecorded changes (${out.drift.slice(0, 5).join(", ")}${out.drift.length > 5 ? ", …" : ""}); rerun affected checks, then record a recovery receipt before advancing`;
-      err(ctx, "STATE_DRIFT", line, `current project state differs from the last receipt: ${out.drift.slice(0, 10).join(", ")}`);
     }
   } catch (error) {
     err(ctx, "STATE_DRIFT", line, `cannot inventory the current project: ${(error as Error).message}`);
     out.recoveryRequired = true;
+  }
+  // A cited source that no snapshot holds, read from the working tree with the approved bytes, is drift too.
+  out.drift.push(...[...unrecorded].sort(byteCompare));
+  if (out.drift.length > 0) {
+    out.recoveryRequired = true;
+    out.unresolvedAction = `investigate unrecorded changes (${out.drift.slice(0, 5).join(", ")}${out.drift.length > 5 ? ", …" : ""}); rerun affected checks, then record a recovery receipt before advancing`;
+    err(ctx, "STATE_DRIFT", line, `current project state differs from the last receipt: ${out.drift.slice(0, 10).join(", ")}`);
   }
 
   // Next todo, prerequisites.
