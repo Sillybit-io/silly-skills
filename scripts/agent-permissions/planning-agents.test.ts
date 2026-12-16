@@ -48,8 +48,8 @@ const EXPECTED_DELEGATES: Record<Persona, readonly string[]> = {
 // the exact set of agents it may launch. The six planning rows are the
 // fixtures above; bugfix-loop launches only bug-fixer and bug-fix-reviewer;
 // bug-fixer, bug-fix-reviewer, quality-engineer, tech-writer, ui-engineer,
-// and plan-researcher launch no agent, and only plan-writer's row launches
-// plan-researcher.
+// plan-researcher, and product-analyst launch no agent, and only
+// plan-writer's row launches plan-researcher.
 type LaunchRow = { mode: string; launches: readonly string[] };
 
 const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>([
@@ -61,6 +61,7 @@ const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>(
   ["tech-writer", { mode: "subagent", launches: [] }],
   ["ui-engineer", { mode: "subagent", launches: [] }],
   ["plan-researcher", { mode: "all", launches: [] }],
+  ["product-analyst", { mode: "all", launches: [] }],
 ]);
 
 function readWrapper(persona: string, file: string): string {
@@ -734,6 +735,61 @@ describe("plan-researcher: web reading and one note under docs/plans/research/",
     const changed = text.replace(limited, "you cannot ask the owner: reply with the skill's `NOT WRITTEN` line and stop.");
     expect(changed).not.toBe(text);
     expect(researcherEarlyReplyDifferences("opencode.md", changed)).toEqual(["plan-researcher/opencode.md: a sentence sends a child to `NOT WRITTEN` without a missing question"]);
+  });
+});
+
+/** The sentence each product-analyst body uses to name the limits only its prompt holds. */
+const PRODUCT_ANALYST_PROMPT_LIMITS = "This tool does not enforce the following limits; this prompt holds them.";
+
+describe("product-analyst: reads by name and writes only the product overview and its backup", () => {
+  const rulesOf = () => frontmatterOf("product-analyst", "opencode.md").permissions;
+
+  test("the first rule denies every action, and reading, finding by name, questions, its skill, and the two document paths are allowed", () => {
+    const rules = rulesOf();
+    expect(rules[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
+    for (const action of ["read", "glob", "question"]) {
+      expect({ action, effect: effect(rules, action, "*") }).toEqual({ action, effect: "allow" });
+    }
+    expect(effect(rules, "read", "README.md")).toBe("allow");
+    expect(effect(rules, "skill", "extract-product-overview")).toBe("allow");
+    for (const path of ["docs/product-overview.md", "docs/product-overview.previous.md"]) {
+      expect({ path, effect: effect(rules, "edit", path) }).toEqual({ path, effect: "allow" });
+    }
+    expect(launchTableDifferences(join(repo, "agents"), "product-analyst", "launch")).toEqual([]);
+  });
+
+  test("content search, env files, other edits, shell, web, execute, other skills, and launches resolve to deny", () => {
+    const rules = rulesOf();
+    const denied: readonly (readonly [string, string])[] = [
+      ["grep", "MARKER"],
+      ["grep", "*"],
+      ["read", ".env"],
+      ["read", "config/.env.local"],
+      ["read", ".env.example"],
+      ["edit", "README.md"],
+      ["edit", "src/app.ts"],
+      ["edit", "docs/other.md"],
+      ["shell", "git status"],
+      ["webfetch", "*"],
+      ["execute", "*"],
+      ["skill", "plan-writer"],
+      ["subagent", "plan-scout"],
+    ];
+    for (const [action, resource] of denied) {
+      expect({ action, resource, effect: effect(rules, action, resource) }).toEqual({ action, resource, effect: "deny" });
+    }
+    expect(rules.some((r) => r.action === "grep")).toBe(false);
+  });
+
+  test("the Claude Code tool list is exact, Grok Build may write, and every body holds the prompt-held sentence", () => {
+    const tools = (frontmatterOf("product-analyst", "claude-code.md").top.tools ?? "").split(",").map((t) => t.trim());
+    expect(tools).toEqual(["Read", "Glob", "Write", "Skill"]);
+    expect(frontmatterOf("product-analyst", "grok-build.md").top.readonly).toBe("false");
+    for (const file of AGENT_WRAPPERS) {
+      const text = readWrapper("product-analyst", file);
+      const body = text.slice(text.indexOf("\n---", 3) + 4);
+      expect({ file, holds: body.includes(PRODUCT_ANALYST_PROMPT_LIMITS) }).toEqual({ file, holds: true });
+    }
   });
 });
 

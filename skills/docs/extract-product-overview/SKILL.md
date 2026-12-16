@@ -5,6 +5,8 @@ license: CC-BY-ND-4.0
 metadata:
   version: "0.1.0"
   category: docs
+  suggested-model: anthropic/claude-fable-5-2
+  suggested-effort: high
 ---
 
 # extract-product-overview

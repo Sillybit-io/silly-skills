@@ -74,6 +74,7 @@ The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agen
 | bugfix-loop | primary | yes | bug-fixer, bug-fix-reviewer |
 | quality-engineer | all | yes | none |
 | plan-researcher | all | yes | none |
+| product-analyst | all | yes | none |
 | tech-writer | subagent | no | none |
 | ui-engineer | subagent | no | none |
 
