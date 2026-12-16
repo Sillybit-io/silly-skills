@@ -3376,14 +3376,16 @@ describe("snapshots that take in cited ignored sources", () => {
    * A build stopped after an amend that the older skills recorded: round 2
    * cites each `index` path in the evidence index and names each `gate` path
    * as a gate record source, and the test's snapshot writer, which takes in
-   * no cited ignored source, records the amend.
+   * no cited ignored source, records the amend. Every snapshot takes in each
+   * `include` path, as `--include` gives it.
    */
-  const stoppedBuild = (options: { project: (root: string) => void; gate?: string[]; index?: string[] }): Scenario => {
+  const stoppedBuild = (options: { project: (root: string) => void; gate?: string[]; index?: string[]; include?: string[] }): Scenario => {
     const s = digestedScenario({
       project: (root) => {
         ignore(root, "/vendor/", "/node_modules/");
         options.project(root);
       },
+      include: options.include,
     });
     reviewChange(s.root, T2_HELP, {
       mutateIndex: (index) => {
@@ -3391,7 +3393,7 @@ describe("snapshots that take in cited ignored sources", () => {
       },
     });
     gateSources(s.root, ...(options.gate ?? []));
-    recordAmend(s, s.inputs);
+    recordAmend(s, s.inputs, { include: options.include });
     return s;
   };
 
@@ -3623,6 +3625,69 @@ describe("snapshots that take in cited ignored sources", () => {
       writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
       expect(resume(s.root).resumeEligible).toBe(false);
     }
+  });
+
+  test("absolute chain: an included alias alone keeps the mismatch until a new round", () => {
+    // Only the decoy is tracked; every snapshot includes the alias, which an include never walks, but not the pivot or the real file.
+    const tracked = (root: string): void => {
+      absoluteChain(root, TYPES);
+      git(root, "add", "-f", "--", DECOY);
+      git(root, "commit", "-q", "-m", "vendor decoy");
+    };
+    const MISMATCH: Record<string, [string, string]> = {
+      gate: ["APPROVAL_BASELINE_MISMATCH", `approved source ${ALIAS_CHAIN} does not match the amend snapshot of receipt 3`],
+      index: ["CITATION", ALIAS_CHAIN],
+    };
+    for (const kind of ["gate", "index"] as const) {
+      const options = kind === "gate" ? { gate: [ALIAS_CHAIN] } : { index: [ALIAS_CHAIN] };
+      const s = stoppedBuild({ project: tracked, include: [ALIAS_CHAIN], ...options });
+      expect(chainRows(s.root, lastAfter(s.root))).toEqual({ [ALIAS_CHAIN]: "symlink", [DECOY]: "file" });
+      const stopped = resume(s.root);
+      expect([stopped.resumeEligible, stopped.drift, [...new Set(codes(stopped))]]).toEqual([false, [], [MISMATCH[kind][0]]]);
+      expect(stopped.errors.map((e: { message: string }) => e.message).join("\n")).toContain(MISMATCH[kind][1]);
+      writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
+      const changed = resume(s.root);
+      expect([changed.resumeEligible, changed.drift, [...new Set(codes(changed))]]).toEqual([false, [], [MISMATCH[kind][0]]]);
+      writeFileSync(join(s.root, CHAIN_REAL), TYPES);
+
+      const line = roundThree(s.root, ...(kind === "gate" ? [ALIAS_CHAIN] : []));
+      expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
+      expect(chainRows(s.root, lastAfter(s.root))).toEqual({ ...CHAIN_ROWS, [DECOY]: "file" });
+      expect(resume(s.root).errors).toEqual([]);
+      writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
+      expect(resume(s.root).resumeEligible).toBe(false);
+    }
+  });
+
+  test("absolute chain: a tracked pivot resumes at T0 and after a new round", () => {
+    // The pivot is tracked, so no include names it, and its target is an empty directory with no row.
+    const trackPivot = (root: string): void => {
+      absoluteChain(root);
+      git(root, "add", "-f", "--", PIVOT);
+      git(root, "commit", "-q", "-m", "vendor pivot");
+    };
+    const root = makeProject();
+    ignore(root, "/vendor/");
+    trackPivot(root);
+    reviewedPlan(root, { mutateGate: (g) => g.sources.push({ path: ALIAS_CHAIN, sha256: sha(TYPES) }) });
+    const built = realBuild(root);
+    expect(built.line).toBe(T0_LINE);
+    expect(chainRows(root, built.baseline)).toEqual(CHAIN_ROWS);
+    expect(manifestOf(root, built.baseline).includes).toEqual([ALIAS_CHAIN, CHAIN_REAL]);
+    expect(resume(root).errors).toEqual([]);
+    // The baseline holds the real file, so a later change to it is drift.
+    writeFileSync(join(root, CHAIN_REAL), "export type Name = number;\n");
+    expect(resume(root).drift).toEqual([`${CHAIN_REAL} [worktree]`]);
+
+    // An older amend holds only the pivot; a new round's amend takes in the alias and the real file.
+    const s = stoppedBuild({ project: trackPivot, gate: [ALIAS_CHAIN] });
+    expect([...new Set(codes(resume(s.root)))]).toEqual(["APPROVAL_BASELINE_MISMATCH"]);
+    const line = roundThree(s.root, ALIAS_CHAIN);
+    expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
+    expect(chainRows(s.root, lastAfter(s.root))).toEqual(CHAIN_ROWS);
+    expect(resume(s.root).errors).toEqual([]);
+    writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
+    expect(resume(s.root).resumeEligible).toBe(false);
   });
 });
 

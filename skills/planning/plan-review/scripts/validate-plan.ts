@@ -1510,13 +1510,22 @@ function snapshotSource(root: string, snap: { manifest: Manifest; dir: string })
     return w?.state === "symlink" ? readSnapshotBlob(snap.dir, w.sha256).toString("utf8") : null;
   };
   // A component a `..` cancels must be known not to be a link the snapshot
-  // missed: a recorded checkout, a directory that holds a row, or a component
-  // whose link the snapshot includes, so the capture walked its target.
+  // missed: a recorded checkout, or a directory that holds a row. A link the
+  // snapshot includes proves nothing about its target, which an include never
+  // walks. Otherwise the walk counts only when it reaches a path the
+  // snapshot's `includes` names: a capture takes a cited file in from its
+  // live walk, which records each ignored link on the way.
   const paths = snap.manifest.paths.map((r) => r.path);
   const included = new Set(snap.manifest.includes ?? []);
-  const canStepUp = (component: string, from: string | null): boolean => rows.get(component)?.worktree.state === "commit" || (from !== null && included.has(from)) || paths.some((p) => p.startsWith(`${component}/`));
+  const canStepUp = (component: string): boolean => rows.get(component)?.worktree.state === "commit" || paths.some((p) => p.startsWith(`${component}/`));
+  const walk = (path: string): string | null => {
+    const known = resolveLinks(path, linkAt, root, canStepUp);
+    if (known !== null) return known.real;
+    const reached = resolveLinks(path, linkAt, root);
+    return reached !== null && included.has(reached.real) ? reached.real : null;
+  };
   const read = (path: string): Buffer | null => {
-    const real = rows.get(path)?.worktree.state === "file" ? path : (resolveLinks(path, linkAt, root, canStepUp)?.real ?? null);
+    const real = rows.get(path)?.worktree.state === "file" ? path : walk(path);
     if (real === null) return null;
     const row = rows.get(real);
     if (!row) return checkoutBytes(root, rows, real, layers);
