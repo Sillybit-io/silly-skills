@@ -8,8 +8,8 @@
  * category directories to search comes from the same module's `CATEGORIES`.
  *
  * `USAGE` holds the usage line. `rootDir` defaults to process.cwd(), mirroring
- * the catalogue validator's optional root argument. It exists so the test suite can drive the real CLI against a
- * temporary fixture tree.
+ * the catalogue validator's optional root argument. It exists so the test
+ * suite can drive the real CLI against a temporary fixture tree.
  *
  * The script rewrites exactly one line: the `version:` line inside `metadata:`
  * of skills/<category>/<skill-name>/SKILL.md. It locates that line through
@@ -38,9 +38,10 @@ export type BumpType = (typeof BUMP_TYPES)[number];
 /**
  * Plain `x.y.z` only, with capture groups for the arithmetic.
  *
- * The catalogue validator's SEMVER_RE is deliberately not reused here: it is not exported,
- * and it also accepts pre-release and build metadata (`1.2.3-rc.1+build`). There
- * is no single correct way to increment such a version, so this script rejects
+ * The catalogue validator's SEMVER_RE is deliberately not reused here: it is
+ * not exported, and it also accepts pre-release and build metadata
+ * (`1.2.3-rc.1+build`). There is no single correct way to increment such a
+ * version, so this script rejects
  * one with a clear message instead of guessing. Every version shipped by this
  * repository is plain `x.y.z`.
  */

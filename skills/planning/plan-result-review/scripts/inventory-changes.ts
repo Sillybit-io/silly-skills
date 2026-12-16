@@ -9,9 +9,10 @@
  * plan with Behavior lines or slices also gets them, with their todos.
  *
  * Read-only. It uses the validator bundled with the plan-review skill, found
- * beside this skill, for snapshot verification and the state inventory. With --base and no
- * snapshot, it lists committed and current changes but cannot tell the
- * owner's pre-build work from the build's: `ownerWorkCertifiable` is false.
+ * beside this skill, for snapshot verification and the state inventory. With
+ * --base and no snapshot, it lists committed and current changes but cannot
+ * tell the owner's pre-build work from the build's: `ownerWorkCertifiable` is
+ * false.
  *
  * Exit codes: 0 — inventory complete; 1 — the baseline snapshot is corrupt or
  * the project state is unsupported; 2 — invalid arguments, a missing plan,

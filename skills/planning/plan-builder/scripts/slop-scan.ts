@@ -9,8 +9,9 @@
  *
  * The script writes nothing. Its only process is git with fixed flags. The
  * build record and the snapshots are read through the plan-review validator
- * installed beside this skill. The plan directory, lockfiles, and env and key files are dropped by their
- * names before any of their bytes are read, so no output holds their text.
+ * installed beside this skill. The plan directory, lockfiles, and env and key
+ * files are dropped by their names before any of their bytes are read, so no
+ * output holds their text.
  */
 
 import { spawnSync } from "node:child_process";

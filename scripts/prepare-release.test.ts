@@ -3,8 +3,8 @@
  *
  * Every fixture is generated at test run time inside a fresh temp directory,
  * which is deleted afterwards, as in the catalogue validator tests and the
- * version bumper tests. This repository's own CHANGELOG.md is never read or written by
- * these tests.
+ * version bumper tests. This repository's own CHANGELOG.md is never read or
+ * written by these tests.
  *
  * The default fixture mirrors the real CHANGELOG.md exactly: a Keep a Changelog
  * preamble, a populated `## [Unreleased]`, and one already-released section

@@ -2,9 +2,9 @@
  * Tests the wave merge script against real git fixtures. Each fixture is a
  * reviewed plan with three todos in one wave, a tracked plan directory, a
  * baseline from the build-state capture, and T0's pass from the receipt
- * recorder. The
- * tests play each slot child by script: a commit in its own worktree and the
- * files the slot rules name. Every receipt comes from the real recorder.
+ * recorder. The tests play each slot child by script: a commit in its own
+ * worktree and the files the slot rules name. Every receipt comes from the
+ * real recorder.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";

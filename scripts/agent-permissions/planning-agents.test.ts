@@ -1,7 +1,7 @@
 /**
  * Cross-host capability matrix for the six planning personas, per D6. This
- * goes beyond the catalogue validator's generic AGENT_WRAPPERS shape check: it asserts
- * the actual semantics each host needs — OpenCode mode and effective
+ * goes beyond the catalogue validator's generic AGENT_WRAPPERS shape check: it
+ * asserts the actual semantics each host needs — OpenCode mode and effective
  * delegation, Claude Code's question-routing and subagent-restriction text,
  * and Grok Build's readonly flag and depth-limit fallback. The last describe
  * checks every directory under `agents/`, planning or not, against the Launch

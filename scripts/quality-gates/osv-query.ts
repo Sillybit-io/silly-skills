@@ -2,8 +2,9 @@
  * Ask the OSV advisory service whether one npm package version has known
  * advisories, and fail closed on anything that is not a clear answer.
  *
- * `parseArgs` returns the usage line for wrong arguments. Prints one line and exits 0 for `clean`, 1 for `advisories`, and 2 for
- * `error`. Bun built-ins only.
+ * `parseArgs` returns the usage line for wrong arguments. Prints one line and
+ * exits 0 for `clean`, 1 for `advisories`, and 2 for `error`. Bun built-ins
+ * only.
  */
 
 export const OSV_ENDPOINT = "https://api.osv.dev/v1/query";

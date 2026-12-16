@@ -5,7 +5,8 @@
  * every session carries a title, a directory, and message text the report
  * must never print.
  *
- * Run without a path, it prints its usage. It refuses a path that exists, so it never writes over a real database.
+ * Run without a path, it prints its usage. It refuses a path that exists, so
+ * it never writes over a real database.
  */
 
 import { Database } from "bun:sqlite";
