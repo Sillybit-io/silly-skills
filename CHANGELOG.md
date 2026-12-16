@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-16
+
 ### Added
 
 - `bugfix-loop` persona for `fix-bug`: an OpenCode `primary` agent that loads fix-bug, runs only its Parent steps, and launches only `bug-fixer` and `bug-fix-reviewer`. It has no `edit` rule, and its one `shell` rule asks for every command. Launched as a child, on any host, it replies one `FIX-BUG: INCOMPLETE` line that names the owner's own session. The Launch table in the test and in `docs/personas.md` has its row, a table test checks each of its rules with one breaking copy per rule, and the persona count is 13.
