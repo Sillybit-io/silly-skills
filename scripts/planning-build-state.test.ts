@@ -4,9 +4,9 @@
  * the actual validator, tested together, not a reimplementation of either.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 setDefaultTimeout(60_000);
 
@@ -366,6 +366,185 @@ describe("submodules", () => {
     expect(change.current.index).toBe(`commit 160000 ${moved.slice(0, 12)}`);
     expect(change.current.worktree).toStartWith(`commit 160000 ${moved.slice(0, 12)} with uncommitted changes `);
     expect(inventory()).toContain(`- ${SUB}: index+worktree; submodule ${f.commit.slice(0, 12)} → ${moved.slice(0, 12)} with uncommitted changes\n`);
+  });
+
+  test("cited ignored source: a path inside a submodule", () => {
+    const f = fixture();
+    // The submodule ignores its build output; the plan cites a file there.
+    const exclude = resolve(f.sub, gitIn(f.sub, "rev-parse", "--git-path", "info/exclude"));
+    mkdirSync(dirname(exclude), { recursive: true });
+    writeFileSync(exclude, "/build/\n");
+    mkdirSync(join(f.sub, "build"));
+    writeFileSync(join(f.sub, "build/gen.h"), HEADER);
+    writeFileSync(join(f.dir, `docs/plans/${STEM}/${STEM}.evidence-index.md`), `\`\`\`json\n${JSON.stringify({ citations: [{ kind: "source", path: `${SUB}/build/gen.h`, startLine: 1, endLine: 1 }] })}\n\`\`\`\n`);
+    const s = f.capture();
+    expect(require(VALIDATOR).verifySnapshot(s.output).manifest.includes).toEqual([]);
+    expect([...rowsOf(s.output).keys()].filter((p) => p.startsWith(`${SUB}/`))).toEqual([]);
+  });
+});
+
+describe("cited ignored sources", () => {
+  const STEM = "2026-12-15-cited";
+  const PLAN = `docs/plans/${STEM}/${STEM}.md`;
+  const env = { ...process.env, GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.com", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.com", GIT_CONFIG_NOSYSTEM: "1" };
+  const gitIn = (cwd: string, ...args: string[]): void => {
+    expect(Bun.spawnSync(["git", "-c", "commit.gpgSign=false", ...args], { cwd, env, stdout: "pipe", stderr: "pipe" }).exitCode).toBe(0);
+  };
+  /** A git project whose plan cites vendor/lib.d.ts, which git ignores. */
+  function project(): string {
+    const dir = tempDir();
+    gitIn(dir, "init", "-q");
+    writeFileSync(join(dir, ".gitignore"), "/vendor/\n");
+    writeFileSync(join(dir, "app.py"), "print('hi')\n");
+    gitIn(dir, "add", ".gitignore", "app.py");
+    gitIn(dir, "commit", "-q", "-m", "init");
+    mkdirSync(join(dir, "vendor"));
+    writeFileSync(join(dir, "vendor/lib.d.ts"), "export declare const lib: string;\n");
+    mkdirSync(join(dir, `docs/plans/${STEM}`), { recursive: true });
+    writeFileSync(join(dir, PLAN), "---\ntitle: Cited fixture\n---\n\nbody\n");
+    writeFileSync(join(dir, `docs/plans/${STEM}/${STEM}.evidence-index.md`), `\`\`\`json\n${JSON.stringify({ citations: [{ kind: "source", path: "vendor/lib.d.ts", startLine: 1, endLine: 1 }] })}\n\`\`\`\n`);
+    return dir;
+  }
+
+  test("cited ignored source: a capture without --include takes the file in", () => {
+    const dir = project();
+    const output = join(tempDir(), "snapshot");
+    expect(run([PLAN, "--root", dir, "--output", output], dir).code).toBe(0);
+    const manifest = require(VALIDATOR).verifySnapshot(output).manifest;
+    expect(manifest.includes).toEqual(["vendor/lib.d.ts"]);
+    expect(manifest.paths.find((p: { path: string }) => p.path === "vendor/lib.d.ts")?.worktree.state).toBe("file");
+  });
+
+  test("cited ignored source: an older validator", () => {
+    const dir = project();
+    // A copy of the capture beside a validator that lacks citedSources, as an older plan-review install does.
+    const skills = tempDir();
+    mkdirSync(join(skills, "plan-builder/scripts"), { recursive: true });
+    mkdirSync(join(skills, "plan-review/scripts"), { recursive: true });
+    copyFileSync(CAPTURE, join(skills, "plan-builder/scripts/capture-build-state.ts"));
+    writeFileSync(join(skills, "plan-review/scripts/validate-plan.ts"), `const real = require(${JSON.stringify(VALIDATOR)});\nmodule.exports = Object.fromEntries(Object.entries(real).filter(([name]) => name !== "citedSources"));\n`);
+    const parent = tempDir();
+    const output = join(parent, "snapshot");
+    const p = Bun.spawnSync(["bun", join(skills, "plan-builder/scripts/capture-build-state.ts"), PLAN, "--root", dir, "--output", output], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    expect(p.exitCode).toBe(2);
+    expect(p.stdout.toString()).toContain("update the planning skills together");
+    expect(readdirSync(parent)).toEqual([]);
+  });
+});
+
+describe("first recorded", () => {
+  const STEM = "2026-12-16-late";
+  const PLAN_DIR = `docs/plans/${STEM}`;
+  const PLAN = `${PLAN_DIR}/${STEM}.md`;
+  const LIB = "vendor/lib.d.ts";
+  const FIRST = "export declare const lib: string;\n";
+  const env = { ...process.env, GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.com", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.com", GIT_CONFIG_NOSYSTEM: "1" };
+  const STATE: Record<string, string> = { pass: "passed", amend: "amended" };
+  type Change = { path: string; firstRecorded?: number; diff?: string; modeOnly?: string; baseline: unknown };
+
+  /** A git project that ignores vendor/; its baseline cites nothing there, and the amend first cites the lib file. */
+  function fixture(inventoryScript = INVENTORY) {
+    const dir = tempDir();
+    const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "commit.gpgSign=false", ...args], { cwd: dir, env, stdout: "pipe", stderr: "pipe" }).exitCode).toBe(0);
+    git("init", "-q");
+    writeFileSync(join(dir, ".gitignore"), "/vendor/\n");
+    writeFileSync(join(dir, "app.py"), "print('hi')\n");
+    git("add", ".gitignore", "app.py");
+    git("commit", "-q", "-m", "init");
+    mkdirSync(join(dir, "vendor"));
+    writeFileSync(join(dir, LIB), FIRST, { mode: 0o644 });
+    mkdirSync(join(dir, PLAN_DIR), { recursive: true });
+    writeFileSync(join(dir, PLAN), "---\ntitle: Late fixture\n---\n\n# Late fixture\n\n## Scope\n\n### Must have\n\n- MH1: Typed lib.\n\n## Todos\n\n### T2 — Type the lib\n\n- [ ] Open\n- Do: type it.\n- Strict: no\n- Commit: no\n");
+    const evidence = (citations: unknown[]) => writeFileSync(join(dir, `${PLAN_DIR}/${STEM}.evidence-index.md`), `\`\`\`json\n${JSON.stringify({ citations })}\n\`\`\`\n`);
+    evidence([]);
+    const v = require(VALIDATOR);
+    let last: string | null = null;
+    const snapshot = () => {
+      const output = join(tempDir(), "snapshot");
+      const r = run([PLAN, "--root", dir, "--output", output, ...(last ? ["--carry", last] : [])], dir);
+      expect(r.code).toBe(0);
+      last = output;
+      const s = JSON.parse(r.out);
+      return { snapshot: output, manifestSha256: s.manifestSha256, stateDigest: s.stateDigest };
+    };
+    const baseline = snapshot();
+    expect(v.verifySnapshot(baseline.snapshot).manifest.paths.map((p: { path: string }) => p.path)).not.toContain(LIB);
+    const receipts: Record<string, unknown>[] = [];
+    const record = (todo: string, event: string) => {
+      const prior = receipts[receipts.length - 1];
+      receipts.push({ seq: receipts.length + 1, todo, event, state: STATE[event], prev: prior ? v.sha256(v.canonicalJson(prior)) : null, before: prior ? prior.after : baseline, after: snapshot(), checks: [], prerequisites: [], commit: { none: "Commit: no" }, note: "" });
+    };
+    const amend = () => {
+      evidence([{ kind: "source", path: LIB, startLine: 1, endLine: 1 }]);
+      record("plan", "amend");
+      expect(v.verifySnapshot(last as string).manifest.includes).toEqual([LIB]);
+    };
+    const inventory = (...flags: string[]): string => {
+      writeFileSync(join(dir, `${PLAN_DIR}/${STEM}.build.md`), `# Build: ${STEM}\n\n\`\`\`json\n${JSON.stringify({ schemaVersion: 2, baseline, receipts })}\n\`\`\`\n`);
+      const p = Bun.spawnSync(["bun", inventoryScript, PLAN, "--root", dir, ...flags], { stdout: "pipe", stderr: "pipe" });
+      expect(p.stderr.toString()).toBe("");
+      expect(p.exitCode).toBe(0);
+      return p.stdout.toString();
+    };
+    const changes = (): Change[] => JSON.parse(inventory("--json")).changes;
+    return { dir, record, amend, inventory, changes };
+  }
+
+  test("first recorded: an unchanged late-included file is not a change", () => {
+    const f = fixture();
+    f.amend();
+    expect(f.changes().map((c) => c.path)).toEqual([]);
+  });
+
+  test("first recorded: a file changed after it was taken in", () => {
+    const f = fixture();
+    f.amend();
+    writeFileSync(join(f.dir, LIB), "export declare const lib: number;\n");
+    const [change, ...rest] = f.changes();
+    expect(rest).toEqual([]);
+    expect(change.path).toBe(LIB);
+    expect(change.firstRecorded).toBe(1);
+    expect(change.baseline).not.toBe(null);
+    // The diff starts from the bytes the amend receipt first recorded, not from an empty file.
+    expect(change.diff?.split("\n").slice(2)).toEqual(["+1: export declare const lib: number;", "-1: export declare const lib: string;"]);
+    expect(f.inventory()).toMatch(/^- vendor\/lib\.d\.ts: worktree; .*first recorded in receipt 1$/m);
+  });
+
+  test("first recorded: a file made executable after it was taken in", () => {
+    const f = fixture();
+    f.amend();
+    chmodSync(join(f.dir, LIB), 0o755);
+    const [change, ...rest] = f.changes();
+    expect(rest).toEqual([]);
+    expect(change.path).toBe(LIB);
+    expect(change.firstRecorded).toBe(1);
+    expect(change.modeOnly).toBe("100644 → 100755");
+  });
+
+  test("first recorded: the brief credits only the todo that changed the file", () => {
+    const f = fixture();
+    f.amend();
+    writeFileSync(join(f.dir, LIB), "export declare const lib: number;\n");
+    f.record("T2", "pass");
+    const brief = JSON.parse(f.inventory("--brief", "--json"));
+    expect(brief.changes.map((c: { path: string; todos: string[] }) => [c.path, c.todos])).toEqual([[LIB, ["T2"]]]);
+    expect(Object.keys(brief)).toEqual(["plan", "baseline", "headRevision", "ownerWorkCertifiable", "requirements", "todos", "fixes", "changes", "unnamedCommits"]);
+  });
+
+  test("first recorded: beside a validator without lateIncluded, the file is new, as before", () => {
+    // A copy of the helper beside a validator that lacks lateIncluded, as a plan-review older than 5.1.0 is.
+    const skills = tempDir();
+    mkdirSync(join(skills, "plan-result-review/scripts"), { recursive: true });
+    mkdirSync(join(skills, "plan-review/scripts"), { recursive: true });
+    copyFileSync(INVENTORY, join(skills, "plan-result-review/scripts/inventory-changes.ts"));
+    writeFileSync(join(skills, "plan-review/scripts/validate-plan.ts"), `const real = require(${JSON.stringify(VALIDATOR)});\nmodule.exports = Object.fromEntries(Object.entries(real).filter(([name]) => name !== "lateIncluded"));\n`);
+    const f = fixture(join(skills, "plan-result-review/scripts/inventory-changes.ts"));
+    f.amend();
+    const [change, ...rest] = f.changes();
+    expect(rest).toEqual([]);
+    expect(change.path).toBe(LIB);
+    expect(change.baseline).toBe(null);
+    expect(change).not.toHaveProperty("firstRecorded");
   });
 });
 

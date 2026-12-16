@@ -1108,6 +1108,128 @@ export function planIgnored(root: string, planRel: string): boolean {
   return git(root, ["check-ignore", "-q", "--", planRel]).code === 0;
 }
 
+/** A walk through more links than this is a loop. */
+const MAX_LINKS = 40;
+
+/**
+ * Walks a project path one component at a time and replaces each component
+ * that `linkAt` reports as a link by its target: relative to the link's
+ * directory, or absolute under `root`. An absolute target must start with the
+ * root's own components; the walk then takes its remaining components in
+ * order, so a `..` after a link steps up from the link's target. Returns the
+ * link-free path and the links met, each at its own link-free path. A target
+ * outside the project, a `..` above the root, or more than 40 links, gives null. `linkAt` takes a project-relative path and
+ * returns its link text, or null when it is no link. When `canStepUp` is
+ * given, a `..` may cancel a component only when it returns true for that
+ * component's path and the link whose target text gave the component, or
+ * null when the walked path itself gave it; otherwise the walk gives null.
+ * Pure.
+ */
+export function resolveLinks(path: string, linkAt: (p: string) => string | null, root: string, canStepUp?: (component: string, from: string | null) => boolean): { real: string; links: string[] } | null {
+  type Part = { name: string; from: string | null };
+  const done: Part[] = [];
+  const joined = (parts: Part[]): string => parts.map((p) => p.name).join("/");
+  let pending: Part[] = path.split("/").map((name) => ({ name, from: null }));
+  const links: string[] = [];
+  let hops = 0;
+  while (pending.length > 0) {
+    const part = pending.shift() as Part;
+    if (part.name === "" || part.name === ".") continue;
+    if (part.name === "..") {
+      if (done.length === 0) return null;
+      const top = done[done.length - 1];
+      if (canStepUp && !canStepUp(joined(done), top.from)) return null;
+      done.pop();
+      continue;
+    }
+    const at = joined([...done, part]);
+    const target = linkAt(at);
+    if (target === null) {
+      done.push(part);
+      continue;
+    }
+    if (++hops > MAX_LINKS) return null;
+    if (!links.includes(at)) links.push(at);
+    const given = (names: string[]): Part[] => names.map((name) => ({ name, from: at }));
+    if (isAbsolute(target)) {
+      // Keep the target's own components: `..` after a link must step up from
+      // the link's target, which only the walk knows.
+      const split = (p: string): string[] => p.split(sep === "/" ? "/" : /[\\/]/).filter((c) => c !== "" && c !== ".");
+      const base = split(resolve(root));
+      const parts = split(target);
+      if (base.some((c, i) => parts[i] !== c)) return null;
+      done.length = 0;
+      pending = [...given(parts.slice(base.length)), ...pending];
+    } else pending = [...given(target.split("/")), ...pending];
+  }
+  return { real: joined(done), links };
+}
+
+/** A `linkAt` for `resolveLinks` that reads the live links under `root`. Read-only. */
+function liveLinkAt(root: string): (p: string) => string | null {
+  return (p) => {
+    try {
+      return lstatSync(join(root, p)).isSymbolicLink() ? readlinkSync(join(root, p), "utf8") : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+/**
+ * The cited sources git ignores: each `source` citation path of the evidence
+ * index and each gate record `sources` path that `safeResolve` accepts,
+ * resolved through the live links. Each link on the way, and the regular file
+ * the path reaches at its real path, is listed when `git check-ignore -q`
+ * exits 0 for it. Sorted and unique; empty outside git and for a missing or
+ * malformed file. Read-only.
+ */
+export function citedSources(root: string, planRel: string): string[] {
+  if (!isGitRoot(root)) return [];
+  const files = planFiles(planRel);
+  const textOf = (rel: string): string | null => {
+    const safe = safeResolve(root, rel);
+    return "error" in safe ? null : (readBytes(safe.abs)?.toString("utf8") ?? null);
+  };
+  const cited = new Set<string>();
+  const indexText = textOf(files.evidenceIndex);
+  const index = indexText === null ? null : jsonBlocksOf(indexText);
+  if (index && "value" in index && isObject(index.value) && Array.isArray(index.value.citations)) {
+    for (const c of index.value.citations) if (isObject(c) && c.kind === "source" && typeof c.path === "string") cited.add(c.path);
+  }
+  const gateText = textOf(files.gateRecord);
+  let gate: unknown = null;
+  try {
+    gate = gateText === null ? null : JSON.parse(gateText);
+  } catch {
+    gate = null;
+  }
+  if (isObject(gate) && Array.isArray(gate.sources)) {
+    for (const s of gate.sources) if (isObject(s) && typeof s.path === "string") cited.add(s.path);
+  }
+  const linkAt = liveLinkAt(root);
+  const asked = new Map<string, boolean>();
+  const ignoredPath = (p: string): boolean => {
+    if (!asked.has(p)) asked.set(p, git(root, ["check-ignore", "-q", "--", p]).code === 0);
+    return asked.get(p) as boolean;
+  };
+  const out = new Set<string>();
+  for (const path of cited) {
+    if ("error" in safeResolve(root, path)) continue;
+    const walked = resolveLinks(path, linkAt, root);
+    if (walked === null) continue;
+    for (const link of walked.links) if (ignoredPath(link)) out.add(link);
+    let file = false;
+    try {
+      file = lstatSync(join(root, walked.real)).isFile();
+    } catch {
+      file = false;
+    }
+    if (file && ignoredPath(walked.real)) out.add(walked.real);
+  }
+  return [...out].sort(byteCompare);
+}
+
 /** The line `--todo` prints under the branch when git ignores the plan directory. */
 const PLAN_IGNORED_LINE = "Plan directory: ignored by git. Leave it out of every commit.";
 
@@ -1291,6 +1413,7 @@ export type Manifest = {
   includes?: string[];
   stateDigest: string;
   paths: PathRow[];
+  producer?: { name?: string; sha256?: string };
 };
 
 /** Reads and fully verifies a snapshot directory. Throws UnreadableInput when
@@ -1373,6 +1496,131 @@ export function checkoutBytes(root: string, rows: Map<string, PathRow>, path: st
   return null;
 }
 
+let captureScriptDigest: string | null | undefined;
+
+/**
+ * The digest of plan-builder's `capture-build-state.ts` installed beside this
+ * skill, as a capture records it in `producer.sha256`, or null when it is
+ * missing. Read-only.
+ */
+function captureDigest(): string | null {
+  if (captureScriptDigest === undefined) {
+    const bytes = readBytes(fileURLToPath(new URL("../../plan-builder/scripts/capture-build-state.ts", import.meta.url)));
+    captureScriptDigest = bytes === null ? null : sha256(bytes);
+  }
+  return captureScriptDigest;
+}
+
+/**
+ * What one snapshot supplies at a cited path, step 1 of the rule on
+ * `citedSourceReader`: the bytes of the `file` row the path reaches, by its
+ * own row or through the snapshot's `symlink` rows, never the live links, or
+ * else by the checkout rule of `checkoutBytes`. `read` gives null when the
+ * snapshot does not supply the path, as when its walk is not proven, and
+ * `{ bytes: null }` when a checkout it records holds the path it reaches but
+ * cannot supply its bytes: the checkout rule then decides. `way` holds each
+ * link the walk met and the path it reached. Read-only.
+ */
+function snapshotSource(root: string, snap: { manifest: Manifest; dir: string }): { rows: Map<string, PathRow>; read: (path: string) => { bytes: Buffer | null; way: string[] } | null } {
+  const rows = new Map(snap.manifest.paths.map((r) => [r.path, r]));
+  // A path the snapshot has no row for may lie inside a submodule, which it records by commit.
+  const layers = new Map<string, Layer | null>();
+  const linkAt = (p: string): string | null => {
+    const w = rows.get(p)?.worktree;
+    return w?.state === "symlink" ? readSnapshotBlob(snap.dir, w.sha256).toString("utf8") : null;
+  };
+  /** True when the nearest recorded parent of `path` is a checkout, which records the path by its commit. */
+  const inCheckout = (path: string): boolean => {
+    const parts = path.split("/");
+    for (let n = parts.length - 1; n >= 1; n--) {
+      const row = rows.get(parts.slice(0, n).join("/"));
+      if (row) return row.worktree.state === "commit";
+    }
+    return false;
+  };
+  // A component a `..` cancels must be shown, by this snapshot alone, to be
+  // no link it missed; see `citedSourceReader`. The working tree never shows
+  // it: a link the snapshot missed may be a directory now.
+  const complete = captureDigest() !== null && snap.manifest.producer?.sha256 === captureDigest();
+  const includes = (snap.manifest.includes ?? []).map((inc) => inc.replace(/\/+$/, "")).filter((inc) => inc !== "");
+  const canStepUp = (component: string): boolean => {
+    const own = rows.get(component);
+    // A directory has no row of its own, except a checkout.
+    if (own) return own.worktree.state === "commit";
+    if (inCheckout(component)) return false;
+    if (complete) return true;
+    if (includes.some((inc) => component === inc || component.startsWith(`${inc}/`))) return true;
+    return snap.manifest.paths.some((r) => r.path.startsWith(`${component}/`) && (r.head.state !== "absent" || r.index.state !== "absent"));
+  };
+  const read = (path: string): { bytes: Buffer | null; way: string[] } | null => {
+    const own = rows.get(path)?.worktree;
+    if (own?.state === "file") return { bytes: readSnapshotBlob(snap.dir, own.sha256), way: [path] };
+    const walked = resolveLinks(path, linkAt, root, canStepUp);
+    if (walked === null) return null;
+    const { real } = walked;
+    const way = [...walked.links, real];
+    const row = rows.get(real);
+    if (row) return row.worktree.state === "file" ? { bytes: readSnapshotBlob(snap.dir, row.worktree.sha256), way } : null;
+    return inCheckout(real) ? { bytes: checkoutBytes(root, rows, real, layers), way } : null;
+  };
+  return { rows, read };
+}
+
+type Snapshot = { manifest: Manifest; dir: string };
+
+/**
+ * The one rule resume applies to a cited path, a gate record source or a
+ * source citation, against the reference snapshot (the baseline, or the last
+ * amend receipt's after snapshot) and the receipt snapshots after it, in order.
+ *
+ * 1. A snapshot proves a walk when it walks the path through its own `symlink`
+ *    rows to a `file` row, or into a checkout it records, and each `..` cancels
+ *    a component the snapshot itself shows is no link it missed: the capture
+ *    beside this skill wrote it (`producer.sha256`), since that capture records
+ *    each link on a cited path's live walk; or one of its includes lies at or
+ *    above the component; or a tracked or staged row lies under it. A component
+ *    with a row of its own cancels only as a recorded checkout, and none inside
+ *    one cancels. The working tree and today's ignore rules never prove a walk,
+ *    so a link that became a directory proves nothing about the old walk.
+ * 2. The reference decides a walk it proves, even when a checkout cannot supply
+ *    the bytes.
+ * 3. Held: the reference has a row at the path, at a link or the file of the
+ *    walk below, or above one of them. Such a chain is held in part, and only a
+ *    new round's amend receipt, whose snapshot becomes the reference, clears it.
+ * 4. Otherwise the first later snapshot that proves a walk decides: its bytes,
+ *    when the reference holds none of that walk, whether a new include or git
+ *    took the file in; else the source does not match.
+ * 5. With none, the working tree supplies the bytes only when `citedSources`
+ *    lists each link on the live walk and the file it reaches, and the
+ *    reference holds none of them. `fromTree` keeps such reads, which match the
+ *    approval only as drift that a recovery receipt takes in.
+ *
+ * Null means the source does not match. Read-only.
+ */
+function citedSourceReader(root: string, reference: Snapshot, later: Snapshot[], cited: () => Set<string>): { read: SourceReader; fromTree: Map<string, Buffer> } {
+  const [own, ...after] = [reference, ...later].map((snap) => snapshotSource(root, snap));
+  const held = (p: string): boolean => p.split("/").some((_, n, parts) => own.rows.has(parts.slice(0, n + 1).join("/")));
+  const fromTree = new Map<string, Buffer>();
+  const read: SourceReader = (path) => {
+    const first = own.read(path);
+    if (first !== null) return first.bytes;
+    for (const s of after) {
+      const got = s.read(path);
+      if (got !== null) return [path, ...got.way].some(held) ? null : got.bytes;
+    }
+    const known = fromTree.get(path);
+    if (known) return known;
+    const live = "error" in safeResolve(root, path) ? null : resolveLinks(path, liveLinkAt(root), root);
+    if (live === null || [path, ...live.links, live.real].some(held)) return null;
+    const listed = cited();
+    if (![...live.links, live.real].every((p) => listed.has(p))) return null;
+    const bytes = readBytes(join(root, live.real));
+    if (bytes !== null) fromTree.set(path, bytes);
+    return bytes;
+  };
+  return { read, fromTree };
+}
+
 /** Resolves a snapshot location recorded in a Build record. */
 export function resolveSnapshot(root: string, location: string, inGit: boolean): string {
   if (isAbsolute(location)) return location;
@@ -1398,6 +1646,25 @@ export function diffStates(a: StateBody, b: StateBody, ignore: string[] = []): s
     for (const layer of ["head", "index", "worktree"] as const) {
       if (!layerEqual(ra.get(path)?.[layer], rb.get(path)?.[layer])) out.push(`${path} [${layer}]`);
     }
+  }
+  return out;
+}
+
+/**
+ * The paths `after` takes in late: each one with a `file` or `symlink`
+ * working-tree row in `after` and no row in `before` that lies at or under an
+ * `after.includes` entry `before.includes` lacks. Such a row records a file
+ * the snapshot newly includes, not a change. Pure.
+ */
+export function lateIncluded(before: Manifest, after: Manifest): Set<string> {
+  const had = new Set((before.includes ?? []).map((inc) => inc.replace(/\/+$/, "")));
+  const fresh = (after.includes ?? []).map((inc) => inc.replace(/\/+$/, "")).filter((inc) => inc !== "" && !had.has(inc));
+  const out = new Set<string>();
+  if (fresh.length === 0) return out;
+  const known = new Set(before.paths.map((row) => row.path));
+  for (const row of after.paths) {
+    if (known.has(row.path) || (row.worktree.state !== "file" && row.worktree.state !== "symlink")) continue;
+    if (fresh.some((inc) => row.path === inc || row.path.startsWith(`${inc}/`))) out.add(row.path);
   }
   return out;
 }
@@ -2830,24 +3097,27 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
 
   // The approval in force must describe the reference snapshot's bytes: the
   // baseline, or after a plan change the last amend receipt's after snapshot,
-  // which is checked once the receipt chain has loaded it.
-  const checkReference = (reference: { manifest: Manifest; dir: string }, name: string, prefix: string): void => {
-    const rows = new Map(reference.manifest.paths.map((r) => [r.path, r]));
-    // A path the snapshot has no row for may lie inside a submodule, which it records by commit.
-    const layers = new Map<string, Layer | null>();
-    const reader: SourceReader = (path) => {
-      const row = rows.get(path);
-      if (!row) return checkoutBytes(ctx.root, rows, path, layers);
-      if (row.worktree.state !== "file") return null;
-      return readSnapshotBlob(reference.dir, row.worktree.sha256);
+  // checked once the receipt chain has loaded every snapshot, by the rule of
+  // `citedSourceReader`.
+  const unrecorded = new Set<string>();
+  let cited: Set<string> | null = null;
+  const citedNow = (): Set<string> => {
+    cited ??= new Set(citedSources(ctx.root, planRel));
+    return cited;
+  };
+  const checkReference = (reference: Snapshot, later: Snapshot[], name: string, prefix: string): void => {
+    const { read: reader, fromTree } = citedSourceReader(ctx.root, reference, later, citedNow);
+    const matches = new Map<string, boolean>();
+    const compare = (path: string, digest: unknown): void => {
+      const bytes = fromTree.get(path);
+      if (bytes) matches.set(path, (matches.get(path) ?? true) && sha256(bytes) === digest);
     };
     if (latest?.record) {
       for (const s of Array.isArray(latest.record.sources) ? latest.record.sources : []) {
         if (!isObject(s)) continue;
-        const row = rows.get(str(s.path));
-        const inside = row ? null : checkoutBytes(ctx.root, rows, str(s.path), layers);
-        const digest = row ? (row.worktree.state === "file" ? row.worktree.sha256 : null) : inside && sha256(inside);
-        if (digest !== s.sha256) {
+        const bytes = reader(str(s.path));
+        compare(str(s.path), s.sha256);
+        if ((bytes && sha256(bytes)) !== s.sha256) {
           err(ctx, "APPROVAL_BASELINE_MISMATCH", line, `approved source ${str(s.path)} does not match ${name}`);
           blocked = true;
         }
@@ -2858,8 +3128,12 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     for (const e of refCtx.errors) {
       if (["CITATION", "EXCERPT", "CITATION_DRIFT"].includes(e.code)) err(inFile(ctx, e.file), e.code, e.line, `${prefix}: ${e.message}`);
     }
+    const index = plan.evidenceIndex;
+    if (index && "value" in index && isObject(index.value) && Array.isArray(index.value.citations)) {
+      for (const c of index.value.citations) if (isObject(c) && c.kind === "source") compare(str(c.path), c.sha256);
+    }
+    for (const [path, same] of matches) if (same) unrecorded.add(`${path} [unrecorded: bytes match the approval]`);
   };
-  if (lastAmend === -1) checkReference(baseline, "the baseline snapshot", "against the baseline");
 
   // Receipt chain.
   const todoById = new Map(plan.todos.map((t) => [t.id, t]));
@@ -2875,6 +3149,7 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
   // The approval each amend receipt must rise above, and the last amend receipt's after snapshot.
   let prevApproval: Record<string, unknown> = approval;
   let reference: { manifest: Manifest; dir: string } | null = null;
+  const afters: { at: number; snap: { manifest: Manifest; dir: string } }[] = [];
   const planDir = `${mainCtx.files.dir}/`;
   for (let i = 0; i < receipts.length; i++) {
     const r = receipts[i];
@@ -2916,8 +3191,12 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     }
     const beforeSnap = load(r.before, `${label} before`);
     const afterSnap = r.after ? load(r.after, `${label} after`) : null;
+    if (afterSnap) afters.push({ at: i, snap: afterSnap });
     if (!r.after) err(ctx, "RECEIPT_CHAIN", line, `${label} (${r.event}) has no after state`);
     const planTodo = todoById.get(r.todo);
+    // A path this receipt's snapshot first takes in under a new include is no change.
+    const late = afterSnap ? lateIncluded(prevManifest, afterSnap.manifest) : new Set<string>();
+    const pathOf = (d: string): string => d.replace(/ \[(head|index|worktree)\]$/, "");
     if (amend) {
       // An approved plan change: the new approval, with only the plan directory and HEAD changed.
       if (active) err(ctx, "RECEIPT_ORDER", line, `${label} records a plan change while ${active} is still active`);
@@ -2940,7 +3219,7 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
         // HEAD may move; diffStates names that move in this one line, and every path change ends with its layer.
         // Only the reports the baseline declares are left out, so a later snapshot cannot excuse a source file.
         const headMove = `HEAD ${prevManifest.headRevision ?? "none"} → ${afterSnap.manifest.headRevision ?? "none"}`;
-        const outside = diffStates(prevManifest, afterSnap.manifest, declared).filter((d) => d !== headMove && !d.startsWith(planDir));
+        const outside = diffStates(prevManifest, afterSnap.manifest, declared).filter((d) => d !== headMove && !d.startsWith(planDir) && !late.has(pathOf(d)));
         if (outside.length > 0) {
           err(ctx, "AMENDMENT", line, `${label}: a plan change may change only the plan directory and HEAD, but ${outside.slice(0, 5).join(", ")}${outside.length > 5 ? ", …" : ""} changed`);
         }
@@ -2978,8 +3257,8 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     const end = afterSnap ?? beforeSnap;
     if (end && afterSnap) {
       for (const d of diffStates(prevManifest, afterSnap.manifest, [planRel, ...siblingReports, ...(afterSnap.manifest.administrative?.reports ?? [])])) {
-        const path = d.replace(/ \[(head|index|worktree)\]$/, "");
-        changedByDone.set(path, r.seq);
+        const path = pathOf(d);
+        if (!late.has(path)) changedByDone.set(path, r.seq);
       }
     }
     if (r.event === "pass" || r.event === "fix") {
@@ -3022,7 +3301,9 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
       prevManifest = end.manifest;
     }
   }
-  if (reference) checkReference(reference, `the amend snapshot of receipt ${lastAmend + 1}`, `against the amend snapshot of receipt ${lastAmend + 1}`);
+  const laterThan = (at: number) => afters.filter((a) => a.at > at).map((a) => a.snap);
+  if (lastAmend === -1) checkReference(baseline, laterThan(-1), "the baseline snapshot", "against the baseline");
+  else if (reference) checkReference(reference, laterThan(lastAmend), `the amend snapshot of receipt ${lastAmend + 1}`, `against the amend snapshot of receipt ${lastAmend + 1}`);
 
   // Boxes.
   for (const todo of plan.todos) {
@@ -3044,13 +3325,17 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     if (digest !== prevEnd.stateDigest) {
       out.drift = diffStates(prevManifest, inv.body, [planRel, ...siblingReports, ...reports]);
       if (out.drift.length === 0) out.drift = [`${planRel} [spec]`];
-      out.recoveryRequired = true;
-      out.unresolvedAction = `investigate unrecorded changes (${out.drift.slice(0, 5).join(", ")}${out.drift.length > 5 ? ", …" : ""}); rerun affected checks, then record a recovery receipt before advancing`;
-      err(ctx, "STATE_DRIFT", line, `current project state differs from the last receipt: ${out.drift.slice(0, 10).join(", ")}`);
     }
   } catch (error) {
     err(ctx, "STATE_DRIFT", line, `cannot inventory the current project: ${(error as Error).message}`);
     out.recoveryRequired = true;
+  }
+  // A cited source that no snapshot holds, read from the working tree with the approved bytes, is drift too.
+  out.drift.push(...[...unrecorded].sort(byteCompare));
+  if (out.drift.length > 0) {
+    out.recoveryRequired = true;
+    out.unresolvedAction = `investigate unrecorded changes (${out.drift.slice(0, 5).join(", ")}${out.drift.length > 5 ? ", …" : ""}); rerun affected checks, then record a recovery receipt before advancing`;
+    err(ctx, "STATE_DRIFT", line, `current project state differs from the last receipt: ${out.drift.slice(0, 10).join(", ")}`);
   }
 
   // Next todo, prerequisites.

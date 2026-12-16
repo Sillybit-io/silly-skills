@@ -28,6 +28,9 @@ import type { ParsedPlan } from "../../plan-review/scripts/validate-plan.ts";
 
 type Layer = { state: string; mode?: string; length?: number; sha256?: string; commit?: string | null; changes?: string };
 type Row = { path: string; head: Layer; index: Layer; worktree: Layer };
+type Snapshot = { dir: string; manifest: { paths: Row[]; includes?: string[] }; rows: Map<string, Row> };
+/** Each late-included path with the receipt that first recorded it, its row there, and that snapshot's directory. */
+type FirstRecorded = Map<string, { seq: unknown; row: Row; dir: string }>;
 
 const VALIDATOR = resolve(dirname(import.meta.path), "../../plan-review/scripts/validate-plan.ts");
 
@@ -173,13 +176,14 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
   // Receipt snapshots add paths that later appeared and disappeared.
   const carry = new Set<string>(baselineManifest?.paths.map((r) => r.path) ?? []);
   const includes = new Set<string>(baselineManifest?.includes ?? []);
-  const manifests = new Map<string, Map<string, Row> | null>();
-  const manifestOf = (ref: Record<string, string> | null | undefined): Map<string, Row> | null => {
+  const manifests = new Map<string, Snapshot | null>();
+  const snapshotOf = (ref: Record<string, string> | null | undefined): Snapshot | null => {
     if (!ref?.snapshot) return null;
     if (!manifests.has(ref.snapshot)) {
       try {
-        const m = v.verifySnapshot(v.resolveSnapshot(root, ref.snapshot, inGit)).manifest;
-        manifests.set(ref.snapshot, new Map((m.paths as Row[]).map((row) => [row.path, row])));
+        const dir = v.resolveSnapshot(root, ref.snapshot, inGit);
+        const manifest = v.verifySnapshot(dir).manifest as Snapshot["manifest"];
+        manifests.set(ref.snapshot, { dir, manifest, rows: new Map(manifest.paths.map((row) => [row.path, row])) });
       } catch {
         // A receipt snapshot that cannot be read only narrows the carried path set.
         manifests.set(ref.snapshot, null);
@@ -187,9 +191,25 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
     }
     return manifests.get(ref.snapshot) ?? null;
   };
-  for (const r of (recordValue?.receipts as Record<string, unknown>[] | undefined) ?? []) {
+  const manifestOf = (ref: Record<string, string> | null | undefined): Map<string, Row> | null => snapshotOf(ref)?.rows ?? null;
+  const receipts = (recordValue?.receipts as Record<string, unknown>[] | undefined) ?? [];
+  for (const r of receipts) {
     for (const side of ["before", "after"]) {
       for (const path of manifestOf(r[side] as Record<string, string> | null)?.keys() ?? []) carry.add(path);
+    }
+  }
+  // A path a receipt snapshot takes in late, under an include the snapshot before lacked, keeps its first recorded row.
+  // A plan-review validator older than 5.1.0 has no lateIncluded export; such a path then counts as new.
+  const firstRecorded: FirstRecorded = new Map();
+  if (typeof v.lateIncluded === "function") {
+    for (const r of receipts) {
+      const before = snapshotOf(r.before as Record<string, string> | null);
+      const after = snapshotOf(r.after as Record<string, string> | null);
+      if (!before || !after) continue;
+      for (const path of v.lateIncluded(before.manifest, after.manifest) as Set<string>) {
+        const row = after.rows.get(path);
+        if (row && !firstRecorded.has(path)) firstRecorded.set(path, { seq: r.seq, row, dir: after.dir });
+      }
     }
   }
   let current: { body: { headRevision: string | null; paths: Row[] }; blobs: Map<string, Buffer> };
@@ -202,11 +222,14 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
   report.headRevision = current.body.headRevision;
 
   const baseRows = new Map((baselineManifest?.paths ?? []).map((r) => [r.path, r]));
-  const readBase = (sha: string | undefined): Buffer | null => (sha && baselineDir ? v.readSnapshotBlob(baselineDir, sha) : null);
   const changes: Record<string, unknown>[] = [];
   for (const row of current.body.paths as Row[]) {
     if (row.path === planRel || (files.dir !== "" && row.path.startsWith(`${files.dir}/`))) continue;
-    const b = baseRows.get(row.path);
+    // A path with no baseline row that a receipt took in late is compared with its first recorded row.
+    const first = baselineManifest && !baseRows.has(row.path) ? firstRecorded.get(row.path) : undefined;
+    const b = baseRows.get(row.path) ?? first?.row;
+    const fromDir = first?.dir ?? baselineDir;
+    const readBase = (sha: string | undefined): Buffer | null => (sha && fromDir ? v.readSnapshotBlob(fromDir, sha) : null);
     // With a baseline, a layer changed when it differs from the baseline's layer.
     // In revision-only mode, only uncommitted index and working-tree changes
     // relative to HEAD can be seen here; committed ones are in `commits`.
@@ -222,6 +245,7 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
       ownerWorkPreserved: ownerAtBaseline ? same(b?.index, row.index) && same(b?.worktree, row.worktree) : null,
       restoredToHead: b ? ownerAtBaseline && row.head.state !== "absent" && same(row.index, row.head) && same(row.worktree, row.head) : false,
       removed: b ? b.worktree.state !== "absent" && row.worktree.state === "absent" : false,
+      ...(first ? { firstRecorded: first.seq } : {}),
     };
     const before = b?.worktree.state === "file" ? readBase(b.worktree.sha256) : null;
     const after = row.worktree.state === "file" ? (current.blobs.get(row.worktree.sha256 as string) ?? null) : null;
@@ -276,7 +300,7 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
   }));
 
   if (brief) {
-    const out = resultBrief(v.parsePlan(readFileSync(planAbs, "utf8")), report, (recordValue?.receipts as Record<string, unknown>[] | undefined) ?? [], manifestOf);
+    const out = resultBrief(v.parsePlan(readFileSync(planAbs, "utf8")), report, receipts, manifestOf, firstRecorded);
     write(json ? JSON.stringify(out.json, null, 2) : out.text);
     return 0;
   }
@@ -291,6 +315,7 @@ export function main(argv: string[], write: (s: string) => void = (s) => console
         c.ownerWorkAtBaseline ? (c.ownerWorkPreserved ? "owner work preserved" : "OWNER WORK CHANGED") : "",
         c.restoredToHead ? "restored to HEAD" : "",
         c.removed ? "removed from the working tree" : "",
+        c.firstRecorded !== undefined ? `first recorded in receipt ${c.firstRecorded}` : "",
         c.binary ? "binary" : "",
         c.modeOnly ? `mode ${c.modeOnly}` : "",
         c.symlink ? `symlink ${(c.symlink as Record<string, string>).before} → ${(c.symlink as Record<string, string>).after}` : "",
@@ -323,7 +348,7 @@ type Brief = { json: Record<string, unknown>; text: string };
  * line that says so. The commits that no pass, fix, or amend receipt names
  * come last. It is not a verdict.
  */
-function resultBrief(plan: ParsedPlan, report: Record<string, unknown>, receipts: Record<string, unknown>[], manifestOf: (ref: Record<string, string> | null | undefined) => Map<string, Row> | null): Brief {
+function resultBrief(plan: ParsedPlan, report: Record<string, unknown>, receipts: Record<string, unknown>[], manifestOf: (ref: Record<string, string> | null | undefined) => Map<string, Row> | null, firstRecorded: FirstRecorded): Brief {
   const lineOf = (n: number) => plan.lines[n - 1].text;
   const changedBy = new Map<string, Set<string>>();
   for (const r of receipts) {
@@ -331,6 +356,8 @@ function resultBrief(plan: ParsedPlan, report: Record<string, unknown>, receipts
     const after = manifestOf(r.after as Record<string, string>);
     if (!before || !after) continue;
     for (const path of new Set([...before.keys(), ...after.keys()])) {
+      // The receipt that first records a late-included path took it in; it did not change it.
+      if (firstRecorded.get(path)?.seq === r.seq) continue;
       const a = before.get(path);
       const b = after.get(path);
       if ((["head", "index", "worktree"] as const).some((l) => !same(a?.[l], b?.[l]))) {

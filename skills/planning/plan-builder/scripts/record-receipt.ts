@@ -18,7 +18,8 @@
  * checks, and the first three refusals of an amend come from the plan-review
  * validator installed beside this skill
  * (`../../plan-review/scripts/validate-plan.ts`). The snapshot comes from the
- * `run` function of capture-build-state.ts.
+ * `run` function of capture-build-state.ts, which takes in each cited source
+ * git ignores by itself, so this command has no include option.
  *
  * A pass or a fix gets a `slop` check from the `scan` of slop-scan.ts, over
  * the files only. Hits that stay need --note, at most 200 characters.

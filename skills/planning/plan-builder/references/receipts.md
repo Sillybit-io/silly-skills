@@ -18,10 +18,11 @@ SKILL.md bytes>"}`. Nothing else checks it, so record it exactly.
 Capture the baseline with `bun <this-skill-base>/scripts/capture-build-state.ts
 <plan> --root <project> --output <destination> [--include <path>]...
 [--report <path>]... --run-id <id> --base-revision <revision> --approved-spec
-<digest>`. Exit 0 prints the snapshot's location and digests; exit 1 means
-the project changed while capturing or holds an unsupported state (an
-unmerged index entry, a file the manifest format cannot represent) and needs a
-checkpoint, not a retry with different flags; exit 2 means a bad argument or
+<digest>`. Every capture takes in each cited source git ignores; `--include`
+is for other ignored paths. Exit 0 prints the snapshot's location and digests;
+exit 1 means the project changed while capturing or holds an unsupported
+state, such as an unmerged index entry, and needs a checkpoint, not a retry
+with different flags; exit 2 means a bad argument or
 an unreadable input, including a destination that already exists. The receipt
 command captures every later snapshot.
 
