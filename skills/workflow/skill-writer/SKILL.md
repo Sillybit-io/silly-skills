@@ -3,7 +3,7 @@ name: skill-writer
 description: Authors and reviews SKILL.md files for the silly-skills repository. Defines the frontmatter contract, the six-section body order, the tone rules, the 700-character description budget, version-bump rules, the optional suggested-model hint, references/ for long detail, and the attribution footer. A suggested model becomes a persona through create-agent, under agents/. Use when writing a new skill, creating SKILL.md, adding a skill to skills/<category>/, bumping a skill version, or reviewing this skill for silly-skills standards.
 license: CC-BY-ND-4.0
 metadata:
-  version: "0.4.2"
+  version: "0.5.0"
   category: workflow
 ---
 
@@ -150,7 +150,7 @@ Every skill directory ships an `examples.md` beside its `SKILL.md`. The file hol
 
 ### Personas
 
-A skill that sets `metadata.suggested-model` is named by exactly one `agents/<persona>/skill` sidecar. `create-agent` writes that folder. A skill with no suggested model ships no persona. `bun run validate` fails with `AGENT_WRAPPERS` when the sidecar is missing, when more than one persona names the skill, or when `skills/<category>/<skill>/agents/` still exists.
+A skill that sets `metadata.suggested-model` is named by at least one `agents/<persona>/skill` sidecar. `create-agent` writes that folder. A skill with no suggested model ships no persona. `bun run validate` fails with `AGENT_WRAPPERS` when the sidecar is missing or when `skills/<category>/<skill>/agents/` still exists.
 
 List-valued frontmatter inside `SKILL.md` stays in flow style, `key: [item-one, item-two]`. A YAML block list (`- item`) is an error there. OpenCode's `permissions` list is the exception, and it belongs only in `agents/<persona>/opencode.md`.
 
@@ -178,7 +178,7 @@ MUST:
 - MUST build each `examples.md` scenario from the three H2 sections `Prompt`, `Without skill`, and `With skill`, in that order.
 - MUST give both branches of a scenario the identical input: the same prompt, the same diff, the same ticket text.
 - MUST stay tool-agnostic. The skill has to work in Claude Code, Grok Build, and OpenCode.
-- MUST point at `create-agent` whenever `metadata.suggested-model` is set, so exactly one `agents/<persona>/skill` sidecar names this skill.
+- MUST point at `create-agent` whenever `metadata.suggested-model` is set, so at least one `agents/<persona>/skill` sidecar names this skill.
 - MUST state a numbered work budget for any open-ended read, search, or render step, and name what happens at the ceiling.
 - MUST answer a hedged remark with an opinion and a yes/no question before changing an artefact, for any skill that produces one.
 - MUST verify every executable claim before you write it. A command, a CLI flag, or a URL goes in the file only after you ran it or opened it.
@@ -219,7 +219,7 @@ Run this list before you commit a skill.
 - [ ] If set, `metadata.suggested-model` matches `provider/model` and `metadata.suggested-effort` is one of `low`, `medium`, `high`, `xhigh`, `max`; `suggested-effort` never appears without `suggested-model`.
 - [ ] No frontmatter key is declared twice.
 - [ ] The body has exactly six H2 sections, correctly worded and in the required order.
-- [ ] If `metadata.suggested-model` is set, exactly one `agents/<persona>/skill` sidecar names this skill, and `create-agent` wrote the three tool files.
+- [ ] If `metadata.suggested-model` is set, at least one `agents/<persona>/skill` sidecar names this skill, and `create-agent` wrote the three tool files.
 - [ ] Every step that reads, searches, or renders an open-ended number of things states a numbered budget and a named fallback.
 - [ ] Every skill that produces a user-facing artefact states the hedged-feedback rule in its Workflow.
 - [ ] Every command, flag, and URL in the file was verified by running or opening it.

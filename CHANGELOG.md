@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `skill-writer` 0.5.0: a skill that sets `metadata.suggested-model` is named by at least one `agents/<persona>/skill` sidecar, not exactly one. The catalogue validator accepts several personas for one such skill and still reports `AGENT_WRAPPERS` when none names it; every other persona check still applies to each persona. A test covers two personas for one hinted skill.
+
 ## [1.7.1] - 2026-12-16
 
 ### Changed
