@@ -3287,62 +3287,6 @@ describe("snapshots that take in cited ignored sources", () => {
     expect(result.resumeEligible).toBe(false);
   });
 
-  /** A tracked link types.ts to src/empty/../types.ts, a gate record source; a link at src/empty leads to other/types.ts. */
-  const pivotScenario = (pivot: "empty" | "ignored link" | "link", options: { stopAfter?: "T0"; beforeBaseline?: (root: string) => void } = {}): Scenario => {
-    let root = "";
-    return buildScenario({
-      stopAfter: options.stopAfter,
-      project: (r) => {
-        root = r;
-        put(r, "src/types.ts", TYPES);
-        put(r, "other/types.ts", TYPES);
-        mkdirSync(join(r, "other/inner"));
-        if (pivot === "empty") mkdirSync(join(r, "src/empty"));
-        else symlinkSync("../other/inner", join(r, "src/empty"));
-        if (pivot === "ignored link") ignore(r, "/other/", "/src/empty");
-        symlinkSync("src/empty/../types.ts", join(r, "types.ts"));
-        git(r, "add", "-A");
-        git(r, "commit", "-q", "-m", "links");
-      },
-      mutateGate: (g) => g.sources.push({ path: "types.ts", sha256: sha(readFileSync(join(root, "types.ts"))) }),
-      beforeBaseline: options.beforeBaseline,
-    });
-  };
-  const OTHER_BYTES = "export type Name = number;\n";
-
-  test("linked source: a recorded link through an empty directory git does not ignore", () => {
-    const { root } = pivotScenario("empty");
-    const result = resume(root);
-    expect(result.errors).toEqual([]);
-    expect([result.resumeEligible, result.nextTodo]).toEqual([true, "T2"]);
-    const changed = pivotScenario("empty", { stopAfter: "T0", beforeBaseline: (r) => writeFileSync(join(r, "src/types.ts"), OTHER_BYTES) });
-    expect([...new Set(codes(resume(changed.root)))]).toEqual(["APPROVAL_BASELINE_MISMATCH"]);
-    const linked = pivotScenario("link", { stopAfter: "T0", beforeBaseline: (r) => writeFileSync(join(r, "src/types.ts"), OTHER_BYTES) });
-    expect(resume(linked.root).errors).toEqual([]);
-    const amended = stoppedBuild({
-      project: (r) => {
-        put(r, "src/types.ts", TYPES);
-        mkdirSync(join(r, "src/empty"));
-        symlinkSync("src/empty/../types.ts", join(r, "types.ts"));
-        git(r, "add", "-A");
-        git(r, "commit", "-q", "-m", "links");
-      },
-      gate: ["types.ts"],
-    });
-    expect(resume(amended.root).errors).toEqual([]);
-  });
-
-  test("linked source: a link git ignores on the way keeps the mismatch, even where another file holds the approved bytes", () => {
-    const { root } = pivotScenario("ignored link");
-    const result = resume(root);
-    expect(found(result, "APPROVAL_BASELINE_MISMATCH")).toEqual([["APPROVAL_BASELINE_MISMATCH", "approved source types.ts does not match the baseline snapshot"]]);
-    expect([result.resumeEligible, result.drift]).toEqual([false, []]);
-    const replaced = pivotScenario("empty");
-    rmSync(join(replaced.root, "src/empty"), { recursive: true });
-    symlinkSync("../other/inner", join(replaced.root, "src/empty"));
-    expect(codes(resume(replaced.root))).toContain("APPROVAL_BASELINE_MISMATCH");
-  });
-
   const CAPTURE = join(repo, "skills/planning/plan-builder/scripts/capture-build-state.ts");
   const RECORD = join(repo, "skills/planning/plan-builder/scripts/record-receipt.ts");
   const T0_LINE = "RECEIPT: T0 pass seq 1; resumeEligible true; next T1";
@@ -3588,7 +3532,7 @@ describe("snapshots that take in cited ignored sources", () => {
     expect([stopped.drift, stopped.recoveryRequired]).toEqual([[], false]);
 
     // A new OKAY round on the plan as it is, recorded by the receipt command, takes in the rest of each chain.
-    const line = roundThree(s.root, `${DIR_LINK}/app.ts`, FILE_LINK);
+    const line = nextRound(s.root, `${DIR_LINK}/app.ts`, FILE_LINK);
     expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
     expect(line).not.toContain("errors:");
   });
@@ -3634,7 +3578,7 @@ describe("snapshots that take in cited ignored sources", () => {
         expect([kind, retarget, after.drift, [...new Set(codes(after))], named(after, PARTIAL_CODE[kind])]).toEqual([kind, retarget, [], [PARTIAL_CODE[kind]], [...PARTIAL].sort()]);
 
         expect(receipt(s.root, "--todo", "T2", "--event", "block", "--note", "the plan needs a new round")).toContain("RECEIPT: T2 block seq 5;");
-        const line = roundThree(s.root, GATE_SOURCE, ...(kind === "gate" ? PARTIAL : []));
+        const line = nextRound(s.root, GATE_SOURCE, ...(kind === "gate" ? PARTIAL : []));
         expect([kind, retarget, line]).toEqual([kind, retarget, "RECEIPT: plan amend seq 6; resumeEligible true; next T2"]);
         expect([kind, retarget, resume(s.root).errors]).toEqual([kind, retarget, []]);
       }
@@ -3677,10 +3621,11 @@ describe("snapshots that take in cited ignored sources", () => {
     expect([after.drift, [...new Set(codes(after))], named(after, "APPROVAL_BASELINE_MISMATCH")]).toEqual([[], ["APPROVAL_BASELINE_MISMATCH"], [...PARTIAL].sort()]);
   });
 
-  /** A new OKAY round 3 on the plan as it is, with each `gate` path as a gate record source, recorded by the receipt command as an amend; returns its line. */
-  const roundThree = (root: string, ...gate: string[]): string => {
-    const plan = read(root, PLAN).replace("review_round: 2", "review_round: 3");
-    const record = gateRecord(root, specOf(root, plan), { round: 3 });
+  /** The next OKAY round on the plan as it is, with each `gate` path as a gate record source, recorded by the receipt command as an amend; returns its line. */
+  const nextRound = (root: string, ...gate: string[]): string => {
+    const round = Number(/review_round: (\d+)/.exec(read(root, PLAN))?.[1]) + 1;
+    const plan = read(root, PLAN).replace(`review_round: ${round - 1}`, `review_round: ${round}`);
+    const record = gateRecord(root, specOf(root, plan), { round });
     writePlan(root, plan);
     writeGate(root, record);
     gateSources(root, ...gate);
@@ -3688,18 +3633,10 @@ describe("snapshots that take in cited ignored sources", () => {
       .split("\n### Round ")
       .slice(1)
       .map((r) => `### Round ${r}`);
-    writeReviews(
-      root,
-      historyTable([
-        [1, "OKAY", 0],
-        [2, "OKAY", 0],
-        [3, "OKAY", 0],
-      ]),
-      [renderRound(record), ...older],
-    );
+    writeReviews(root, historyTable(Array.from({ length: round }, (_, n): [number, string, number] => [n + 1, "OKAY", 0])), [renderRound(record), ...older]);
     git(root, "add", "--", DIR);
     git(root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
-    return receipt(root, "--event", "amend", "--note", "round 3 on the plan as it is", "--commit", "HEAD");
+    return receipt(root, "--event", "amend", "--note", `round ${round} on the plan as it is`, "--commit", "HEAD");
   };
 
   const ALIAS_CHAIN = "vendor/alias";
@@ -3796,7 +3733,7 @@ describe("snapshots that take in cited ignored sources", () => {
       writeFileSync(join(s.root, CHAIN_REAL), TYPES);
 
       // A new round's amend takes in the pivot and the real file, and the walk then reaches the real file.
-      const line = roundThree(s.root, ...(kind === "gate" ? [ALIAS_CHAIN] : []));
+      const line = nextRound(s.root, ...(kind === "gate" ? [ALIAS_CHAIN] : []));
       expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
       expect(chainRows(s.root, lastAfter(s.root))).toEqual({ ...CHAIN_ROWS, [DECOY]: "file" });
       expect(resume(s.root).errors).toEqual([]);
@@ -3828,7 +3765,7 @@ describe("snapshots that take in cited ignored sources", () => {
       expect([changed.resumeEligible, changed.drift, [...new Set(codes(changed))]]).toEqual([false, [], [MISMATCH[kind][0]]]);
       writeFileSync(join(s.root, CHAIN_REAL), TYPES);
 
-      const line = roundThree(s.root, ...(kind === "gate" ? [ALIAS_CHAIN] : []));
+      const line = nextRound(s.root, ...(kind === "gate" ? [ALIAS_CHAIN] : []));
       expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
       expect(chainRows(s.root, lastAfter(s.root))).toEqual({ ...CHAIN_ROWS, [DECOY]: "file" });
       expect(resume(s.root).errors).toEqual([]);
@@ -3860,7 +3797,7 @@ describe("snapshots that take in cited ignored sources", () => {
     // An older amend holds only the pivot; a new round's amend takes in the alias and the real file.
     const s = stoppedBuild({ project: trackPivot, gate: [ALIAS_CHAIN] });
     expect([...new Set(codes(resume(s.root)))]).toEqual(["APPROVAL_BASELINE_MISMATCH"]);
-    const line = roundThree(s.root, ALIAS_CHAIN);
+    const line = nextRound(s.root, ALIAS_CHAIN);
     expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
     expect(chainRows(s.root, lastAfter(s.root))).toEqual(CHAIN_ROWS);
     expect(resume(s.root).errors).toEqual([]);
@@ -3939,7 +3876,7 @@ describe("snapshots that take in cited ignored sources", () => {
         expect([kind, changed.resumeEligible, changed.drift, [...new Set(codes(changed))].sort()]).toEqual([kind, false, held ? [`${CHAIN_REAL} [worktree]`] : [], held ? [MISMATCH[kind][0], "STATE_DRIFT"].sort() : [MISMATCH[kind][0]]]);
         writeFileSync(join(s.root, CHAIN_REAL), TYPES);
 
-        const line = roundThree(s.root, ...(kind === "gate" ? [ALIAS_CHAIN] : []));
+        const line = nextRound(s.root, ...(kind === "gate" ? [ALIAS_CHAIN] : []));
         expect([kind, line]).toEqual([kind, "RECEIPT: plan amend seq 4; resumeEligible true; next T2"]);
         expect(chainRows(s.root, lastAfter(s.root))).toMatchObject(CHAIN_ROWS);
         expect([kind, resume(s.root).errors]).toEqual([kind, []]);
@@ -3962,39 +3899,177 @@ describe("snapshots that take in cited ignored sources", () => {
     }
   });
 
-  test("absolute chain: an older snapshot of a chain git does not ignore walks through its empty directory, at the baseline and after an amend", () => {
-    const project = (root: string): void => {
-      absoluteChain(root);
-      git(root, "add", "-A");
-      git(root, "commit", "-q", "-m", "vendor chain");
+  /* The rule on `citedSourceReader`, across the cases of result rounds 1 to 6 (D1 to D7) and their neighbours. */
+  type Want = "ok" | "mismatch" | "unrecorded" | { codes: string[]; drift: string[] };
+  type Step = { act: "recovery" | "round" | ((root: string) => void); eligible?: boolean; want?: Want };
+  type Rule = {
+    name: string;
+    /** Who wrote the reference: an older amend snapshot, the test's own writer at the baseline (T5's independent writer), or the capture at T0. */
+    writer: "older amend" | "independent baseline" | "capture";
+    project: (root: string) => void;
+    cited: string;
+    include?: string[];
+    amendInclude?: string[];
+    /** Gate record sources beside the cited path, in both kinds. */
+    alsoGate?: string[];
+    first: Want;
+    steps?: Step[];
+  };
+  const commitAll = (root: string, ...paths: string[]): void => {
+    git(root, "add", "-f", "--", ...paths);
+    git(root, "commit", "-q", "-m", "fixture parts");
+  };
+  const tracking =
+    (...paths: string[]) =>
+    (root: string): void => {
+      absoluteChain(root, TYPES);
+      if (paths.length > 0) commitAll(root, ...paths);
     };
-    for (const kind of ["gate", "index"] as const) {
-      let root = "";
-      const s = buildScenario({
-        project: (r) => {
-          root = r;
-          project(r);
-        },
-        ...(kind === "gate" ? { mutateGate: (g: Gate) => g.sources.push({ path: ALIAS_CHAIN, sha256: sha(TYPES) }) } : { mutateIndex: (index: Record<string, unknown>) => cite(root, ALIAS_CHAIN)(index) }),
-      });
-      expect([kind, resume(s.root).errors]).toEqual([kind, []]);
-      writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
-      expect([kind, resume(s.root).resumeEligible]).toEqual([kind, false]);
-    }
-    const s = stoppedBuild({
-      project: (root) => {
-        ignore(root);
-        project(root);
+  const PIVOT_LINK = "src/empty";
+  /** A tracked link types.ts to src/empty/../types.ts and a tracked src/types.ts; src/empty is an empty directory, or an ignored link to other/inner. */
+  const throughEmpty =
+    (pivot: "directory" | "ignored link") =>
+    (root: string): void => {
+      put(root, "src/types.ts", TYPES);
+      put(root, "other/types.ts", TYPES);
+      mkdirSync(join(root, "other/inner"));
+      if (pivot === "directory") mkdirSync(join(root, PIVOT_LINK));
+      else symlinkSync("../other/inner", join(root, PIVOT_LINK));
+      symlinkSync(`${PIVOT_LINK}/../types.ts`, join(root, "types.ts"));
+      ignore(root, "/vendor/", "/other/", `/${PIVOT_LINK}`, `!/${PIVOT_LINK}/`);
+      commitAll(root, "types.ts", "src/types.ts");
+    };
+  const toDirectory = (root: string): void => {
+    rmSync(join(root, PIVOT_LINK));
+    mkdirSync(join(root, PIVOT_LINK));
+  };
+  const OTHER = "export type Name = number;\n";
+  const RECOVER: Step = { act: "recovery", eligible: true, want: "ok" };
+  const ROUND: Step = { act: "round", want: "ok" };
+  const RULES: Rule[] = [
+    { name: "D1: an ignored chain no snapshot holds resumes through recovery", writer: "older amend", project: tracking(), cited: ALIAS_CHAIN, first: "unrecorded", steps: [RECOVER] },
+    { name: "D1: an ignored chain whose real file changed keeps the mismatch", writer: "older amend", project: tracking(), cited: ALIAS_CHAIN, first: "unrecorded", steps: [{ act: (r) => writeFileSync(join(r, CHAIN_REAL), OTHER), want: "mismatch" }] },
+    { name: "D1: the capture takes in the ignored chain at T0", writer: "capture", project: tracking(), cited: ALIAS_CHAIN, first: "ok" },
+    { name: "D2: tracked alias and decoy without the pivot", writer: "older amend", project: tracking(ALIAS_CHAIN, DECOY), cited: ALIAS_CHAIN, first: "mismatch", steps: [{ act: (r) => writeFileSync(join(r, CHAIN_REAL), OTHER), want: "mismatch" }, { act: (r) => writeFileSync(join(r, CHAIN_REAL), TYPES) }, ROUND] },
+    { name: "D2: an explicitly included alias", writer: "older amend", project: tracking(DECOY), cited: ALIAS_CHAIN, include: [ALIAS_CHAIN], first: "mismatch", steps: [ROUND] },
+    { name: "D2: an included alias and decoy", writer: "older amend", project: tracking(), cited: ALIAS_CHAIN, include: [ALIAS_CHAIN, DECOY], first: "mismatch", steps: [ROUND] },
+    { name: "D2: a carried alias and decoy without their include", writer: "older amend", project: tracking(), cited: ALIAS_CHAIN, include: [ALIAS_CHAIN, DECOY], amendInclude: [], first: "mismatch", steps: [ROUND] },
+    { name: "D2: an included whole chain", writer: "older amend", project: tracking(), cited: ALIAS_CHAIN, include: [ALIAS_CHAIN, PIVOT, CHAIN_REAL], first: "mismatch", steps: [ROUND] },
+    { name: "D2: an include of the directory above the chain proves the walk", writer: "older amend", project: tracking(), cited: ALIAS_CHAIN, include: ["vendor"], first: "ok" },
+    { name: "D2: an ignored link on the way keeps the mismatch", writer: "older amend", project: throughEmpty("ignored link"), cited: "types.ts", first: "mismatch", steps: [ROUND] },
+    { name: "D2: an ignored link turned into a directory keeps the mismatch", writer: "older amend", project: throughEmpty("ignored link"), cited: "types.ts", first: "mismatch", steps: [{ act: toDirectory, want: "mismatch" }, ROUND] },
+    { name: "D2: the same from the independent writer", writer: "independent baseline", project: throughEmpty("ignored link"), cited: "types.ts", first: "mismatch", steps: [{ act: toDirectory, want: "mismatch" }, ROUND] },
+    { name: "D4: a tracked pivot, from the capture", writer: "capture", project: tracking(PIVOT), cited: ALIAS_CHAIN, first: "ok" },
+    { name: "D4: a tracked pivot, from an older amend", writer: "older amend", project: tracking(PIVOT), cited: ALIAS_CHAIN, first: "mismatch", steps: [ROUND] },
+    { name: "D4: a tracked real file, from the capture", writer: "capture", project: tracking(CHAIN_REAL), cited: ALIAS_CHAIN, first: "ok" },
+    { name: "D4: a tracked chain through an empty directory, from the independent writer", writer: "independent baseline", project: tracking(ALIAS_CHAIN, PIVOT, CHAIN_REAL, DECOY), cited: ALIAS_CHAIN, first: "mismatch", steps: [ROUND] },
+    { name: "D4: a tracked link through an empty directory, from the independent writer", writer: "independent baseline", project: throughEmpty("directory"), cited: "types.ts", first: "mismatch", steps: [ROUND] },
+    { name: "D4: a tracked link through an empty directory, from an older amend", writer: "older amend", project: throughEmpty("directory"), cited: "types.ts", first: "mismatch", steps: [ROUND] },
+    { name: "D4: a tracked link through an empty directory, from the capture", writer: "capture", project: throughEmpty("directory"), cited: "types.ts", first: "ok" },
+    {
+      name: "T5: a tracked link to a file, from the independent writer",
+      writer: "independent baseline",
+      project: (r) => {
+        put(r, "src/types.ts", TYPES);
+        symlinkSync("src/types.ts", join(r, "types.ts"));
+        commitAll(r, "types.ts", "src/types.ts");
       },
-      gate: [ALIAS_CHAIN],
+      cited: "types.ts",
+      first: "ok",
+    },
+    {
+      name: "T5: a file under a tracked linked directory, from the independent writer",
+      writer: "independent baseline",
+      project: (r) => {
+        put(r, "src/types.ts", TYPES);
+        symlinkSync("src", join(r, "lib"));
+        commitAll(r, "lib", "src/types.ts");
+      },
+      cited: "lib/types.ts",
+      first: "ok",
+    },
+    { name: "D6: a recovery for another file leaves a chain held in part", writer: "older amend", project: partialProject, cited: LIB_LINK, alsoGate: [GATE_SOURCE], first: { codes: ["drift", "mismatch"], drift: [unrecorded(GATE_SOURCE)] }, steps: [{ act: "recovery", eligible: false, want: "mismatch" }, ROUND] },
+    {
+      name: "D6: a recovery for another file leaves a chain whose file an include holds",
+      writer: "older amend",
+      project: (r) => {
+        put(r, LIB, VENDOR_TEXT);
+        put(r, GATE_SOURCE, "gate\n");
+        symlinkSync("lib.d.ts", join(r, "vendor/alias.d.ts"));
+      },
+      cited: "vendor/alias.d.ts",
+      include: [LIB],
+      alsoGate: [GATE_SOURCE],
+      first: { codes: ["drift", "mismatch"], drift: [unrecorded(GATE_SOURCE)] },
+      steps: [{ act: "recovery", eligible: false, want: "mismatch" }, ROUND],
+    },
+    { name: "D7: a recovery's include takes in an ignored file", writer: "older amend", project: (r) => put(r, LIB, VENDOR_TEXT), cited: LIB, first: "unrecorded", steps: [RECOVER] },
+    {
+      name: "D7: a file git takes in before the recovery, then lets go",
+      writer: "older amend",
+      project: (r) => put(r, LIB, VENDOR_TEXT),
+      cited: LIB,
+      first: "unrecorded",
+      steps: [{ act: (r) => git(r, "add", "-f", "--", LIB) }, RECOVER, { act: (r) => git(r, "rm", "-q", "--cached", "--", LIB), want: { codes: ["drift"], drift: [`${LIB} [index]`] } }, RECOVER],
+    },
+  ];
+  const MISMATCH_CODES = ["APPROVAL_BASELINE_MISMATCH", "CITATION", "CITATION_DRIFT"];
+  /** The resume outcome, with each mismatch code as `mismatch`, and every mismatch naming `cited`. */
+  const outcome = (root: string, cited: string): { codes: string[]; drift: string[] } => {
+    const result = resume(root);
+    const mismatches = result.errors.filter((e: { code: string }) => MISMATCH_CODES.includes(e.code));
+    expect(mismatches.filter((e: { message: string }) => !e.message.includes(cited))).toEqual([]);
+    const kinds = codes(result).map((c) => (MISMATCH_CODES.includes(c) ? "mismatch" : c === "STATE_DRIFT" ? "drift" : c));
+    return { codes: [...new Set(kinds)].sort(), drift: result.drift };
+  };
+  const wanted = (want: Want, cited: string): { codes: string[]; drift: string[] } => (want === "ok" ? { codes: [], drift: [] } : want === "mismatch" ? { codes: ["mismatch"], drift: [] } : want === "unrecorded" ? { codes: ["drift"], drift: [unrecorded(cited)] } : want);
+  /** The project with its reference snapshot, for one source kind. */
+  const reference = (rule: Rule, kind: "gate" | "index"): string => {
+    const gate = [...(kind === "gate" ? [rule.cited] : []), ...(rule.alsoGate ?? [])];
+    const index = kind === "index" ? [rule.cited] : [];
+    if (rule.writer === "older amend") return stoppedBuild({ project: rule.project, include: rule.include, amendInclude: rule.amendInclude, gate, index }).root;
+    let root = "";
+    const setup = (r: string): void => {
+      root = r;
+      ignore(r, "/vendor/", "/node_modules/");
+      rule.project(r);
+    };
+    const mutateGate = (g: Gate): void => {
+      for (const path of gate) g.sources.push({ path, sha256: sha(readFileSync(join(root, path))) });
+    };
+    const mutateIndex = (i: Record<string, unknown>): void => {
+      for (const path of index) cite(root, path)(i);
+    };
+    if (rule.writer === "independent baseline") return digestedScenario({ stopAfter: "T0", project: setup, include: rule.include, mutateGate, mutateIndex }).root;
+    root = makeProject();
+    setup(root);
+    reviewedPlan(root, { mutateGate, mutateIndex });
+    realBuild(
+      root,
+      (rule.include ?? []).flatMap((inc) => ["--include", inc]),
+    );
+    return root;
+  };
+  for (const rule of RULES) {
+    test(`cited source rule: ${rule.name}`, () => {
+      for (const kind of ["gate", "index"] as const) {
+        const root = reference(rule, kind);
+        expect([kind, "first", outcome(root, rule.cited)]).toEqual([kind, "first", wanted(rule.first, rule.cited)]);
+        for (const [n, step] of (rule.steps ?? []).entries()) {
+          if (step.act === "recovery") {
+            const line = receipt(root, "--todo", String(resume(root).nextTodo), "--event", "recovery", "--note", "took in the unrecorded source");
+            expect([kind, n, line]).toEqual([kind, n, expect.stringContaining(`resumeEligible ${step.eligible}`)]);
+          } else if (step.act === "round") {
+            const active = resume(root).activeTodo;
+            if (active) receipt(root, "--todo", active, "--event", "block", "--note", "the plan needs a new round");
+            const line = nextRound(root, ...(kind === "gate" ? [rule.cited] : []), ...(rule.alsoGate ?? []));
+            expect([kind, n, line.includes("resumeEligible true") && !line.includes("errors:") ? "ok" : line]).toEqual([kind, n, "ok"]);
+          } else step.act(root);
+          if (step.want) expect([kind, n, outcome(root, rule.cited)]).toEqual([kind, n, wanted(step.want, rule.cited)]);
+        }
+      }
     });
-    expect(resume(s.root).errors).toEqual([]);
-    rmSync(join(s.root, "vendor/sub/dir"), { recursive: true });
-    mkdirSync(join(s.root, "vendor/elsewhere/dir"), { recursive: true });
-    symlinkSync("../elsewhere/dir", join(s.root, "vendor/sub/dir"));
-    ignore(s.root, "/vendor/sub/dir", "/vendor/elsewhere/");
-    expect(codes(resume(s.root))).toContain("APPROVAL_BASELINE_MISMATCH");
-  });
+  }
 });
 
 describe("ignored plan directory", () => {

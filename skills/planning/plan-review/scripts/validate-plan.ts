@@ -1512,10 +1512,11 @@ function captureDigest(): string | null {
 }
 
 /**
- * What a snapshot supplies at a cited path: the bytes of the `file` row the
- * path reaches, by its own row or through the snapshot's `symlink` rows,
- * never the live links, or else by the checkout rule of `checkoutBytes`.
- * `read` gives null when the snapshot does not supply the path, and
+ * What one snapshot supplies at a cited path, step 1 of the rule on
+ * `citedSourceReader`: the bytes of the `file` row the path reaches, by its
+ * own row or through the snapshot's `symlink` rows, never the live links, or
+ * else by the checkout rule of `checkoutBytes`. `read` gives null when the
+ * snapshot does not supply the path, as when its walk is not proven, and
  * `{ bytes: null }` when a checkout it records holds the path it reaches but
  * cannot supply its bytes: the checkout rule then decides. `way` holds each
  * link the walk met and the path it reached. Read-only.
@@ -1537,31 +1538,11 @@ function snapshotSource(root: string, snap: { manifest: Manifest; dir: string })
     }
     return false;
   };
-  // A component a `..` cancels must be known not to be a link the snapshot
-  // missed. The capture script beside this skill takes in each link on a
-  // cited path's live walk, so in a snapshot it wrote a component with no
-  // row is no link. Any other snapshot, an older capture or another writer,
-  // must show it: an include lies at or above it, and an include is walked
-  // without following a link and records each link it meets, or a row under
-  // it is one git tracks, which git never holds below a link. A component
-  // with a row of its own is no directory, unless it is a recorded checkout,
-  // which may be left; inside one no capture records a link. In git, every
-  // capture records each link git does not ignore, tracked or not, so a
-  // component git does not ignore, which is a directory and no link now, is
-  // no link a snapshot missed either, as an empty directory is.
+  // A component a `..` cancels must be shown, by this snapshot alone, to be
+  // no link it missed; see `citedSourceReader`. The working tree never shows
+  // it: a link the snapshot missed may be a directory now.
   const complete = captureDigest() !== null && snap.manifest.producer?.sha256 === captureDigest();
   const includes = (snap.manifest.includes ?? []).map((inc) => inc.replace(/\/+$/, "")).filter((inc) => inc !== "");
-  const inGit = isGitRoot(root);
-  const plainDirectory = (component: string): boolean => {
-    if (!inGit) return false;
-    try {
-      if (!lstatSync(join(root, component)).isDirectory()) return false;
-    } catch {
-      return false;
-    }
-    // Exit 1 alone: 0 is ignored, and 128 is a path beyond a link or inside a submodule.
-    return git(root, ["check-ignore", "-q", "--", component]).code === 1;
-  };
   const canStepUp = (component: string): boolean => {
     const own = rows.get(component);
     // A directory has no row of its own, except a checkout.
@@ -1569,8 +1550,7 @@ function snapshotSource(root: string, snap: { manifest: Manifest; dir: string })
     if (inCheckout(component)) return false;
     if (complete) return true;
     if (includes.some((inc) => component === inc || component.startsWith(`${inc}/`))) return true;
-    if (snap.manifest.paths.some((r) => r.path.startsWith(`${component}/`) && (r.head.state !== "absent" || r.index.state !== "absent"))) return true;
-    return plainDirectory(component);
+    return snap.manifest.paths.some((r) => r.path.startsWith(`${component}/`) && (r.head.state !== "absent" || r.index.state !== "absent"));
   };
   const read = (path: string): { bytes: Buffer | null; way: string[] } | null => {
     const own = rows.get(path)?.worktree;
@@ -1584,6 +1564,61 @@ function snapshotSource(root: string, snap: { manifest: Manifest; dir: string })
     return inCheckout(real) ? { bytes: checkoutBytes(root, rows, real, layers), way } : null;
   };
   return { rows, read };
+}
+
+type Snapshot = { manifest: Manifest; dir: string };
+
+/**
+ * The one rule resume applies to a cited path, a gate record source or a
+ * source citation, against the reference snapshot (the baseline, or the last
+ * amend receipt's after snapshot) and the receipt snapshots after it, in order.
+ *
+ * 1. A snapshot proves a walk when it walks the path through its own `symlink`
+ *    rows to a `file` row, or into a checkout it records, and each `..` cancels
+ *    a component the snapshot itself shows is no link it missed: the capture
+ *    beside this skill wrote it (`producer.sha256`), since that capture records
+ *    each link on a cited path's live walk; or one of its includes lies at or
+ *    above the component; or a tracked or staged row lies under it. A component
+ *    with a row of its own cancels only as a recorded checkout, and none inside
+ *    one cancels. The working tree and today's ignore rules never prove a walk,
+ *    so a link that became a directory proves nothing about the old walk.
+ * 2. The reference decides a walk it proves, even when a checkout cannot supply
+ *    the bytes.
+ * 3. Held: the reference has a row at the path, at a link or the file of the
+ *    walk below, or above one of them. Such a chain is held in part, and only a
+ *    new round's amend receipt, whose snapshot becomes the reference, clears it.
+ * 4. Otherwise the first later snapshot that proves a walk decides: its bytes,
+ *    when the reference holds none of that walk, whether a new include or git
+ *    took the file in; else the source does not match.
+ * 5. With none, the working tree supplies the bytes only when `citedSources`
+ *    lists each link on the live walk and the file it reaches, and the
+ *    reference holds none of them. `fromTree` keeps such reads, which match the
+ *    approval only as drift that a recovery receipt takes in.
+ *
+ * Null means the source does not match. Read-only.
+ */
+function citedSourceReader(root: string, reference: Snapshot, later: Snapshot[], cited: () => Set<string>): { read: SourceReader; fromTree: Map<string, Buffer> } {
+  const [own, ...after] = [reference, ...later].map((snap) => snapshotSource(root, snap));
+  const held = (p: string): boolean => p.split("/").some((_, n, parts) => own.rows.has(parts.slice(0, n + 1).join("/")));
+  const fromTree = new Map<string, Buffer>();
+  const read: SourceReader = (path) => {
+    const first = own.read(path);
+    if (first !== null) return first.bytes;
+    for (const s of after) {
+      const got = s.read(path);
+      if (got !== null) return [path, ...got.way].some(held) ? null : got.bytes;
+    }
+    const known = fromTree.get(path);
+    if (known) return known;
+    const live = "error" in safeResolve(root, path) ? null : resolveLinks(path, liveLinkAt(root), root);
+    if (live === null || [path, ...live.links, live.real].some(held)) return null;
+    const listed = cited();
+    if (![...live.links, live.real].every((p) => listed.has(p))) return null;
+    const bytes = readBytes(join(root, live.real));
+    if (bytes !== null) fromTree.set(path, bytes);
+    return bytes;
+  };
+  return { read, fromTree };
 }
 
 /** Resolves a snapshot location recorded in a Build record. */
@@ -3062,44 +3097,16 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
 
   // The approval in force must describe the reference snapshot's bytes: the
   // baseline, or after a plan change the last amend receipt's after snapshot,
-  // checked once the receipt chain has loaded every snapshot. A source it
-  // cannot supply comes from a later snapshot, or else from the working tree.
+  // checked once the receipt chain has loaded every snapshot, by the rule of
+  // `citedSourceReader`.
   const unrecorded = new Set<string>();
-  const checkReference = (reference: { manifest: Manifest; dir: string }, later: { manifest: Manifest; dir: string }[], name: string, prefix: string): void => {
-    const [own, ...after] = [reference, ...later].map((snap) => snapshotSource(ctx.root, snap));
-    const rows = own.rows;
-    // A row at a path or above it: a chain the reference holds in part, or a recorded checkout.
-    const held = (p: string): boolean => p.split("/").some((_, n, parts) => rows.has(parts.slice(0, n + 1).join("/")));
-    const late = later.map((snap) => lateIncluded(reference.manifest, snap.manifest));
-    let cited: Set<string> | null = null;
-    const treePath = (path: string): string | null => {
-      const live = "error" in safeResolve(ctx.root, path) ? null : resolveLinks(path, liveLinkAt(ctx.root), ctx.root);
-      if (live === null) return null;
-      if ([path, ...live.links, live.real].some(held)) return null;
-      cited ??= new Set(citedSources(ctx.root, planRel));
-      const listed = cited;
-      return [...live.links, live.real].every((p) => listed.has(p)) ? live.real : null;
-    };
-    const fromTree = new Map<string, Buffer>();
-    const reader: SourceReader = (path) => {
-      // The reference decides a path it reaches, even when it cannot supply the bytes.
-      const first = own.read(path);
-      if (first !== null) return first.bytes;
-      // The first later snapshot that reaches it decides too. It supplies the
-      // bytes only when it took in the whole way the reference lacks, so a
-      // chain the reference holds in part keeps the mismatch.
-      for (const [n, s] of after.entries()) {
-        const got = s.read(path);
-        if (got === null) continue;
-        return [path, ...got.way].some(held) || got.way.some((p) => !late[n].has(p)) ? null : got.bytes;
-      }
-      const known = fromTree.get(path);
-      if (known) return known;
-      const real = treePath(path);
-      const bytes = real === null ? null : readBytes(join(ctx.root, real));
-      if (bytes !== null) fromTree.set(path, bytes);
-      return bytes;
-    };
+  let cited: Set<string> | null = null;
+  const citedNow = (): Set<string> => {
+    cited ??= new Set(citedSources(ctx.root, planRel));
+    return cited;
+  };
+  const checkReference = (reference: Snapshot, later: Snapshot[], name: string, prefix: string): void => {
+    const { read: reader, fromTree } = citedSourceReader(ctx.root, reference, later, citedNow);
     const matches = new Map<string, boolean>();
     const compare = (path: string, digest: unknown): void => {
       const bytes = fromTree.get(path);
