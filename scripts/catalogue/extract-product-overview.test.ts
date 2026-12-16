@@ -4,9 +4,9 @@
  * no-evidence headline, and the handback lines; its Workflow must hold the
  * budget, a link to each reference file, and the five fixed update sentences.
  * The document in the example's "With skill" branch must follow every slide
- * rule of the document shape, on every line of every slide: one headline,
- * bullets, list-item notes, and no path-shaped word or stack name outside the
- * Sources notes. The README must link the skill in a `docs` row
+ * rule of the document shape, on every line of every slide, in slide order:
+ * one headline, bullets, list-item notes, and no path-shaped word or stack
+ * name outside the Sources notes. The README must link the skill in a `docs` row
  * and name the persona installer, and the suggested-model row in
  * docs/personas.md must equal the skill's frontmatter. Each check returns one
  * line per difference, so
@@ -147,16 +147,13 @@ function slides(doc: string): Slide[] {
 
 /** True for a word shaped like a file path or a file name. */
 function pathShaped(word: string): boolean {
-  const bare = word.replace(/^[`"'([]+/, "").replace(/[`"')\].,;:!?]+$/, "");
+  const bare = word.replace(/^[`"'([*_]+/, "").replace(/[`"')\].,;:!?*_]+$/, "");
   return /[\w-]\/[\w.-]/.test(bare) || FILE_NAME.test(bare);
 }
 
 /** The stack name a word holds, if any. */
 function stackName(word: string): string | undefined {
-  const bare = word
-    .replace(/^[`"'([]+/, "")
-    .replace(/[`"')\],;:!?]+$/, "")
-    .replace(/\.$/, "");
+  const bare = word.replace(/^[`"'([*_]+/, "").replace(/[`"')\].,;:!?*_]+$/, "");
   return STACK_NAMES.has(bare) ? bare : undefined;
 }
 
@@ -191,8 +188,12 @@ function evidenceDifferences(title: string, bullets: string[], claims: string[],
   const ids: string[] = [];
   for (const entry of basis) {
     const match = /^> - (\w+): (\S+) — /.exec(entry);
-    ids.push(match?.[1] ?? "?");
-    const label = match?.[2] ?? "";
+    if (match === null) {
+      differences.push(`${title}: a line under Basis that is not a Basis entry`);
+      continue;
+    }
+    ids.push(match[1] ?? "");
+    const label = match[2] ?? "";
     if (!(LABELS as readonly string[]).includes(label)) differences.push(`${title}: unknown label ${label}`);
   }
   if (ids.join(",") !== expected.join(",")) differences.push(`${title}: Basis entries ${ids.join(", ")}; expected ${expected.join(", ")}`);
@@ -214,12 +215,19 @@ function noEvidenceDifferences(title: string, bullets: string[], notes: string[]
 }
 
 /** The notes rules of Open questions and Sources. */
-function closingDifferences(title: string, claims: string[], basis: string[] | undefined): string[] {
+function closingDifferences(title: string, bullets: string[], claims: string[], basis: string[] | undefined): string[] {
   const differences: string[] = [];
   if (basis !== undefined) differences.push(`${title}: a Basis list`);
   if (title === OPEN_QUESTIONS) {
     const numbered = claims.every((claim, i) => claim.startsWith(`> ${i + 1}. `));
     if (!numbered) differences.push(`${title}: the notes are not one numbered list`);
+    const asked = claims.map((claim) => /^> \d+\. (.+?) — \S/.exec(claim)?.[1]);
+    asked.forEach((question, i) => {
+      if (question === undefined) differences.push(`${title}: note ${i + 1} gives no reason after its question`);
+    });
+    bullets.forEach((bullet, i) => {
+      if (!asked.includes(bullet.slice(2))) differences.push(`${title}: bullet ${i + 1} is not a question in the numbered list`);
+    });
   } else {
     for (const claim of claims) {
       if (claim.startsWith("> - Conflict: ")) continue;
@@ -239,25 +247,30 @@ function slideDifferences(slide: Slide, questions: string[]): string[] {
   const headline = /^\*\*(.+)\*\*$/.exec(filled[0] ?? "")?.[1];
   if (headline === undefined) differences.push(`${title}: no bold headline`);
   else if ((headline.match(/[.!?](?=\s|$)/g) ?? []).length !== 1) differences.push(`${title}: the headline is not one sentence`);
-  for (const line of filled.slice(1)) {
-    if (line.startsWith("- ") || line.startsWith(">")) continue;
-    if (/^\*\*.+\*\*$/.test(line)) differences.push(`${title}: more than one headline`);
+  const body = filled.slice(headline === undefined ? 0 : 1);
+  const bullets: string[] = [];
+  const notes: string[] = [];
+  for (const line of body) {
+    if (line.startsWith(">")) notes.push(line);
+    else if (line.startsWith("- ")) {
+      if (notes.length > 0) differences.push(`${title}: a bullet below the notes`);
+      bullets.push(line);
+    } else if (/^\*\*.+\*\*$/.test(line)) differences.push(`${title}: more than one headline`);
     else differences.push(`${title}: text outside the headline, bullets, and notes`);
   }
-  const bullets = filled.filter((line) => line.startsWith("- "));
   if (bullets.length > MAX_BULLETS) differences.push(`${title}: ${bullets.length} bullets, more than ${MAX_BULLETS}`);
   bullets.forEach((bullet, i) => {
     if (bullet.slice(2).split(/\s+/).filter(Boolean).length > MAX_WORDS) differences.push(`${title}: bullet ${i + 1} has more than ${MAX_WORDS} words`);
   });
-  const notes = filled.filter((line) => line.startsWith(">"));
   if (notes[0] !== "> Notes:") differences.push(`${title}: no notes block`);
   for (const line of notes) {
     if (!NOTE_FRAME.has(line) && !LIST_ITEM.test(line)) differences.push(`${title}: note text that is not a list item`);
   }
   const basisAt = notes.indexOf("> Basis:");
   const claims = (basisAt === -1 ? notes : notes.slice(0, basisAt)).filter((line) => LIST_ITEM.test(line));
-  const basis = basisAt === -1 ? undefined : notes.slice(basisAt + 1).filter((line) => line.startsWith("> - "));
-  for (const line of title === SOURCES ? filled.filter((line) => !line.startsWith(">")) : filled) {
+  const basis = basisAt === -1 ? undefined : notes.slice(basisAt + 1).filter((line) => LIST_ITEM.test(line));
+  const scanned = [...(headline === undefined ? [] : [headline]), ...body];
+  for (const line of title === SOURCES ? scanned.filter((line) => !line.startsWith(">")) : scanned) {
     for (const word of line.split(/\s+/)) {
       if (pathShaped(word)) differences.push(`${title}: path-shaped word ${word}`);
       const name = stackName(word);
@@ -269,7 +282,7 @@ function slideDifferences(slide: Slide, questions: string[]): string[] {
   const beforeOpen = position !== -1 && position < TITLES.indexOf(OPEN_QUESTIONS);
   if (headline === NO_EVIDENCE) differences.push(...noEvidenceDifferences(title, bullets, notes, basis, questions));
   else if (beforeOpen) differences.push(...evidenceDifferences(title, bullets, claims, basis));
-  else if (title === OPEN_QUESTIONS || title === SOURCES) differences.push(...closingDifferences(title, claims, basis));
+  else if (title === OPEN_QUESTIONS || title === SOURCES) differences.push(...closingDifferences(title, bullets, claims, basis));
   return differences;
 }
 
@@ -433,6 +446,26 @@ describe("extract-product-overview: the example document's shape", () => {
       name: "a stack name",
       copy: doc.replace("- Skills cover work quality, review, speed, and standardization\n", "- The catalogue uses Django\n"),
       differences: ["The product in one sentence: stack name Django"],
+    },
+    {
+      name: "a stack name in the headline",
+      copy: doc.replace("**silly-skills is a catalogue of AI skills that make agent work run the same way in three coding tools.**", "**React powers the catalogue.**"),
+      differences: ["The product in one sentence: stack name React"],
+    },
+    {
+      name: "a numbered note below the Basis list",
+      copy: doc.replace("> - 4: stated — the personas guide\n", "> - 4: stated — the personas guide\n> 1. There are hundreds of skills.\n"),
+      differences: ["The product in one sentence: a line under Basis that is not a Basis entry"],
+    },
+    {
+      name: "a question bullet missing from the numbered list",
+      copy: doc.replace("> 4. When do the two roadmap skills arrive, and in which order? — The roadmap lists them with no date or order.\n", ""),
+      differences: ["Open questions: bullet 4 is not a question in the numbered list"],
+    },
+    {
+      name: "a bullet below the notes",
+      copy: doc.replace("- The README: what the catalogue is, its skills, and its roadmap\n", "").replace("> - docs/personas.md — stated", "> - docs/personas.md — stated\n- The README: what the catalogue is, its skills, and its roadmap"),
+      differences: ["Sources: a bullet below the notes"],
     },
   ];
 
