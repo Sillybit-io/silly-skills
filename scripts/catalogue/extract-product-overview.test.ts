@@ -6,8 +6,11 @@
  * Each worked guide must teach in prose outside quotes, answer the five
  * walkthrough questions with facts the input supplies, and agree with its
  * reply; the update scenario must keep every owner statement word for word.
- * The README and docs/personas.md must list the skill. Each check returns one
- * line per difference, so a test can run it on a copy with one thing broken.
+ * The README, CHANGELOG.md, and docs/personas.md must list the skill at its
+ * frontmatter version, and the update guidance must agree with File outcomes
+ * and the persona wrappers. These are static checks, not a live host run.
+ * Each check returns one line per difference, so a test can run it on a copy
+ * with one thing broken.
  */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
@@ -23,7 +26,12 @@ const ONBOARDING = readFileSync(join(SKILL_DIR, "references", "onboarding.md"), 
 const EXAMPLES = readFileSync(join(SKILL_DIR, "examples.md"), "utf8");
 const README = readFileSync(join(repo, "README.md"), "utf8");
 const PERSONAS = readFileSync(join(repo, "docs", "personas.md"), "utf8");
+const CHANGELOG = readFileSync(join(repo, "CHANGELOG.md"), "utf8");
 const INSTALLER = "scripts/agent-install.sh";
+const PERSONA = "product-analyst";
+const WRAPPERS: Record<string, string> = Object.fromEntries(["opencode.md", "claude-code.md", "grok-build.md"].map((file) => [file, readFileSync(join(repo, "agents", PERSONA, file), "utf8")]));
+const GUIDANCE = "Updating a product overview";
+const GUIDANCE_ANCHOR = "docs/personas.md#updating-a-product-overview";
 const REFERENCES = readdirSync(join(SKILL_DIR, "references"))
   .filter((name) => name.endsWith(".md"))
   .sort();
@@ -176,18 +184,72 @@ function codeDifferences(where: string, text: string): string[] {
 
 /* ── the catalogue ─────────────────────────────────────────────────────────── */
 
-/** Returns one line per difference between the README, the personas guide, and the skill. */
-function catalogueDifferences(readme: string, personas: string): string[] {
+/** Returns one line per difference between the README, the changelog, the personas guide, and the skill. */
+function catalogueDifferences(readme: string, personas: string, changelog: string): string[] {
   const differences: string[] = [];
   const target = `skills/docs/${SKILL_NAME}/SKILL.md`;
   const skillRow = rows(section(readme, "Skills"), (cell) => cell === "docs").find((cells) => cells[1] === `[${SKILL_NAME}](${target})`);
   if (skillRow === undefined) differences.push(`README: no docs row in the Skills table links ${SKILL_NAME} to ${target}`);
+  else {
+    const stale = STALE.find((pattern) => pattern.test(skillRow[2] ?? ""));
+    if (stale !== undefined) differences.push(`README: the ${SKILL_NAME} row holds the retired wording ${stale.source}`);
+    if (!(skillRow[2] ?? "").includes(`(${GUIDANCE_ANCHOR})`)) differences.push(`README: the ${SKILL_NAME} row does not link ${GUIDANCE_ANCHOR}`);
+  }
   if (!section(readme, "Install").includes(INSTALLER)) differences.push(`README: the Install section does not name ${INSTALLER}`);
   const metadata = parseFrontmatter(SKILL.split(/\r?\n/)).nested.metadata ?? {};
+  const named = new RegExp(`\`${SKILL_NAME}\` (\\d+\\.\\d+\\.\\d+)`).exec(changelog)?.[1] ?? "no version";
+  if (named !== metadata.version) differences.push(`CHANGELOG: the newest entry names ${SKILL_NAME} ${named}, not ${metadata.version}`);
   const expected = [metadata["suggested-model"] ?? "none", metadata["suggested-effort"] ?? "none set"];
   const modelRow = rows(section(personas, "Running a skill on its suggested model"), (cell) => cell === SKILL_NAME)[0];
   if (modelRow === undefined) differences.push(`${SKILL_NAME}: no suggested-model row in docs/personas.md`);
   else if (modelRow.slice(1, 3).join(" ") !== expected.join(" ")) differences.push(`${SKILL_NAME}: docs/personas.md says ${modelRow.slice(1, 3).join(" ")}, not ${expected.join(" ")}`);
+  const startRow = rows(section(personas, "Which agent to start"), (cell) => cell !== "").find((cells) => cells[1] === PERSONA);
+  if (startRow === undefined || !(startRow[2] ?? "").includes(SKILL_NAME)) differences.push(`docs/personas.md: no start row names ${PERSONA} and the ${SKILL_NAME} skill`);
+  return differences;
+}
+
+/** The File outcomes rows: each case, its reply, and whether the reply adds the Warning line or the guide. */
+type Outcome = { name: string; reply: string; warning: boolean; guide: boolean };
+
+function outcomesOf(skill: string): Outcome[] {
+  return section(skill, "File outcomes", "###")
+    .split("\n")
+    .filter((line) => line.startsWith("| ") && !line.startsWith("| Case |") && !line.startsWith("| ---"))
+    .map((line) => {
+      const cells = line.replace(/^\|/, "").replace(/\|$/, "").split("|");
+      const last = cells.at(-1) ?? "";
+      return { name: (cells[0] ?? "").trim(), reply: /`([^`]+)`/.exec(last)?.[1] ?? "", warning: last.includes("Warning line"), guide: last.includes("guide below") };
+    });
+}
+
+const GUIDANCE_ROWS = ["approved", "no consent", "conflict", "unrecognized"] as const;
+const WRAPPER_ROWS = ["no consent", "conflict"] as const;
+
+/** Returns one line per way the update guidance in docs/personas.md disagrees with File outcomes, the installer, or the persona wrappers. */
+function upgradeDifferences(personas: string, skill: string, wrappers: Record<string, string>): string[] {
+  const guidance = section(personas, GUIDANCE);
+  if (guidance === "") return [`docs/personas.md: no ${GUIDANCE} section`];
+  const differences: string[] = [];
+  if (!guidance.includes(`\`${TARGET}\``)) differences.push(`docs/personas.md: the guidance does not name ${TARGET}`);
+  const commands = fences(guidance).flatMap((fence) => fence.body.split("\n"));
+  if (!commands.includes("npx skills update")) differences.push("docs/personas.md: the guidance does not update the skill");
+  if (!commands.some((line) => line.includes("agent-install.sh") && line.includes(`--agent ${PERSONA}`) && line.includes("--force"))) differences.push(`docs/personas.md: the guidance does not install ${PERSONA} again with --force`);
+  if (!guidance.includes("--model <id> --effort <level>")) differences.push("docs/personas.md: the guidance does not say how to keep a model or effort override");
+  const names = outcomesOf(skill).map((outcome) => outcome.name);
+  const cited = [...guidance.matchAll(/`([^`]+)` row/g)].map((match) => match[1] ?? "");
+  for (const name of new Set(cited)) {
+    if (!names.includes(name)) differences.push(`docs/personas.md: the guidance names a ${name} row that File outcomes lacks`);
+  }
+  for (const name of GUIDANCE_ROWS) {
+    if (!cited.includes(name)) differences.push(`docs/personas.md: the guidance does not name the ${name} row`);
+  }
+  for (const [file, text] of Object.entries(wrappers)) {
+    for (const name of WRAPPER_ROWS) {
+      if (!text.includes(`\`${name}\` row`)) differences.push(`${PERSONA}/${file}: does not end in the ${name} row the guidance names`);
+    }
+  }
+  const grants = [...(wrappers["opencode.md"] ?? "").matchAll(/- action: edit\n\s+resource: "([^"]+)"\n\s+effect: allow/g)].map((match) => match[1] ?? "");
+  if (grants.join(", ") !== TARGET) differences.push(`${PERSONA}/opencode.md: edits ${grants.join(", ") || "nothing"}, not only ${TARGET}`);
   return differences;
 }
 
@@ -448,12 +510,22 @@ function handbackValue(lines: string[], name: string): string | undefined {
   return line?.slice(`- ${name}: `.length);
 }
 
+const REPORT_LINES = (fences(section(SKILL, "The handback block", "###"))[0]?.body ?? "")
+  .split("\n")
+  .flatMap((line) => /^- ([^:]+): /.exec(line)?.[1] ?? [])
+  .filter((name) => name !== "Next" && name !== "Warning");
+
 /** Returns one line per handback line that disagrees with the guide it reports. */
 function replyDifferences(reply: string, guide: string): string[] {
-  const differences: string[] = [];
   const lines = reply.split("\n");
   const words = /^Written: `docs\/product-overview\.md` — (\d+) words\.$/.exec(lines[0] ?? "")?.[1];
-  if (Number(words) !== guide.split(/\s+/).filter(Boolean).length) differences.push("Reply: the word count differs from the guide");
+  const differences = Number(words) === guide.split(/\s+/).filter(Boolean).length ? [] : ["Reply: the word count differs from the guide"];
+  return [...differences, ...countDifferences(lines, guide)];
+}
+
+/** Returns one line per count or report line of a Written or text reply that disagrees with its guide. */
+function countDifferences(lines: string[], guide: string): string[] {
+  const differences: string[] = [];
   const questions = questionsOf(guide);
   const at = lines.findIndex((line) => line.startsWith("- Open questions: "));
   const listed = at === -1 ? [] : lines.slice(at + 1).filter((line) => /^\d+\. /.test(line));
@@ -469,7 +541,55 @@ function replyDifferences(reply: string, guide: string): string[] {
   const owners = body.filter((line) => line.startsWith("Owner: ")).length;
   const kept = handbackValue(lines, "Owner statements") ?? "";
   if (owners === 0 ? kept !== "none" : Number(/^(\d+) kept/.exec(kept)?.[1]) !== owners) differences.push("Reply: the Owner statements line differs from the guide's Owner paragraphs");
-  if (lines.some((line) => /^- (?:Next|Warning): /.test(line))) differences.push("Reply: a Written reply holds a Next or Warning line");
+  for (const name of REPORT_LINES) {
+    if (handbackValue(lines, name) === undefined) differences.push(`Reply: no ${name} line`);
+  }
+  if (lines.some((line) => /^- (?:Next|Warning): /.test(line))) differences.push("Reply: a Written or text reply holds a Next or Warning line");
+  return differences;
+}
+
+const WARNING_LINE = (fences(section(SKILL, "The handback block", "###"))[0]?.body ?? "").split("\n").find((line) => line.startsWith("- Warning: ")) ?? "";
+
+/** Returns one line per way a Not written reply breaks its File outcomes row. Only a text reply carries the guide. */
+function handbackDifferences(reply: string, skill: string): string[] {
+  const lines = reply.split("\n");
+  const outcome = outcomesOf(skill).find((each) => each.reply.startsWith("Not written: ") && lines[0] === `${each.reply}.`);
+  if (outcome === undefined) return [`Reply: "${(lines[0] ?? "").slice(0, 60)}" is not a Not written reply of File outcomes`];
+  const start = lines.findIndex((line) => /^# \S/.test(line));
+  const head = start === -1 ? lines : lines.slice(0, start);
+  const guide = start === -1 ? "" : lines.slice(start).join("\n");
+  if (outcome.guide) return guide === "" ? ["Reply: a text reply carries no guide"] : countDifferences(head, guide);
+  const differences: string[] = [];
+  if (guide !== "" || head.some((line) => MARKER_LIKE.test(line))) differences.push(`Reply: the ${outcome.name} reply carries the guide`);
+  if (head.filter((line) => line.startsWith("- Next: ")).length !== 1) differences.push(`Reply: the ${outcome.name} reply has no single Next line`);
+  const warnings = head.filter((line) => line.startsWith("- Warning: "));
+  if (outcome.warning ? warnings.join("\n") !== WARNING_LINE : warnings.length > 0) differences.push(`Reply: the ${outcome.name} reply's Warning line does not match its row`);
+  const other = head.slice(1).filter((line) => line.trim() !== "" && !/^- (?:Next|Warning): /.test(line));
+  if (other.length > 0) differences.push(`Reply: the ${outcome.name} reply holds more than its reason, Next, and Warning lines`);
+  return differences;
+}
+
+/** Returns one line per preview line that disagrees with the earlier copy it names or the guide that would replace it. */
+function previewDifferences(preview: string, earlier: string, guide: string): string[] {
+  const differences: string[] = [];
+  const lines = preview.split("\n");
+  const current = unfenced(earlier)
+    .map((line) => /^Product overview · format 1 · (\d{4}-\d{2}-\d{2})$/.exec(line)?.[1])
+    .find((date) => date !== undefined);
+  const legacy = /^Written by extract-product-overview on (\d{4}-\d{2}-\d{2})\.$/m.exec(earlier)?.[1];
+  const [format, date] = current !== undefined ? ["format 1", current] : ["the 0.1.0 format", legacy ?? "no date"];
+  const opening = parts(earlier)[0]?.lines.find((line) => line.trim() !== "") ?? "";
+  const words = earlier.split(/\s+/).filter(Boolean).length;
+  if (handbackValue(lines, "Current copy") !== `${format}, dated ${date}, ${words} words, opening "${opening}"`) differences.push("Preview: the Current copy line differs from the earlier copy");
+  const move = current !== undefined ? "stays format 1" : "moves from the 0.1.0 format to format 1";
+  if (handbackValue(lines, "Format") !== move) differences.push("Preview: the Format line differs from the earlier copy's format");
+  const owners = unfenced(guide).filter((line) => line.startsWith("Owner: "));
+  const kept = handbackValue(lines, "Owner statements") ?? "";
+  if (Number(/^(\d+) kept word for word/.exec(kept)?.[1]) !== owners.length) differences.push("Preview: the owner count differs from the guide's Owner paragraphs");
+  for (const line of unfenced(earlier).filter((each) => each.startsWith("Owner: "))) {
+    if (!owners.includes(line) && !kept.includes(line.slice("Owner: ".length))) differences.push(`Preview: "${line}" is neither kept nor named as superseded`);
+  }
+  if (!(lines.at(-1) ?? "").endsWith("Answer yes or no.")) differences.push("Preview: the last line does not ask for a yes or no");
   return differences;
 }
 
@@ -529,9 +649,9 @@ function scenarioDifferences(examples: string, skill: string, onboarding: string
 
 /* ── tests ─────────────────────────────────────────────────────────────────── */
 
-describe("extract-product-overview: the README and the personas guide", () => {
-  test("happy: the README links the skill and names the persona installer, and the guide's row equals the frontmatter", () => {
-    expect(catalogueDifferences(README, PERSONAS)).toEqual([]);
+describe("extract-product-overview: the README, the changelog, and the personas guide", () => {
+  test("happy: the README links the skill and its update guidance, the newest changelog entry names the frontmatter version, and the guide's rows equal the frontmatter and name the persona", () => {
+    expect(catalogueDifferences(README, PERSONAS, CHANGELOG)).toEqual([]);
   });
 
   test("failure: a guide without the suggested-model row is reported", () => {
@@ -539,8 +659,63 @@ describe("extract-product-overview: the README and the personas guide", () => {
       .filter((line) => !line.startsWith(`| ${SKILL_NAME} |`))
       .join("\n");
     expect(copy).not.toBe(PERSONAS);
-    expect(catalogueDifferences(README, copy)).toEqual([`${SKILL_NAME}: no suggested-model row in docs/personas.md`]);
+    expect(catalogueDifferences(README, copy, CHANGELOG)).toEqual([`${SKILL_NAME}: no suggested-model row in docs/personas.md`]);
   });
+
+  const version = parseFrontmatter(SKILL.split(/\r?\n/)).nested.metadata?.version ?? "";
+  const readmeRow = README.split("\n").find((line) => line.startsWith(`| docs | [${SKILL_NAME}]`)) ?? "";
+  const startRow = PERSONAS.split("\n").find((line) => line.includes(`| ${PERSONA} |`) && line.includes(SKILL_NAME)) ?? "";
+  const shipped = { readme: README, personas: PERSONAS, changelog: CHANGELOG };
+  const cases: { name: string; readme: string; personas: string; changelog: string; differences: string[] }[] = [
+    { name: "an Unreleased entry with another version", ...shipped, changelog: swapText(CHANGELOG, `\`${SKILL_NAME}\` ${version},`, `\`${SKILL_NAME}\` 0.2.0,`), differences: [`CHANGELOG: the newest entry names ${SKILL_NAME} 0.2.0, not ${version}`] },
+    { name: "a README row that still promises a presentation", ...shipped, readme: swapLine(README, readmeRow, readmeRow.replace("Writes one product overview", "Writes one presentation-ready product overview")), differences: [`README: the ${SKILL_NAME} row holds the retired wording presentation`] },
+    { name: "a README row without the update guidance link", ...shipped, readme: swapLine(README, readmeRow, readmeRow.replace(` Coming from 0.1.0? Read [${GUIDANCE}](${GUIDANCE_ANCHOR}).`, "")), differences: [`README: the ${SKILL_NAME} row does not link ${GUIDANCE_ANCHOR}`] },
+    { name: "a README Skills table without the skill", ...shipped, readme: swapLine(README, readmeRow, ""), differences: [`README: no docs row in the Skills table links ${SKILL_NAME} to skills/docs/${SKILL_NAME}/SKILL.md`] },
+    { name: "a start row without the persona", ...shipped, personas: swapLine(PERSONAS, startRow, ""), differences: [`docs/personas.md: no start row names ${PERSONA} and the ${SKILL_NAME} skill`] },
+  ];
+
+  for (const { name, readme, personas, changelog, differences } of cases) {
+    test(`failure: ${name} is reported`, () => {
+      expect([readme, personas, changelog]).not.toEqual([README, PERSONAS, CHANGELOG]);
+      expect(catalogueDifferences(readme, personas, changelog)).toEqual(differences);
+    });
+  }
+});
+
+describe("extract-product-overview: the update guidance and the persona wrappers", () => {
+  test("happy: the guidance names only File outcomes rows, refreshes both installed parts, and agrees with the wrappers on the child and stale-pair rows and the one edit path", () => {
+    expect(upgradeDifferences(PERSONAS, SKILL, WRAPPERS)).toEqual([]);
+  });
+
+  const guidance = section(PERSONAS, GUIDANCE);
+  const install =
+    fences(guidance)[0]
+      ?.body.split("\n")
+      .find((line) => line.includes("agent-install.sh")) ?? "";
+  const opencode = WRAPPERS["opencode.md"] ?? "";
+  const claude = WRAPPERS["claude-code.md"] ?? "";
+  const cases: { name: string; personas: string; wrappers: Record<string, string>; differences: string[] }[] = [
+    { name: "no guidance section", wrappers: WRAPPERS, personas: swapLine(PERSONAS, `## ${GUIDANCE}`, "## Product overview notes"), differences: [`docs/personas.md: no ${GUIDANCE} section`] },
+    { name: "a persona refresh without --force", wrappers: WRAPPERS, personas: swapLine(PERSONAS, install, install.replace(" --force", "")), differences: [`docs/personas.md: the guidance does not install ${PERSONA} again with --force`] },
+    { name: "no skill update", wrappers: WRAPPERS, personas: swapLine(PERSONAS, "npx skills update", ""), differences: ["docs/personas.md: the guidance does not update the skill"] },
+    { name: "no word on keeping a model override", wrappers: WRAPPERS, personas: swapText(PERSONAS, "`--model <id> --effort <level>`; the installer", "the same flags; the installer"), differences: ["docs/personas.md: the guidance does not say how to keep a model or effort override"] },
+    { name: "a row File outcomes lacks", wrappers: WRAPPERS, personas: swapText(PERSONAS, "that run ends in the `no consent` row. To update", "that run ends in the `refused` row. To update"), differences: ["docs/personas.md: the guidance names a refused row that File outcomes lacks"] },
+    { name: "a guidance that never names the conflict row", wrappers: WRAPPERS, personas: swapText(PERSONAS, "ends in the `conflict` row, whose", "stops, whose"), differences: ["docs/personas.md: the guidance does not name the conflict row"] },
+    { name: "a wrapper that does not end in no consent", personas: PERSONAS, wrappers: { ...WRAPPERS, "claude-code.md": swapText(claude, "that run ends in the skill's `no consent` row", "that run stops") }, differences: [`${PERSONA}/claude-code.md: does not end in the no consent row the guidance names`] },
+    {
+      name: "a second edit grant for the retired backup path",
+      personas: PERSONAS,
+      wrappers: { ...WRAPPERS, "opencode.md": swapText(opencode, '    resource: "docs/product-overview.md"\n    effect: allow', `    resource: "docs/product-overview.md"\n    effect: allow\n  - action: edit\n    resource: "${RETIRED}"\n    effect: allow`) },
+      differences: [`${PERSONA}/opencode.md: edits ${TARGET}, ${RETIRED}, not only ${TARGET}`],
+    },
+  ];
+
+  for (const { name, personas, wrappers, differences } of cases) {
+    test(`failure: ${name} is reported`, () => {
+      expect([personas, wrappers]).not.toEqual([PERSONAS, WRAPPERS]);
+      expect(upgradeDifferences(personas, SKILL, wrappers)).toEqual(differences);
+    });
+  }
 });
 
 describe("extract-product-overview: the skill's links, budget, and instructions", () => {
@@ -731,7 +906,7 @@ describe("extract-product-overview: the worked scenarios", () => {
     { name: "a product document count that does not match", copy: swapLine(reply, "- Product documents: 2 checked of 2 found; not read: none", "- Product documents: 2 checked of 3 found; not read: none"), difference: "Reply: the Product documents line differs from the guide's list" },
     { name: "a conflict count with no Conflict paragraph", copy: swapLine(reply, "- Conflicts: none found", "- Conflicts: 1, marked in the guide"), difference: "Reply: the Conflicts line differs from the guide's Conflict paragraphs" },
     { name: "an owner count with no Owner paragraph", copy: swapLine(reply, "- Owner statements: none", "- Owner statements: 2 kept word for word"), difference: "Reply: the Owner statements line differs from the guide's Owner paragraphs" },
-    { name: "a Next line after a write", copy: swapLine(reply, "- Asked: none", "- Asked: none\n- Next: ask for text to get the draft"), difference: "Reply: a Written reply holds a Next or Warning line" },
+    { name: "a Next line after a write", copy: swapLine(reply, "- Asked: none", "- Asked: none\n- Next: ask for text to get the draft"), difference: "Reply: a Written or text reply holds a Next or Warning line" },
   ];
 
   for (const { name, copy, difference } of replyCases) {
@@ -771,6 +946,149 @@ describe("extract-product-overview: the worked scenarios", () => {
     test(`failure: ${name} is reported`, () => {
       expect(copy).not.toBe(EXAMPLES);
       expect(scenarioDifferences(copy, SKILL, ONBOARDING)).toEqual(differences);
+    });
+  }
+});
+
+/* ── a short product, text replies, refused replies, and a repeat update ──── */
+
+/** The repository facts of a made-up single-action product: one page, one role, no handoff. */
+const SHORT_INPUT = ["README.md: Slipcheck shows the members of one sailing club when they can launch a boat from the club slipway, which dries out at low tide.", 'Slipway page: "Launch window: 10:40 to 15:10". Outside the window: "No launch now. The next window opens at 22:55."'].join("\n");
+
+const SHORT_FACTS = ["sailing club", "slipway", "dries out at low tide", "Launch window: 10:40 to 15:10", "No launch now"] as const;
+
+/** A first guide for SHORT_INPUT: one section, one action, no diagram, no handoff, and no open question. */
+const SHORT_GUIDE = `# Slipcheck
+
+Product overview · format 1 · 2026-12-17
+
+Slipcheck tells the members of one sailing club whether they can launch a boat from the club slipway. The slipway dries out at low tide, so the answer changes through the day.
+
+## Checking the slipway before a trip
+
+A member checks the slipway page before a trip. The page answers one question: can a boat launch now, and if not, when.
+
+1. The member opens the slipway page and reads today's launch window, such as "Launch window: 10:40 to 15:10".
+
+Outside the window, the page says "No launch now" and gives the time the next window opens.
+
+## Open questions
+
+None.
+
+## Sources
+
+- What Slipcheck is for, who uses it, and why the slipway is not always usable: the product README — stated
+- The launch window and the No launch now message: the slipway page — observed
+
+Product documents:
+
+- \`README.md\` — read`;
+
+const SHORT_TEXT_REPLY = `Not written: text was asked for.
+- Read: 2 of 120 files, 2 of 50 searches.
+- Product documents: 1 checked of 1 found; not read: none
+- Journeys traced: 1: checking the slipway before a trip
+- Conflicts: none found
+- Owner statements: none
+- Skipped at the budget: none
+- Asked: none
+- Changed since the last run: first run
+- Open questions: none
+
+${SHORT_GUIDE}`;
+
+/** Refused replies, one per kind: a plain refusal, a child's end, a stale pair's end, and a write that may have damaged the target. */
+const REFUSED_REPLIES = [
+  "Not written: an overview exists and no update was asked for.\n- Next: ask to update the product overview, or ask for text to get the draft",
+  "Not written: the replacement was not approved.\n- Next: run again in the main session",
+  "Not written: the loaded instructions conflict.\n- Next: refresh the skill and the persona together",
+  "Not written: the target may be damaged.\n- Next: inspect `docs/product-overview.md` before you start a new run\n- Warning: the write began and may have left partial or wrong text at `docs/product-overview.md`. Inspect it, and restore your own copy if you made one, before you start a new run. Git can restore it only from a commit you made earlier.",
+] as const;
+
+/** The preview of a second update, of the format 1 guide that the update scenario wrote. */
+const REPEAT_PREVIEW = `Update preview for \`docs/product-overview.md\`
+- Current copy: format 1, dated 2026-12-17, 1071 words, opening "A borrower is a workshop member who needs a kit for a job. A borrower reserves a kit, collects it, uses it, and brings it back."
+- Changes: the date — the guide is checked again on 2026-12-20; no other area changes
+- Owner statements: 5 kept word for word; none superseded.
+- Format: stays format 1
+- How the write works: one write replaces the file, then a full read-back. No other file is written and no copy is kept. This holds only while nobody else saves to the file and no path on the way is a link. To keep the current text, copy it yourself first; Git can restore it only from a commit you made.
+Replace \`docs/product-overview.md\` with the new guide? Answer yes or no.`;
+
+describe("extract-product-overview: a short product, text and refused replies, and a repeat update", () => {
+  const [, update] = scenarios(EXAMPLES);
+  if (update === undefined) throw new Error("examples.md holds no update scenario");
+  const earlier = guideOf(update);
+  const repeated = swapLine(earlier, "Product overview · format 1 · 2026-12-17", "Product overview · format 1 · 2026-12-20");
+  const legacy = block(update.prompt, (line) => line.endsWith(": product overview"));
+
+  test("happy: a one-action guide with no diagram, handoff, or open question passes format 1 with facts from its input", () => {
+    expect(guideDifferences(SHORT_GUIDE, SOURCES_REFERENCE)).toEqual([]);
+    expect(bodyParts(SHORT_GUIDE)).toHaveLength(1);
+    expect(fences(SHORT_GUIDE)).toEqual([]);
+    expect(SHORT_FACTS.filter((fact) => !SHORT_INPUT.includes(fact) || !bodyText(SHORT_GUIDE).includes(fact))).toEqual([]);
+  });
+
+  test("happy: the text reply carries every report line and the guide below them, and its counts agree with the guide", () => {
+    expect(handbackDifferences(SHORT_TEXT_REPLY, SKILL)).toEqual([]);
+  });
+
+  test("happy: each refused reply holds only its File outcomes reason, one Next line, and the Warning line where its row adds one", () => {
+    for (const reply of REFUSED_REPLIES) expect({ reply: reply.slice(0, 40), differences: handbackDifferences(reply, SKILL) }).toEqual({ reply: reply.slice(0, 40), differences: [] });
+  });
+
+  test("happy: the previews of the 0.1.0 update and of a repeat format 1 update agree with the copy they name", () => {
+    expect(previewDifferences(previewOf(update), legacy, earlier)).toEqual([]);
+    expect(previewDifferences(REPEAT_PREVIEW, earlier, repeated)).toEqual([]);
+  });
+
+  const [plain = "", child = "", , damaged = ""] = REFUSED_REPLIES;
+  const handbackCases: { name: string; copy: string; differences: string[] }[] = [
+    { name: "a full draft added to a refused reply", copy: `${child}\n\n${SHORT_GUIDE}`, differences: ["Reply: the no consent reply carries the guide"] },
+    { name: "report lines in a refused reply", copy: `${plain}\n- Read: 2 of 120 files, 2 of 50 searches.`, differences: ["Reply: the no update asked reply holds more than its reason, Next, and Warning lines"] },
+    { name: "a refused reply with no Next line", copy: swapLine(child, "- Next: run again in the main session", ""), differences: ["Reply: the no consent reply has no single Next line"] },
+    { name: "a Warning line on a refusal that wrote nothing", copy: `${child}\n${damaged.split("\n").at(-1)}`, differences: ["Reply: the no consent reply's Warning line does not match its row"] },
+    { name: "a damaged target without the Warning line", copy: damaged.split("\n").slice(0, 2).join("\n"), differences: ["Reply: the read-back mismatch reply's Warning line does not match its row"] },
+    { name: "a reason no File outcomes row gives", copy: swapLine(child, "Not written: the replacement was not approved.", "Not written: the backup failed."), differences: ['Reply: "Not written: the backup failed." is not a Not written reply of File outcomes'] },
+    { name: "a text reply without the guide", copy: SHORT_TEXT_REPLY.slice(0, SHORT_TEXT_REPLY.indexOf("# Slipcheck")), differences: ["Reply: a text reply carries no guide"] },
+    { name: "a text reply with a changed source count", copy: swapLine(SHORT_TEXT_REPLY, "- Product documents: 1 checked of 1 found; not read: none", "- Product documents: 1 checked of 2 found; not read: none"), differences: ["Reply: the Product documents line differs from the guide's list"] },
+    { name: "a text reply with an open question the guide lacks", copy: swapLine(SHORT_TEXT_REPLY, "- Open questions: none", "- Open questions: 1, each on its own numbered line below\n1. When does the club open? — No page says."), differences: ["Reply: the open questions differ from the guide's Open questions"] },
+    { name: "a text reply without the Journeys traced line", copy: swapLine(SHORT_TEXT_REPLY, "- Journeys traced: 1: checking the slipway before a trip", ""), differences: ["Reply: no Journeys traced line"] },
+    { name: "a text reply with a Next line", copy: swapLine(SHORT_TEXT_REPLY, "- Asked: none", "- Asked: none\n- Next: save it yourself"), differences: ["Reply: a Written or text reply holds a Next or Warning line"] },
+  ];
+
+  for (const { name, copy, differences } of handbackCases) {
+    test(`failure: ${name} is reported`, () => {
+      expect(handbackDifferences(copy, SKILL)).toEqual(differences);
+    });
+  }
+
+  const shortCases: { name: string; copy: string; differences: string[] }[] = [
+    { name: "a short guide with no numbered action", copy: swapText(SHORT_GUIDE, "1. The member opens", "The member opens"), differences: ["Guide: no numbered steps in the body"] },
+    { name: "a short guide with a code path", copy: swapText(SHORT_GUIDE, "checks the slipway page", "checks pages/slipway.tsx"), differences: ["Guide: path-shaped word pages/slipway.tsx"] },
+  ];
+
+  for (const { name, copy, differences } of shortCases) {
+    test(`failure: ${name} is reported`, () => {
+      expect(guideDifferences(copy, SOURCES_REFERENCE)).toEqual(differences);
+    });
+  }
+
+  const previewCases: { name: string; copy: string; guide: string; differences: string[] }[] = [
+    { name: "a format 1 copy called the 0.1.0 format", guide: repeated, copy: swapText(REPEAT_PREVIEW, "- Current copy: format 1,", "- Current copy: the 0.1.0 format,"), differences: ["Preview: the Current copy line differs from the earlier copy"] },
+    { name: "a format 1 copy said to move formats", guide: repeated, copy: swapLine(REPEAT_PREVIEW, "- Format: stays format 1", "- Format: moves from the 0.1.0 format to format 1"), differences: ["Preview: the Format line differs from the earlier copy's format"] },
+    { name: "a stale word count", guide: repeated, copy: swapText(REPEAT_PREVIEW, "1071 words", "1060 words"), differences: ["Preview: the Current copy line differs from the earlier copy"] },
+    {
+      name: "an earlier owner statement dropped without a word",
+      copy: REPEAT_PREVIEW,
+      guide: swapLine(repeated, "Owner: Stewards are volunteers, so the desk opens only at set hours.", ""),
+      differences: ["Preview: the owner count differs from the guide's Owner paragraphs", 'Preview: "Owner: Stewards are volunteers, so the desk opens only at set hours." is neither kept nor named as superseded'],
+    },
+  ];
+
+  for (const { name, copy, guide, differences } of previewCases) {
+    test(`failure: ${name} is reported`, () => {
+      expect(previewDifferences(copy, earlier, guide)).toEqual(differences);
     });
   }
 });

@@ -57,7 +57,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | change a plan that is being built | plan-builder, in the building session: say what to change | the building session: say what to change |
 | fix a small bug | bugfix-loop, or the main session, such as Build: type `@fix-bug`, or say "fix bug" | the main session: type `@fix-bug`, or say "fix bug" |
 | set up quality gates in a project | quality-engineer | the main session with the quality-gates skill, so it can ask about the table |
-| write a product overview | product-analyst | the main session with the extract-product-overview skill, so it can ask its gap questions |
+| write or update a product overview | product-analyst | the main session with the extract-product-overview skill, so it can ask its gap questions and the update question |
 
 The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. The main session that loads the `fix-bug` skill, or the `bugfix-loop` agent in OpenCode, launches `bug-fixer` and `bug-fix-reviewer`. You start `quality-engineer`, `product-analyst`, `tech-writer`, and `ui-engineer` yourself, as the install table above shows. `plan-writer` may start `plan-researcher` for a plan's web research, as [Planning flow](planning.md) says, and you can start it yourself when you want a research note; no other planning agent launches it. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
 
@@ -81,3 +81,37 @@ The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agen
 | ui-engineer | subagent | no | none |
 
 Each tool has its own rules for whether a launched agent may launch more agents. [Agents in each tool](agents.md#launch-rules-in-each-tool) lists them.
+
+## Updating a product overview
+
+`extract-product-overview` 1.0.0 and the `product-analyst` persona write one file, `docs/product-overview.md`, and nothing else. They make no backup. This section says when a run may replace an existing overview, and how to move from version 0.1.0.
+
+**Replacing an existing overview.** A run replaces the file only in the skill's `approved` row. All of these must hold:
+
+1. You ask to update the product overview. Without that, a run that finds the file ends in the `no update asked` row.
+2. The run recognizes the current file and finds a place for everything in it. Each earlier owner statement is kept word for word, unless the preview names it as replaced, with the reason.
+3. The run shows the update preview: the current copy, what changes and why, the owner statements it keeps, and how the write works.
+4. You answer the preview with a plain yes, in the same session. A yes in your request, or one passed on by another agent, does not count; that run ends in the `no consent` row.
+5. Just before the write, the run reads the file again, and it is still the copy it previewed. If it changed, the run ends in the `changed original` row and writes nothing.
+
+So run updates where the run can ask you: in OpenCode, switch to `product-analyst`; in Claude Code and Grok Build, load the skill in the main session.
+
+**Keeping your own copy.** The run keeps no copy of the old text. When you want one, commit the file or copy it yourself before you answer yes. Git can restore the file only from a commit you made; uncommitted text has no other copy.
+
+**Which files can be updated.** A run recognizes two kinds of file:
+
+- an overview written by 0.1.0: its title ends in `: product overview`, the line `Written by extract-product-overview on <date>.` follows it, and its sections carry the fixed 0.1.0 titles, with at most three extra `What people can do: <area>` sections;
+- an overview written by 1.0.0 or later: it has the line `Product overview · format 1 · <date>` under the title.
+
+A file in neither format, or one that mixes both, ends in the `unrecognized` row. Earlier text with no clear author or place ends in the `unresolved` row. In both cases nothing is written; edit the file, or move it away, and run again. Version 0.1.0 may have left `docs/product-overview.previous.md`. Version 1.0.0 never opens, names, or removes that file. Delete it yourself when you no longer need it.
+
+**When another agent launches the persona.** A launched `product-analyst` cannot ask you anything. Neither can the persona in Claude Code and Grok Build: its prompt says it runs as a subagent and never asks. It lists every gap under Open questions and returns them in its reply. It may write a first overview when no file exists yet. It never replaces an existing overview: that run ends in the `no consent` row. To update, run in the main session as above.
+
+**Refreshing the skill and the persona together.** The persona's prompt and the skill must come from the same release. When they disagree, the run opens no product file and ends in the `conflict` row, whose next step is to refresh both. That happens when the persona loads an older skill copy that asks for a backup, a second file, slides, or a replacement on a yes from the request or another agent, and when an older persona prompt asks the new skill for one of those. Update the skill, then install the persona again with `--force`:
+
+```bash
+npx skills update
+curl -fsSL https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/scripts/agent-install.sh | sh -s -- --tool opencode --agent product-analyst --force
+```
+
+Swap `opencode` for your tool. `--force` replaces the installed persona file with the new one. To keep a model or effort you chose, pass it again with `--model <id> --effort <level>`; the installer keeps no other local change. When you edited the persona file by hand, copy your change before you run the installer, and add it again after.
