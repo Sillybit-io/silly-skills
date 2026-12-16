@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-16
+
 ### Added
 
 - `extract-product-overview` 0.1.0, a new `docs` skill: it writes one presentation-ready product overview from a repository's own evidence, at `docs/product-overview.md`. It finds the product documents first, labels every claim by its source, lists the open questions, and shapes each section as one slide. It updates an earlier overview in place only after a yes in that run and a backup it read back.
