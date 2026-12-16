@@ -1,5 +1,11 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  // A bare lint run then covers what the hook and CI cover; installed copies under git-ignored folders are not linted.
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
   "plugins": [
     {
       "path": "biome-plugin-aislop/presets/recommended",
