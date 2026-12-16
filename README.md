@@ -22,6 +22,12 @@ Install everything — all twenty-three skills. `--all` installs them into all a
 npx skills add Sillybit-io/silly-skills --all
 ```
 
+That installs skills only. To run a skill on its suggested model, install the personas too, as the second step. This example is for OpenCode; [Personas and suggested models](docs/personas.md) covers the other tools:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/scripts/agent-install.sh | sh -s -- --tool opencode --all
+```
+
 Install one skill by name:
 
 ```bash

@@ -4,16 +4,24 @@
  * no-evidence headline, and the handback lines; its Workflow must hold the
  * budget, a link to each reference file, and the five fixed update sentences.
  * The document in the example's "With skill" branch must follow every slide
- * rule of the document shape. Each check returns one line per difference, so
+ * rule of the document shape. The README must link the skill in a `docs` row
+ * and name the persona installer, and the suggested-model row in
+ * docs/personas.md must equal the skill's frontmatter. Each check returns one
+ * line per difference, so
  * a test can run it on a copy with one thing broken.
  */
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseFrontmatter } from "./validate.ts";
 
 const repo = join(import.meta.dir, "..", "..");
-const SKILL_DIR = join(repo, "skills", "docs", "extract-product-overview");
+const SKILL_NAME = "extract-product-overview";
+const SKILL_DIR = join(repo, "skills", "docs", SKILL_NAME);
 const SKILL = readFileSync(join(SKILL_DIR, "SKILL.md"), "utf8");
+const README = readFileSync(join(repo, "README.md"), "utf8");
+const PERSONAS = readFileSync(join(repo, "docs", "personas.md"), "utf8");
+const INSTALLER = "scripts/agent-install.sh";
 const EXAMPLES = readFileSync(join(SKILL_DIR, "examples.md"), "utf8");
 const REFERENCES = readdirSync(join(SKILL_DIR, "references"))
   .filter((name) => name.endsWith(".md"))
@@ -254,6 +262,50 @@ function slideText(doc: string, title: string, next: string): string {
   const end = doc.indexOf(`## ${next}\n`, start);
   return doc.slice(start, end);
 }
+
+/** The trimmed cells of each table row in `text` whose first cell matches `first`. */
+function rows(text: string, first: (cell: string) => boolean): string[][] {
+  return text
+    .split("\n")
+    .filter((line) => line.startsWith("|"))
+    .map((line) =>
+      line
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
+        .map((cell) => cell.trim().replaceAll("`", "")),
+    )
+    .filter((cells) => first(cells[0] ?? ""));
+}
+
+/** Returns one line per difference between the README, the personas guide, and the skill. */
+function catalogueDifferences(readme: string, personas: string): string[] {
+  const differences: string[] = [];
+  const target = `skills/docs/${SKILL_NAME}/SKILL.md`;
+  const skillRow = rows(section(readme, "Skills"), (cell) => cell === "docs").find((cells) => cells[1] === `[${SKILL_NAME}](${target})`);
+  if (skillRow === undefined) differences.push(`README: no docs row in the Skills table links ${SKILL_NAME} to ${target}`);
+  if (!section(readme, "Install").includes(INSTALLER)) differences.push(`README: the Install section does not name ${INSTALLER}`);
+  const metadata = parseFrontmatter(SKILL.split(/\r?\n/)).nested.metadata ?? {};
+  const expected = [metadata["suggested-model"] ?? "none", metadata["suggested-effort"] ?? "none set"];
+  const modelRow = rows(section(personas, "Running a skill on its suggested model"), (cell) => cell === SKILL_NAME)[0];
+  if (modelRow === undefined) differences.push(`${SKILL_NAME}: no suggested-model row in docs/personas.md`);
+  else if (modelRow.slice(1, 3).join(" ") !== expected.join(" ")) differences.push(`${SKILL_NAME}: docs/personas.md says ${modelRow.slice(1, 3).join(" ")}, not ${expected.join(" ")}`);
+  return differences;
+}
+
+describe("extract-product-overview: the README and the personas guide", () => {
+  test("happy: the README links the skill and names the persona installer, and the guide's row equals the frontmatter", () => {
+    expect(catalogueDifferences(README, PERSONAS)).toEqual([]);
+  });
+
+  test("failure: a guide without the suggested-model row is reported", () => {
+    const copy = PERSONAS.split("\n")
+      .filter((line) => !line.startsWith(`| ${SKILL_NAME} |`))
+      .join("\n");
+    expect(copy).not.toBe(PERSONAS);
+    expect(catalogueDifferences(README, copy)).toEqual([`${SKILL_NAME}: no suggested-model row in docs/personas.md`]);
+  });
+});
 
 describe("extract-product-overview: the skill's Output format and Workflow", () => {
   test("happy: the shipped skill holds the titles, labels, headline, handback lines, budget, links, and update sentences", () => {
