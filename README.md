@@ -3,7 +3,7 @@
 [![CI](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Sillybit-io/silly-skills/badge)](https://scorecard.dev/viewer/?uri=github.com/Sillybit-io/silly-skills)
 ![License: CC BY-ND 4.0](https://img.shields.io/badge/license-CC%20BY--ND%204.0-lightgrey)
-![Skills: 22](https://img.shields.io/badge/skills-22-blue)
+![Skills: 23](https://img.shields.io/badge/skills-23-blue)
 ![Agents: 13](https://img.shields.io/badge/agents-13-blue)
 
 AI skills for work quality, review, speed, and standardization. Each skill is a `SKILL.md` file that runs unchanged in Claude Code, Grok Build (formerly Cursor), and OpenCode, so it works the same way every time, for everyone on the team. A skill that recommends a model also has a persona under `agents/` for each of the three tools.
@@ -16,7 +16,7 @@ Free to use, including commercially, with attribution. Source-available under CC
 
 Skills are installed with the [`skills`](https://www.npmjs.com/package/skills) CLI. No clone, no build step.
 
-Install everything — all twenty-two skills. `--all` installs them into all agents, without prompts:
+Install everything — all twenty-three skills. `--all` installs them into all agents, without prompts:
 
 ```bash
 npx skills add Sillybit-io/silly-skills --all
@@ -53,6 +53,7 @@ npx skills remove ai-review
 | --- | --- | --- |
 | ai-health | [ai-audit](skills/ai-health/ai-audit/SKILL.md) | Read-only audit of every AI surface in a project — embedded prompts, skill files, agent configs, tool and MCP descriptions, model IDs — scored by severity into one report file. |
 | docs | [doc-cleanup](skills/docs/doc-cleanup/SKILL.md) | Checks every command, path, script name, and environment variable in the docs against the real repository, fixes what is provably stale, then rewrites the prose in simple English. |
+| docs | [extract-product-overview](skills/docs/extract-product-overview/SKILL.md) | Writes one presentation-ready product overview from a repository: what the product is, who it serves, what people can do with it, and its principles, with no code detail. It builds on the product documents it finds, labels every claim by its source, and lists the questions only you can answer. |
 | docs | [tech-writing](skills/docs/tech-writing/SKILL.md) | Writes a new README, how-to, reference page, or decision record from repository facts, naming the reader and their next action before it writes a word of prose. |
 | engineering | [bug-fix-review](skills/engineering/bug-fix-review/SKILL.md) | Checks one local bug-fix commit in a fresh read-only session: the committed test must be the one you approved, by SHA-256, and the diff, the test, and the note must fix the reported bug. Returns PASS, CHANGES NEEDED, or INCOMPLETE for that exact commit. |
 | engineering | [fix-bug](skills/engineering/fix-bug/SKILL.md) | Diagnoses one small bug with a regression test that fails for the reported reason and a named cause, asks you once, then commits only the fix, the test, and a short bug note on a local fix branch for a fresh reviewer to check. Nothing is pushed. |
