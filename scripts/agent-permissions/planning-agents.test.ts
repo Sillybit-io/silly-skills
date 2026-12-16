@@ -46,15 +46,16 @@ const EXPECTED_DELEGATES: Record<Persona, Persona[]> = {
 
 // The Launch table: for each directory under agents/, its OpenCode mode and
 // the exact set of agents it may launch. The six planning rows are the
-// fixtures above; bug-fixer, bug-fix-reviewer, quality-engineer, tech-writer,
-// ui-engineer, and plan-researcher launch no agent, and no row launches
-// plan-researcher.
+// fixtures above; bugfix-loop launches only bug-fixer and bug-fix-reviewer;
+// bug-fixer, bug-fix-reviewer, quality-engineer, tech-writer, ui-engineer,
+// and plan-researcher launch no agent, and no row launches plan-researcher.
 type LaunchRow = { mode: string; launches: readonly string[] };
 
 const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>([
   ...PERSONAS.map((persona): [string, LaunchRow] => [persona, { mode: EXPECTED_MODE[persona], launches: EXPECTED_DELEGATES[persona] }]),
   ["bug-fixer", { mode: "subagent", launches: [] }],
   ["bug-fix-reviewer", { mode: "subagent", launches: [] }],
+  ["bugfix-loop", { mode: "primary", launches: ["bug-fixer", "bug-fix-reviewer"] }],
   ["quality-engineer", { mode: "all", launches: [] }],
   ["tech-writer", { mode: "subagent", launches: [] }],
   ["ui-engineer", { mode: "subagent", launches: [] }],
@@ -719,6 +720,130 @@ describe("plan-researcher: web reading and one note under docs/plans/research/",
       expect(launchTableDifferences(root, "plan-writer", "launch")).toEqual(["plan-writer: subagent plan-researcher is allow, not deny"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+/** bugfix-loop's OpenCode rules, in order, as `action resource effect`. */
+const BUGFIX_LOOP_RULES: readonly string[] = [
+  "* * deny",
+  "read * allow",
+  "read *.env deny",
+  "read *.env.* deny",
+  "read *.env.example allow",
+  "grep * allow",
+  "glob * allow",
+  "question * allow",
+  "skill * deny",
+  "skill fix-bug allow",
+  "shell * ask",
+  "subagent * deny",
+  "subagent bug-fixer allow",
+  "subagent bug-fix-reviewer allow",
+];
+
+/** What bugfix-loop's rules must decide: each action, a sample resource, and
+ * the effect. The three shell commands write a file, so no allow may cover
+ * them; they are only given to the matcher as strings, never run. */
+const BUGFIX_LOOP_EFFECTS: readonly (readonly [string, string, string])[] = [
+  ["read", "src/app.ts", "allow"],
+  ["read", ".env", "deny"],
+  ["read", "config/.env.local", "deny"],
+  ["read", "config/.env.example", "allow"],
+  ["grep", "*", "allow"],
+  ["glob", "*", "allow"],
+  ["question", "*", "allow"],
+  ["skill", "fix-bug", "allow"],
+  ["skill", "plan-loop", "deny"],
+  ["shell", "git status > report.txt", "ask"],
+  ["shell", "git rev-parse HEAD > report.txt", "ask"],
+  ["shell", "git log -1 --output=report.txt", "ask"],
+  ["edit", "src/app.ts", "deny"],
+  ["subagent", "bug-fixer", "allow"],
+  ["subagent", "bug-fix-reviewer", "allow"],
+  ["subagent", "general", "deny"],
+  ["subagent", "bugfix-loop", "deny"],
+  ["subagent", "plan-writer", "deny"],
+  ["webfetch", "https://example.com/", "deny"],
+  ["execute", "*", "deny"],
+  ["camofox_create_tab", "*", "deny"],
+];
+
+/** Checks bugfix-loop's OpenCode rules: the first rule denies every action,
+ * there is exactly one `shell` rule and no `edit` rule, and each row of
+ * BUGFIX_LOOP_EFFECTS resolves to its effect, the denied tools even after a
+ * global grant of them. Returns one line per difference; an empty list means
+ * the rules hold. */
+function bugfixLoopDifferences(rules: readonly Rule[]): string[] {
+  const differences: string[] = [];
+  const first = rules[0];
+  if (first?.action !== "*" || first.resource !== "*" || first.effect !== "deny") differences.push("the first rule is not a deny on every action");
+  const shellRules = rules.filter((r) => r.action === "shell").length;
+  if (shellRules !== 1) differences.push(`${shellRules} shell rules, not 1`);
+  if (rules.some((r) => r.action === "edit")) differences.push("an edit rule is present");
+  const grant = ["webfetch", "execute", "camofox_create_tab"].map((action) => ({ action, resource: "*", effect: "allow" }));
+  for (const [action, resource, expected] of BUGFIX_LOOP_EFFECTS) {
+    const actual = effect(rules, action, resource, grant);
+    if (actual !== expected) differences.push(`${action} ${resource} is ${actual}, not ${expected}`);
+  }
+  return differences;
+}
+
+describe("bugfix-loop: fix-bug's parent, with no edit and every shell command asked", () => {
+  const rulesOf = () => frontmatterOf("bugfix-loop", "opencode.md").permissions;
+  const flip = (effectName: string) => (effectName === "allow" ? "deny" : "allow");
+
+  test("the rules are the listed ones, in order, and decide every row of the table", () => {
+    const rules = rulesOf();
+    expect(rules.map((r) => `${r.action} ${r.resource} ${r.effect}`)).toEqual([...BUGFIX_LOOP_RULES]);
+    expect(bugfixLoopDifferences(rules)).toEqual([]);
+    expect(launchTableDifferences(join(repo, "agents"), "bugfix-loop", "launch")).toEqual([]);
+  });
+
+  // One breaking copy per rule: the copy turns that rule's effect over (ask
+  // becomes allow), and the check names what changed.
+  const BREAKS: readonly (readonly string[])[] = [
+    ["the first rule is not a deny on every action", "edit src/app.ts is allow, not deny", "webfetch https://example.com/ is allow, not deny", "execute * is allow, not deny", "camofox_create_tab * is allow, not deny"],
+    ["read src/app.ts is deny, not allow"],
+    ["read .env is allow, not deny"],
+    ["read config/.env.local is allow, not deny"],
+    ["read config/.env.example is deny, not allow"],
+    ["grep * is deny, not allow"],
+    ["glob * is deny, not allow"],
+    ["question * is deny, not allow"],
+    ["skill plan-loop is allow, not deny"],
+    ["skill fix-bug is deny, not allow"],
+    ["shell git status > report.txt is allow, not ask", "shell git rev-parse HEAD > report.txt is allow, not ask", "shell git log -1 --output=report.txt is allow, not ask"],
+    ["subagent general is allow, not deny", "subagent bugfix-loop is allow, not deny", "subagent plan-writer is allow, not deny"],
+    ["subagent bug-fixer is deny, not allow"],
+    ["subagent bug-fix-reviewer is deny, not allow"],
+  ];
+
+  test("a copy with any one rule turned over is reported", () => {
+    const rules = rulesOf();
+    expect(BREAKS).toHaveLength(rules.length);
+    rules.forEach((rule, at) => {
+      const copy = rules.map((r, i) => (i === at ? { ...r, effect: flip(r.effect) } : r));
+      const name = `${rule.action} ${rule.resource} ${rule.effect}`;
+      expect({ name, differences: bugfixLoopDifferences(copy) }).toEqual({ name, differences: [...(BREAKS[at] ?? [])] });
+    });
+  });
+
+  test("a copy with an edit grant, a shell allow, or a third launch is reported", () => {
+    const rules = rulesOf();
+    const added = (rule: Rule) => bugfixLoopDifferences([...rules, rule]);
+    expect(added({ action: "edit", resource: "*", effect: "allow" })).toEqual(["an edit rule is present", "edit src/app.ts is allow, not deny"]);
+    expect(added({ action: "shell", resource: "git *", effect: "allow" })).toEqual(["2 shell rules, not 1", "shell git status > report.txt is allow, not ask", "shell git rev-parse HEAD > report.txt is allow, not ask", "shell git log -1 --output=report.txt is allow, not ask"]);
+    expect(added({ action: "subagent", resource: "plan-writer", effect: "allow" })).toEqual(["subagent plan-writer is allow, not deny"]);
+  });
+
+  test("the Claude Code and Grok Build files hold the parent's tools, readonly, and the child's one reply", () => {
+    const tools = (frontmatterOf("bugfix-loop", "claude-code.md").top.tools ?? "").split(",").map((t) => t.trim());
+    expect(tools).toEqual(["Read", "Grep", "Glob", "Bash", "Skill", "Agent"]);
+    expect(frontmatterOf("bugfix-loop", "grok-build.md").top.readonly).toBe("true");
+    for (const file of AGENT_WRAPPERS) {
+      const holds = readWrapper("bugfix-loop", file).includes("`FIX-BUG: INCOMPLETE (the owner's own session");
+      expect({ file, holds }).toEqual({ file, holds: true });
     }
   });
 });

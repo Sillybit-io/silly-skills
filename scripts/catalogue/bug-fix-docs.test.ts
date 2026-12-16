@@ -386,7 +386,7 @@ describe("bug-fix docs: QA", () => {
     expect(README).toContain(right);
     const copy = README.replace(right, "[bug-fix-review](skills/engineering/fix-bug/SKILL.md)");
     expect(copy).not.toBe(README);
-    expect(skillLinkDifferences(copy)).toEqual(["bug-fix-reviewer: the bug-fix-review link opens skills/engineering/fix-bug/SKILL.md, the fix-bug skill of bug-fixer"]);
+    expect(skillLinkDifferences(copy)).toEqual(["bug-fix-reviewer: the bug-fix-review link opens skills/engineering/fix-bug/SKILL.md, the fix-bug skill of bug-fixer, bugfix-loop"]);
   });
 
   test("failure: a start row that sends OpenCode to bug-fixer is reported", () => {

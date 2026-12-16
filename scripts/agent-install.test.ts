@@ -443,7 +443,7 @@ describe("agent-install.sh grok-build and the deprecated cursor name", () => {
   test("every shipped grok-build.md reads the first of its three skill paths that exists and stops on a malformed copy", () => {
     const agents = join(import.meta.dir, "..", "agents");
     const personas = readdirSync(agents).sort();
-    expect(personas).toHaveLength(12);
+    expect(personas).toHaveLength(13);
     for (const persona of personas) {
       const skill = readFileSync(join(agents, persona, "skill"), "utf8").trim();
       const body = readFileSync(join(agents, persona, "grok-build.md"), "utf8");
