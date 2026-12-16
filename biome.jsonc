@@ -1,5 +1,6 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "plugins": ["biome-plugin-aislop/presets/recommended"],
   "formatter": {
     "indentStyle": "space",
     "indentWidth": 2,
