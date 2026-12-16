@@ -4,7 +4,9 @@
  * no-evidence headline, and the handback lines; its Workflow must hold the
  * budget, a link to each reference file, and the five fixed update sentences.
  * The document in the example's "With skill" branch must follow every slide
- * rule of the document shape. The README must link the skill in a `docs` row
+ * rule of the document shape, on every line of every slide: one headline,
+ * bullets, list-item notes, and no path-shaped word or stack name outside the
+ * Sources notes. The README must link the skill in a `docs` row
  * and name the persona installer, and the suggested-model row in
  * docs/personas.md must equal the skill's frontmatter. Each check returns one
  * line per difference, so
@@ -47,6 +49,15 @@ const UPDATE_SENTENCES = [
 ] as const;
 const MARKER = /^Written by extract-product-overview on \d{4}-\d{2}-\d{2}\.$/;
 const FILE_NAME = /^[\w.-]*\w\.(?:md|mdx|txt|ts|tsx|js|jsx|mjs|cjs|json|jsonc|ya?ml|toml|py|rb|go|rs|sh|html|css|sql|lock)$/i;
+/** Framework, runtime, language, and data-store names that mark code-level
+ * detail. Matched as whole words, case-sensitive, so plain English words stay out. */
+const STACK_NAMES = new Set(
+  "React Vue Angular Svelte Next.js Nuxt Remix Django Flask FastAPI Rails Laravel Symfony Node.js Deno Bun TypeScript JavaScript Python Ruby PHP Java Kotlin Golang Elixir Phoenix PostgreSQL Postgres MySQL SQLite MongoDB Redis GraphQL Prisma Drizzle Docker Kubernetes Tailwind Vite Webpack Elysia TanStack Expo SwiftUI".split(
+    " ",
+  ),
+);
+const NOTE_FRAME = new Set(["> Notes:", ">", "> Basis:"]);
+const LIST_ITEM = /^> (?:- |\d+\. )/;
 
 /** The text of one `## <heading>` section, up to the next H2 outside a
  * fenced block. */
@@ -140,6 +151,15 @@ function pathShaped(word: string): boolean {
   return /[\w-]\/[\w.-]/.test(bare) || FILE_NAME.test(bare);
 }
 
+/** The stack name a word holds, if any. */
+function stackName(word: string): string | undefined {
+  const bare = word
+    .replace(/^[`"'([]+/, "")
+    .replace(/[`"')\],;:!?]+$/, "")
+    .replace(/\.$/, "");
+  return STACK_NAMES.has(bare) ? bare : undefined;
+}
+
 /** The section order, with up to three repeats of "What people can do". */
 function orderDifferences(titles: string[]): string[] {
   const differences: string[] = [];
@@ -219,6 +239,11 @@ function slideDifferences(slide: Slide, questions: string[]): string[] {
   const headline = /^\*\*(.+)\*\*$/.exec(filled[0] ?? "")?.[1];
   if (headline === undefined) differences.push(`${title}: no bold headline`);
   else if ((headline.match(/[.!?](?=\s|$)/g) ?? []).length !== 1) differences.push(`${title}: the headline is not one sentence`);
+  for (const line of filled.slice(1)) {
+    if (line.startsWith("- ") || line.startsWith(">")) continue;
+    if (/^\*\*.+\*\*$/.test(line)) differences.push(`${title}: more than one headline`);
+    else differences.push(`${title}: text outside the headline, bullets, and notes`);
+  }
   const bullets = filled.filter((line) => line.startsWith("- "));
   if (bullets.length > MAX_BULLETS) differences.push(`${title}: ${bullets.length} bullets, more than ${MAX_BULLETS}`);
   bullets.forEach((bullet, i) => {
@@ -226,12 +251,17 @@ function slideDifferences(slide: Slide, questions: string[]): string[] {
   });
   const notes = filled.filter((line) => line.startsWith(">"));
   if (notes[0] !== "> Notes:") differences.push(`${title}: no notes block`);
+  for (const line of notes) {
+    if (!NOTE_FRAME.has(line) && !LIST_ITEM.test(line)) differences.push(`${title}: note text that is not a list item`);
+  }
   const basisAt = notes.indexOf("> Basis:");
-  const claims = (basisAt === -1 ? notes : notes.slice(0, basisAt)).filter((line) => /^> (?:- |\d+\. )/.test(line));
+  const claims = (basisAt === -1 ? notes : notes.slice(0, basisAt)).filter((line) => LIST_ITEM.test(line));
   const basis = basisAt === -1 ? undefined : notes.slice(basisAt + 1).filter((line) => line.startsWith("> - "));
   for (const line of title === SOURCES ? filled.filter((line) => !line.startsWith(">")) : filled) {
     for (const word of line.split(/\s+/)) {
       if (pathShaped(word)) differences.push(`${title}: path-shaped word ${word}`);
+      const name = stackName(word);
+      if (name !== undefined) differences.push(`${title}: stack name ${name}`);
     }
   }
   const base = title.startsWith(`${REPEATED}: `) ? REPEATED : title;
@@ -383,6 +413,26 @@ describe("extract-product-overview: the example document's shape", () => {
       name: "a path-shaped word",
       copy: doc.replace("Each skill is one instruction file that an AI agent loads and follows", "Each skill is one SKILL.md file that an AI agent loads and follows"),
       differences: ["The product in one sentence: path-shaped word SKILL.md"],
+    },
+    {
+      name: "a second bold headline",
+      copy: doc.replace("**AI agent work changes from run to run, and open-ended runs waste effort.**", "**A second headline.**\n\n**AI agent work changes from run to run, and open-ended runs waste effort.**"),
+      differences: ["The problem: more than one headline"],
+    },
+    {
+      name: "loose text between the bullets and the notes",
+      copy: doc.replace("- A persona runs a skill on the model that skill suggests\n", "- A persona runs a skill on the model that skill suggests\n\nThere are hundreds of skills.\n"),
+      differences: ["The product in one sentence: text outside the headline, bullets, and notes"],
+    },
+    {
+      name: "an unlabelled note claim outside a list item",
+      copy: doc.replace("> Notes:\n>\n> - Each skill works", "> Notes:\n>\n> There are hundreds of skills.\n> - Each skill works"),
+      differences: ["The product in one sentence: note text that is not a list item"],
+    },
+    {
+      name: "a stack name",
+      copy: doc.replace("- Skills cover work quality, review, speed, and standardization\n", "- The catalogue uses Django\n"),
+      differences: ["The product in one sentence: stack name Django"],
     },
   ];
 
