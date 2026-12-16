@@ -4485,7 +4485,7 @@ describe("skeleton and grammar commands", () => {
     expect(t0.fields.Commit).toBe("yes — `docs(plans): add demo plan`");
     const template = text.slice(text.indexOf("### T1 — Title\n"), text.indexOf("\n## Final verification wave\n")).trim().split("\n").slice(2);
     expect(template).toEqual(["- [ ] Open", ...TODO_FIELDS.flatMap((f) => (f === "Closes gap" ? [f, "Serves"] : [f])).map((f) => `- ${f}:`)]);
-    expect(text.endsWith("| Gap | Closed by | Proof |\n| --- | --- | --- |\n\n<!-- todo: success criteria -->\n")).toBe(true);
+    expect(text).toEndWith("| Gap | Closed by | Proof |\n| --- | --- | --- |\n\n<!-- todo: success criteria -->\n");
   });
 
   test("a second call with the same slug creates a directory that ends in -2 and leaves the first byte-identical", () => {
@@ -4601,7 +4601,7 @@ describe("skeleton and grammar commands", () => {
     copyFileSync(bundled, alone);
     const grammar = spawnSync("bun", [alone, "--grammar"], { encoding: "utf8" });
     expect(grammar.status).toBe(2);
-    expect(grammar.stdout.startsWith("error: cannot read ")).toBe(true);
+    expect(grammar.stdout).toStartWith("error: cannot read ");
     const root = makeProject();
     writePlan(root, planText(root));
     const checked = spawnSync("bun", [alone, PLAN, "--root", root, "--json"], { encoding: "utf8" });
@@ -5301,7 +5301,7 @@ describe("record-receipt", () => {
       editT1(root);
       expect(call(root, "T1", "pass", ...CHECKS).code).toBe(0);
       const text = read(root, BUILD);
-      expect(text.startsWith(kept)).toBe(true);
+      expect(text).toStartWith(kept);
       expect(text.slice(kept.length)).toMatch(/^\n\n```json\n\{"receipts":\[\{"seq":2,[^\n]*\}\]\}\n```\n$/);
     }
   });
@@ -6219,7 +6219,7 @@ describe("parallel waves", () => {
     expect(p.status).toBe(0);
     const folder = join(root, ".git/silly-skills/plan-builds/run/wave/T2");
     const digest = todoDigest(parsePlan(read(root, PLAN)).todos.find((t) => t.id === "T2") as Todo);
-    expect(p.stdout.startsWith(plain.stdout.trimEnd())).toBe(true);
+    expect(p.stdout).toStartWith(plain.stdout.trimEnd());
     const rules = p.stdout.slice(plain.stdout.trimEnd().length);
     expect(rules).toContain("Slot rules for T2. They override the ordinary todo child rules:");
     expect(rules).toContain(`in the slot, \`${slot}\`, never in the main checkout`);

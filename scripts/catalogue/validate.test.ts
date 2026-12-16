@@ -232,7 +232,7 @@ describe("validate", () => {
     expect(finding).toBeDefined();
     // The wrong footer is the correct footer minus its trailing period, so a
     // substring or prefix check would have passed here.
-    expect(FOOTER.startsWith(FOOTER.replace(/\.$/, ""))).toBe(true);
+    expect(FOOTER).toStartWith(FOOTER.replace(/\.$/, ""));
   });
 
   test("a skill with no examples.md at all fails with MISSING_EXAMPLES", () => {

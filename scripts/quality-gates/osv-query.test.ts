@@ -121,7 +121,7 @@ describe("osv-query.ts", () => {
     const server = serve(() => Response.json({ code: 14, message: "unavailable" }, { status: 503 }));
     const { exit, stdout } = await runScript(["left-pad", "1.3.0", "--endpoint", server.url]);
     expect(exit).toBe(2);
-    expect(stdout.startsWith("error left-pad@1.3.0:")).toBe(true);
+    expect(stdout).toStartWith("error left-pad@1.3.0:");
   });
 
   test("a page token is followed, and a clean last page is clean", async () => {
@@ -136,14 +136,14 @@ describe("osv-query.ts", () => {
     const server = serve((_body, index) => Response.json({ next_page_token: `p${index}` }));
     const { exit, stdout } = await runScript(["left-pad", "1.3.0", "--endpoint", server.url]);
     expect(exit).toBe(2);
-    expect(stdout.startsWith("error ")).toBe(true);
+    expect(stdout).toStartWith("error ");
     expect(server.requests.length).toBe(MAX_PAGE_REQUESTS + 1);
   });
 
   test("a request that cannot connect exits 2", async () => {
     const { exit, stdout } = await runScript(["left-pad", "1.3.0", "--endpoint", "http://127.0.0.1:1/"]);
     expect(exit).toBe(2);
-    expect(stdout.startsWith("error left-pad@1.3.0:")).toBe(true);
+    expect(stdout).toStartWith("error left-pad@1.3.0:");
   });
 
   test("a missing argument exits 2", async () => {

@@ -95,7 +95,7 @@ describe("slop-scan", () => {
   test("--help prints the usage and exits 0", () => {
     const p = spawnSync("bun", [SCAN, "--help"], { encoding: "utf8" });
     expect(p.status).toBe(0);
-    expect(p.stdout.startsWith("Usage: slop-scan")).toBe(true);
+    expect(p.stdout).toStartWith("Usage: slop-scan");
   });
 
   test("a clean change prints one line", () => {
@@ -154,7 +154,7 @@ describe("slop-scan", () => {
     const r = scan(root, "--message", "release candidate");
     expect(r.code).toBe(0);
     expect(r.out.length).toBe(1);
-    expect(r.out[0].startsWith("slop: not run — ")).toBe(true);
+    expect(r.out[0]).toStartWith("slop: not run — ");
     expect(scan(root, "--diff").code).toBe(2);
   });
 
@@ -534,10 +534,9 @@ describe("slop-scan finds every added line of a hunk", () => {
 });
 
 describe("slop-scan tells string text from code", () => {
-  const P = PRINT;
   test("text inside a string that spans lines is no code and no comment", () => {
     const { root } = project({ "src/app.ts": text(...APP), "tool.py": "x = 1\n", "main.go": text("package main"), "app.swift": text("let a = 1"), "lib.rs": text("fn main() {}") });
-    put(root, "src/app.ts", text(...APP, "export const help = `", `  ${P}(value)`, "  // Added validation", "  debugger;", "`;", `export const quoted = 'it\\'s ${P}(x)';`));
+    put(root, "src/app.ts", text(...APP, "export const help = `", `  ${PRINT}(value)`, "  // Added validation", "  debugger;", "`;", `export const quoted = 'it\\'s ${PRINT}(x)';`));
     put(root, "tool.py", text("x = 1", 'HELP = """', "print(x)", "# Added validation", '"""', "NAME = f'{{print(x)}}'"));
     put(root, "main.go", text("package main", "", "var help = `", "fmt.Println(x)", "`"));
     put(root, "app.swift", text("let a = 1", 'let help = """', "print(x)", '"""'));
@@ -547,7 +546,7 @@ describe("slop-scan tells string text from code", () => {
 
   test("code interpolated into a string is code, on its line or across lines", () => {
     const { root } = project({ "src/app.ts": text(...APP), "tool.py": "x = 1\n", "app.swift": text("let a = 1"), "lib.rs": text("fn main() {}") });
-    put(root, "src/app.ts", text(...APP, `export const a = \`\${${P}(1)}\`;`, "export const b = `x ${", `  ${P}(2)`, "} y`;", `export const c = \`\${\`\${${P}(3)}\`}\`;`));
+    put(root, "src/app.ts", text(...APP, `export const a = \`\${${PRINT}(1)}\`;`, "export const b = `x ${", `  ${PRINT}(2)`, "} y`;", `export const c = \`\${\`\${${PRINT}(3)}\`}\`;`));
     put(root, "tool.py", text("x = 1", "NAME = f'{print(x)}'"));
     put(root, "app.swift", text("let a = 1", 'let s = "\\(debugPrint(a))"'));
     put(root, "lib.rs", text("fn main() {}", "fn f<'a>(x: &'a str) { let q = '\"'; println!(\"{}\", x); }"));
@@ -664,7 +663,7 @@ describe("slop-scan chained to git commit", () => {
     put(root, "src/app.ts", text(...APP, "export const a = 1;"));
     const r = chain(root, "feat(app): add a value");
     expect([r.code, r.moved]).toEqual([0, true]);
-    expect(r.out.startsWith("slop: not run — ")).toBe(true);
+    expect(r.out).toStartWith("slop: not run — ");
   });
 
   test("a clean scan in front of a failing pre-commit hook exits with git's status", () => {

@@ -1107,7 +1107,9 @@ test.each([
     // Only the no-follow checkout walk can see this link: the base has no `test` entry and status hides ignored paths.
     symlinkSync("src", parent);
     expect(f.git("check-ignore", "--", "test").trim()).toBe("test");
-    expect(readTree(f, f.base)?.has(Buffer.from("test").toString("hex"))).toBe(false);
+    const baseTree = readTree(f, f.base);
+    if (baseTree === undefined) throw new Error("the base commit has no readable tree");
+    expect([...baseTree.keys()]).not.toContain(Buffer.from("test").toString("hex"));
   }
   const snapshot = () => ({
     head: f.git("rev-parse", "HEAD").trim(),
@@ -1207,7 +1209,9 @@ test("boundary selection review refuses the index's omitted empty sibling before
   expect(weakened.entry).toBe(intact.entry);
   expect(weakened.f.base).toBe(intact.f.base);
   expect(weakened.result.message).toBe("FIX-BUG: APPROVAL NEEDED");
-  expect(weakened.f.red?.tree.has(weakened.key)).toBe(false);
+  const weakenedRed = weakened.f.red;
+  if (weakenedRed === undefined) throw new Error("the weakened run sealed no red run");
+  expect([...weakenedRed.tree.keys()]).not.toContain(weakened.key);
   expect(weakened.f.viewRuns[0]).toMatchObject({ invoked: true, recorded: true, exit: 1 });
   traceViews("review omitted empty sibling: intact and one-step mutation", weakened.f.viewRuns, {
     baseEntry: intact.entry,

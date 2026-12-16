@@ -93,7 +93,7 @@ describe("wave-slots prepare", () => {
     const paths = r.json?.slots.map((s) => s.path) ?? [];
     expect(paths).toEqual([join(runDir(root), "slots/1"), join(runDir(root), "slots/2")]);
     for (const p of paths) {
-      expect(p.startsWith(`${gitDir(root)}/`)).toBe(true);
+      expect(p).toStartWith(`${gitDir(root)}/`);
       expect(worktrees(root)).toContain(`worktree ${p}\n`);
       expect(git(p, "rev-parse", "HEAD")).toBe(git(root, "rev-parse", "HEAD"));
     }
