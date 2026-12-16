@@ -1,8 +1,7 @@
 /**
- * Tests for the catalogue validator, scripts/catalogue/validate.ts, and its
- * public entry, scripts/validate.ts, which only forwards to it. The CLI tests
- * run that public entry; the real-repository tests read the checkout two
- * levels up.
+ * Tests for the catalogue validator and its public entry, which only forwards
+ * to it. The CLI tests run that public entry; the real-repository tests read
+ * the checkout two levels up.
  *
  * Every fixture is generated at test run time inside a fresh temp directory and
  * removed afterwards. Nothing is committed to the repository.
@@ -124,25 +123,26 @@ function writeSkill(root: string, category: string, dirName: string, overrides: 
 /**
  * Writes agents/<dirName>/{skill,claude-code.md,opencode.md,grok-build.md}.
  * "missing-all" writes none. "missing-one" omits grok-build.md. "wrong-name" gives
- * claude-code.md's `name` a value other than the persona folder.
+ * claude-code.md's `name` a value other than the persona folder. `skillName`
+ * defaults to the persona folder; pass it to make a second persona for one skill.
  */
-function writeAgentWrappers(root: string, _category: string, dirName: string, mode: AgentWrapperMode): void {
+function writeAgentWrappers(root: string, _category: string, dirName: string, mode: AgentWrapperMode, skillName: string = dirName): void {
   if (mode === "missing-all") return;
 
   const agentsDir = join(root, "agents", dirName);
   mkdirSync(agentsDir, { recursive: true });
-  writeFileSync(join(agentsDir, "skill"), `${dirName}\n`, "utf8");
+  writeFileSync(join(agentsDir, "skill"), `${skillName}\n`, "utf8");
 
   const claudeCodeName = mode === "wrong-name" ? "some-other-name" : dirName;
   const modelLine = mode === "no-model" ? "" : "model: opus\n";
   const openCodeModelLine = mode === "no-model" ? "" : "model: openai/gpt-6-astra\n";
   const cursorModelLine = mode === "no-model" ? "" : "model: gpt-6-astra[effort=max]\n";
-  const body = `\nLoad the ${dirName} skill.\n`;
+  const body = `\nLoad the ${skillName} skill.\n`;
 
-  writeFileSync(join(agentsDir, "claude-code.md"), `---\nname: ${claudeCodeName}\ndescription: Runs the ${dirName} skill.\n${modelLine}tools: Read, Skill\n---${body}`, "utf8");
-  writeFileSync(join(agentsDir, "opencode.md"), ["---", `description: Runs the ${dirName} skill.`, "mode: subagent", openCodeModelLine.trimEnd(), "permissions:", "  - action: read", '    resource: "*"', "    effect: allow", "---", body].join("\n"), "utf8");
+  writeFileSync(join(agentsDir, "claude-code.md"), `---\nname: ${claudeCodeName}\ndescription: Runs the ${skillName} skill.\n${modelLine}tools: Read, Skill\n---${body}`, "utf8");
+  writeFileSync(join(agentsDir, "opencode.md"), ["---", `description: Runs the ${skillName} skill.`, "mode: subagent", openCodeModelLine.trimEnd(), "permissions:", "  - action: read", '    resource: "*"', "    effect: allow", "---", body].join("\n"), "utf8");
   if (mode !== "missing-one") {
-    writeFileSync(join(agentsDir, "grok-build.md"), `---\nname: ${dirName}\ndescription: Runs the ${dirName} skill.\n${cursorModelLine}readonly: false\n---${body}`, "utf8");
+    writeFileSync(join(agentsDir, "grok-build.md"), `---\nname: ${dirName}\ndescription: Runs the ${skillName} skill.\n${cursorModelLine}readonly: false\n---${body}`, "utf8");
   }
 }
 
@@ -232,7 +232,7 @@ describe("validate", () => {
     expect(finding).toBeDefined();
     // The wrong footer is the correct footer minus its trailing period, so a
     // substring or prefix check would have passed here.
-    expect(FOOTER.startsWith(FOOTER.replace(/\.$/, ""))).toBe(true);
+    expect(FOOTER).toStartWith(FOOTER.replace(/\.$/, ""));
   });
 
   test("a skill with no examples.md at all fails with MISSING_EXAMPLES", () => {
@@ -600,7 +600,22 @@ describe("validate", () => {
     const findings = result.errors.filter((error) => error.code === "AGENT_WRAPPERS");
     expect(findings).toHaveLength(1);
     expect(findings[0]?.file).toBe("skills/planning/plan-writer/SKILL.md");
-    expect(findings[0]?.message).toContain("exactly one");
+    expect(findings[0]?.message).toContain("at least one");
+  });
+
+  test("two personas may name one skill that suggests a model", () => {
+    const root = newRoot();
+    writeSkill(root, "planning", "plan-writer", {
+      suggestedModel: "anthropic/claude-fable-5-1",
+      suggestedEffort: "max",
+    });
+    writeAgentWrappers(root, "planning", "plan-writer", "all-valid");
+    writeAgentWrappers(root, "planning", "plan-writer-loop", "all-valid", "plan-writer");
+
+    const result = validate(root);
+
+    expect(result.agentCount).toBe(2);
+    expect(codes(result.errors)).not.toContain("AGENT_WRAPPERS");
   });
 
   test("a partial agents/ directory reports only the missing wrapper", () => {
@@ -729,11 +744,11 @@ describe("the real repository", () => {
     expect(result.errors.filter((error) => error.code === "MISSING_EXAMPLES")).toEqual([]);
   });
 
-  test("the repository has 22 skills, 12 personas, and no model-hint or agent-wrapper errors", () => {
+  test("the repository has 22 skills, 13 personas, and no model-hint or agent-wrapper errors", () => {
     const result = validate(repoRoot);
 
     expect(result.skillCount).toBe(22);
-    expect(result.agentCount).toBe(12);
+    expect(result.agentCount).toBe(13);
     expect(result.errors.filter((error) => error.code === "AGENT_WRAPPERS" || error.code === "SUGGESTED_MODEL")).toEqual([]);
   });
 });

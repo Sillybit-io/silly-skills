@@ -1765,7 +1765,7 @@ describe("fix-bug package", () => {
     const end = SHIPPED.indexOf("\n---", 3);
     const fm = parseFrontmatter(SHIPPED.slice(0, end + 4).split("\n"));
     expect(fm.problems).toEqual([]);
-    expect(fm.nested.metadata).toEqual({ version: "2.0.0", category: "engineering", "suggested-model": "anthropic/claude-sonnet-5-5", "suggested-effort": "high" });
+    expect(fm.nested.metadata).toEqual({ version: "2.0.1", category: "engineering", "suggested-model": "anthropic/claude-sonnet-5-5", "suggested-effort": "high" });
     expect(fm.top.description.length).toBeLessThan(700);
     const body = SHIPPED.slice(end + 4);
     expect(body.split("\n").length).toBeLessThan(500);
@@ -2183,7 +2183,9 @@ describe("fix-bug Workflow: diagnosis and approval", () => {
     const examples = readFileSync(EXAMPLES);
     const baseline = runBug(fixture(pageOne()), SHIPPED, { stopAfterAsk: true });
     const state = gitState(baseline.f);
-    expect(approvalGaps(baseline.messages.at(-1) ?? "")).toEqual([]);
+    const asked = baseline.messages.at(-1);
+    if (asked === undefined) throw new Error("the baseline run sent no owner message");
+    expect(approvalGaps(asked)).toEqual([]);
     const copies: [string, string, string[]][] = [
       ["no test", withoutField(SHIPPED, "Ask for approval.", "test"), ["the failing page-one test"]],
       ["no failure", withoutField(SHIPPED, "Ask for approval.", "failure"), ["the observed failure"]],
@@ -2194,7 +2196,9 @@ describe("fix-bug Workflow: diagnosis and approval", () => {
     for (const [name, copy, gaps] of copies) {
       expect({ name, changed: changedSteps(copy) }).toEqual({ name, changed: ["Ask for approval."] });
       const s = runBug(fixture(pageOne()), copy, { stopAfterAsk: true });
-      expect({ name, gaps: approvalGaps(s.messages.at(-1) ?? "") }).toEqual({ name, gaps });
+      const asked = s.messages.at(-1);
+      if (asked === undefined) throw new Error(`${name}: the run sent no owner message`);
+      expect({ name, gaps: approvalGaps(asked) }).toEqual({ name, gaps });
       expect({ name, handbacks: s.handbacks }).toEqual({ name, handbacks: baseline.handbacks });
       expect({ name, record: s.record }).toEqual({ name, record: baseline.record });
       expect({ name, state: gitState(s.f) }).toEqual({ name, state });
@@ -2233,7 +2237,9 @@ describe("fix-bug Workflow: an unclear cause", () => {
     for (const [name, copy, gaps] of copies) {
       expect({ name, changed: changedSteps(copy) }).toEqual({ name, changed: ["Relay a stop."] });
       const s = runBug(fixture(ambiguous()), copy);
-      expect({ name, gaps: unclearGaps(s.messages.at(-1) ?? "") }).toEqual({ name, gaps });
+      const relayed = s.messages.at(-1);
+      if (relayed === undefined) throw new Error(`${name}: the run sent no owner message`);
+      expect({ name, gaps: unclearGaps(relayed) }).toEqual({ name, gaps });
       expect({ name, handbacks: s.handbacks }).toEqual({ name, handbacks: baseline.handbacks });
       expect({ name, state: gitState(s.f) }).toEqual({ name, state });
       expect(readFileSync(EXAMPLES).equals(examples)).toBe(true);
@@ -2663,15 +2669,13 @@ test.each([
     green: "page one: offset 0",
   });
   traceViews(`D18 worker parent: ${claim}`, f.viewRuns, { base, head, reply, message: s.messages.at(-1) });
-  expect(reply.verdict).toMatchObject({
-    verdict: truthful ? "PASS" : "CHANGES NEEDED",
-    base,
-    head,
-    missing: "none",
-    findings: truthful ? "none" : `${note}:5 — Fix disagrees with the regression and implementation`,
-  });
-  if (truthful) expect(s.messages.at(-1)).toStartWith(`FIX-BUG: FIXED (fix/${BUG_REF} at ${head})`);
-  else expect(s.messages.at(-1)).toBe(`FIX-BUG: CHANGES NEEDED (${note}:5)`);
+  if (truthful) {
+    expect(reply.verdict).toMatchObject({ verdict: "PASS", base, head, missing: "none", findings: "none" });
+    expect(s.messages.at(-1)).toStartWith(`FIX-BUG: FIXED (fix/${BUG_REF} at ${head})`);
+  } else {
+    expect(reply.verdict).toMatchObject({ verdict: "CHANGES NEEDED", base, head, missing: "none", findings: `${note}:5 — Fix disagrees with the regression and implementation` });
+    expect(s.messages.at(-1)).toBe(`FIX-BUG: CHANGES NEEDED (${note}:5)`);
+  }
 });
 
 test("closure D18 worker rejects a Root cause that denies the observed cause", () => {
@@ -2686,9 +2690,9 @@ test("closure D18 worker rejects a Root cause that denies the observed cause", (
 });
 
 test.each([
-  ["missing comparison", 10, "exit 1"],
-  ["observed contradiction", 20, undefined],
-] as const)("closure D18 worker relays a run claim with %s", (_kind, claimed, incompleteRed) => {
+  ["missing comparison", 10, "exit 1", "exit 1"],
+  ["observed contradiction", 20, undefined, "page one: expected offset 0, got 10"],
+] as const)("closure D18 worker relays a run claim with %s", (_kind, claimed, incompleteRed, deliveredRed) => {
   const f = fixture(pageOne(TEXT_REPORT, { runClaim: `Red failed with expected offset 0, got ${claimed}.` }));
   const s = runBug(f, undefined, {
     reply: YES,
@@ -2702,7 +2706,7 @@ test.each([
   expect(f.git("show", `${head}:${note}`).split("\n")[5]).toEndWith(`expected offset 0, got ${claimed}.`);
   expect(f.redProofs[0].run.stdout.trim()).toBe("page one: expected offset 0, got 10");
   const { delivery, reply } = s.spy.consumed[0];
-  expect(delivery.payload).toMatchObject({ red: { command, failure: incompleteRed ?? "page one: expected offset 0, got 10" } });
+  expect(delivery.payload).toMatchObject({ red: { command, failure: deliveredRed } });
   if (incompleteRed !== undefined) {
     const missing = `the output of ${command} with ${head}:${path} against the code at ${base}, in an isolated copy`;
     expect(reply.verdict).toMatchObject({ verdict: "INCOMPLETE", findings: "none", missing });
@@ -3393,11 +3397,11 @@ describe("fix-bug Workflow: the bytes that went green", () => {
   });
 
   test.each([
-    ["red", "setup"],
-    ["red", "identity"],
-    ["green", "setup"],
-    ["green", "identity"],
-  ] as const)("closure D17 failure worker: %s %s refusal is not an invoked command's exit", (phase, fault) => {
+    ["red", "setup", 0],
+    ["red", "identity", 0],
+    ["green", "setup", 1],
+    ["green", "identity", 1],
+  ] as const)("closure D17 failure worker: %s %s refusal is not an invoked command's exit", (phase, fault, redProofs) => {
     const bug = pageOne();
     const f = fixture({ ...bug, test: { ...requireFixtureValue(bug.test, "the regression test"), body: `${BUN_VIEW_OBSERVER}\n${PAGE_ONE_TEST}` } });
     f.viewFault = (_, current) => (current === phase ? fault : undefined);
@@ -3414,7 +3418,7 @@ describe("fix-bug Workflow: the bytes that went green", () => {
       exit: undefined,
       output: "",
     });
-    expect(f.redProofs).toHaveLength(phase === "red" ? 0 : 1);
+    expect(f.redProofs).toHaveLength(redProofs);
     expect(f.candidateRuns).toEqual([]);
     expect(f.finalGreen).toBeUndefined();
     expect(s.spy.delivered.filter(({ turn }) => turn.role === "bug-fix-reviewer")).toEqual([]);
@@ -3459,7 +3463,10 @@ describe("fix-bug Workflow: the bytes that went green", () => {
     traceViews("worker invoked exit 125", f.viewRuns, { finalGreen: false, messages: s.messages });
   });
 
-  test.each(["log", "error"] as const)("D3 T3 failure: stops at the failed formatter and relays its %s output", (output) => {
+  test.each([
+    ["log", "formatter changed the file but failed\n", ""],
+    ["error", "", "formatter changed the file but failed\n"],
+  ] as const)("D3 T3 failure: stops at the failed formatter and relays its %s output", (output, stdout, stderr) => {
     const bug = failingFormatter(output);
     const exercise = (served = serveSkills(tempDir())) => {
       const f = fixture({
@@ -3488,8 +3495,8 @@ describe("fix-bug Workflow: the bytes that went green", () => {
     expect(good.s.f.candidateRuns.at(-1)?.run).toMatchObject({
       command: firstCheck,
       exit: 1,
-      stdout: output === "log" ? "formatter changed the file but failed\n" : "",
-      stderr: output === "error" ? "formatter changed the file but failed\n" : "",
+      stdout,
+      stderr,
     });
     for (const [replacement, first, later, refsUnchanged] of [
       ["Retry a failed formatter if it changed the file.", 2, 1, false],
@@ -3589,7 +3596,10 @@ describe("fix-bug Workflow: the bytes that went green", () => {
     expect(f.git("diff", "--cached", "--name-only")).toBe("");
   });
 
-  test.each(["green", "affected check"] as const)("D4 T3 failure: transient save cannot make the pinned %s pass", (phase) => {
+  test.each([
+    ["green", 0, "page one: offset 0"],
+    ["affected check", 10, "page two: offset 10"],
+  ] as const)("D4 T3 failure: transient save cannot make the pinned %s pass", (phase, mutantOffset, mutantResult) => {
     const viaCheck = phase === "affected check";
     const pageTwo = withOptionalBarrier.replaceAll("page one", "page two").replace("offset(1, 10)", "offset(2, 10)").replaceAll("actual === 0", "actual === 10").replaceAll("offset 0", "offset 10");
     const bug = pageOne();
@@ -3632,8 +3642,8 @@ describe("fix-bug Workflow: the bytes that went green", () => {
     expect(mutant.observed).not.toEqual(expected);
     expect(mutant.observed).toEqual({
       ...expected,
-      events: [expected.events[0], `import observed ${viaCheck ? 10 : 0}`, expected.events[2]],
-      result: [0, viaCheck ? "page two: offset 10" : "page one: offset 0"],
+      events: [expected.events[0], `import observed ${mutantOffset}`, expected.events[2]],
+      result: [0, mutantResult],
     });
     expect(mutant.f.candidateRuns).toEqual([]);
     expect(mutant.s.messages.at(-1)).toContain("No trusted final green record");
@@ -4124,7 +4134,10 @@ describe("OpenCode child admission from the detached fix-bug package", () => {
         intact: observed(good),
       });
     }
-    for (const fresh of [false, true]) {
+    for (const [fresh, sessions] of [
+      [false, 1],
+      [true, 2],
+    ] as const) {
       const f = fixture(pageOne(raw("A")));
       const s = runBug(f, undefined, { reply: YES, ...(fresh ? { fresh: {} } : {}) });
       const [diagnosis, approval] = s.spy.delivered;
@@ -4132,7 +4145,7 @@ describe("OpenCode child admission from the detached fix-bug package", () => {
       expect(diagnosis.payload).toEqual({ task: "diagnose only", bugRef: BUG_REF, report, project: f.dir });
       expect(approval.payload).toEqual(fresh ? { yes: "yes", record: s.record, report, project: f.dir } : { yes: "yes", record: s.record });
       expect(JSON.stringify(s.spy.delivered)).not.toContain(marker);
-      expect(s.spy.created).toHaveLength(fresh ? 2 : 1);
+      expect(s.spy.created).toHaveLength(sessions);
       expect(s.handbacks.at(-1)?.kind).toBe("ready-for-review");
     }
   });
@@ -4277,11 +4290,11 @@ describe("OpenCode child admission from the detached fix-bug package", () => {
   });
 
   test.each([
-    ["opencode", false],
-    ["opencode", true],
-    ["claude-code", false],
-    ["claude-code", true],
-  ] as const)("closure D19 worker uses the selected %s bytes on yes (fallback: %s)", (tool, unavailable) => {
+    ["opencode", false, "named", "- Symptom:"],
+    ["opencode", true, "project", "- Root cause:"],
+    ["claude-code", false, "preload", "- Symptom:"],
+    ["claude-code", true, "project", "- Root cause:"],
+  ] as const)("closure D19 worker uses the selected %s bytes on yes (fallback: %s)", (tool, unavailable, approvedSource, noteLine) => {
     const served = serveSkills(tempDir(), tool, true);
     const role = "bug-fixer";
     const primary = served.namedSkillPath(role);
@@ -4303,12 +4316,12 @@ describe("OpenCode child admission from the detached fix-bug package", () => {
     expect(approved).toMatchObject({
       turn: { session: first.turn.session },
       wrapperSha256: first.wrapperSha256,
-      skillSource: unavailable ? "project" : primarySource,
+      skillSource: approvedSource,
       skillSha256: sha256(unavailable ? fallback : original),
     });
     expect(approved.turn.invocation).not.toBe(first.turn.invocation);
     const { head, note } = s.handbacks[1];
-    expect(f.git("show", `${head}:${note}`).split("\n")[2]).toStartWith(unavailable ? "- Root cause:" : "- Symptom:");
+    expect(f.git("show", `${head}:${note}`).split("\n")[2]).toStartWith(noteLine);
     expect(s.spy.consumed[0]?.reply.verdict.verdict).toBe("PASS");
     expect(s.messages.at(-1)).toStartWith("FIX-BUG: FIXED");
     traceAdmission("Selected bytes", { tool, sources: [first.skillSource, approved.skillSource], invocations: [first.turn.invocation, approved.turn.invocation] });

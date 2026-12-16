@@ -1,8 +1,8 @@
 /**
  * The docs' guidance for the bug-fix pair, checked against the shipped files:
  * the two engineering skill links in README.md; the suggested-model rows, the
- * start row, and the two Launch rows in docs/personas.md; and the install
- * example and the result lines in docs/fix-bug.md. Each comparison returns
+ * start row, and the two Launch rows in docs/personas.md; and the two install
+ * examples and the result lines in docs/fix-bug.md. Each comparison returns
  * one line per difference, so a test can also run it on an in-memory copy of
  * a page with one thing broken.
  *
@@ -214,11 +214,13 @@ function launchRowDifferences(text: string): string[] {
 
 type Example = { skills: string[]; personas: string[]; tools: string[] };
 
-/** The skill ids, personas, and tools that the bash block of the usage section installs. */
-function installExample(text: string): Example {
+/** The skill ids, personas, and tools that a bash block of the usage section
+ * installs: the first block by default, or the block at `index`. */
+function installExample(text: string, index = 0): Example {
   const lines = section(text, USAGE);
-  const open = lines.findIndex((line) => line.trim() === "```bash");
-  const close = lines.findIndex((line, i) => i > open && line.trim() === "```");
+  const opens = lines.flatMap((line, i) => (line.trim() === "```bash" ? [i] : []));
+  const open = opens[index] ?? -1;
+  const close = lines.findIndex((line, i) => open !== -1 && i > open && line.trim() === "```");
   const example: Example = { skills: [], personas: [], tools: [] };
   if (open === -1 || close === -1) return example;
   for (const line of lines.slice(open + 1, close)) {
@@ -296,6 +298,29 @@ function resultHeads(lines: string[]): string[] {
   return [...new Set(heads)].sort();
 }
 
+/** A skill description against the skill-writer rules a trigger depends on:
+ * under 700 characters, and a phrase from its closing "Use when asked to"
+ * list within its first 200 characters. One line per difference; a late
+ * phrase is reported with the character where the first one starts. */
+function descriptionDifferences(description: string): string[] {
+  const differences: string[] = [];
+  if (description.length >= 700) differences.push(`description: ${description.length} characters, not under 700`);
+  const lead = "Use when asked to ";
+  const at = description.lastIndexOf(lead);
+  if (at === -1) return [...differences, `description: no closing "${lead.trim()}" list`];
+  const phrases = description
+    .slice(at + lead.length)
+    .replace(/\.$/, "")
+    .split(/,\s*(?:or\s+)?|\s+or\s+/)
+    .map((phrase) => phrase.trim())
+    .filter((phrase) => phrase !== "");
+  const starts = phrases.map((phrase) => ({ phrase, start: description.indexOf(phrase) })).sort((a, b) => a.start - b.start);
+  const first = starts[0];
+  if (first === undefined) return [...differences, `description: the "${lead.trim()}" list is empty`];
+  if (first.start + first.phrase.length > 200) differences.push(`description: the first trigger phrase, "${first.phrase}", starts at character ${first.start}, not within the first 200`);
+  return differences;
+}
+
 const byPersona = (a: Pair, b: Pair): number => a.persona.localeCompare(b.persona);
 const expectedPairs = (): Pair[] => PAIRS.map(({ persona, skill }) => ({ persona, skill })).sort(byPersona);
 
@@ -334,7 +359,8 @@ describe("bug-fix docs: the README and guide pages against the shipped files", (
       });
       // stderr holds exactly one deprecation note for the old cursor name, and nothing for another tool.
       const note = "note: --tool cursor is deprecated; use --tool grok-build (Grok Build's terminal app reads .grok/agents)\n";
-      expect({ tool, exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ tool, exit: 0, stderr: tool === "cursor" ? note : "" });
+      if (tool === "cursor") expect({ tool, exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ tool, exit: 0, stderr: note });
+      else expect({ tool, exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ tool, exit: 0, stderr: "" });
       const printed = run.stdout.toString().trim().split("\n");
       // A local path for each persona, not a download URL: realpathSync
       // throws on anything that is not a file on disk.
@@ -343,6 +369,20 @@ describe("bug-fix docs: the README and guide pages against the shipped files", (
         paths: personas.map((persona) => realpathSync(join(repo, "agents", persona, file))),
       });
     }
+  });
+
+  test("the second install block resolves bugfix-loop to its shipped OpenCode file on a dry run", () => {
+    const second = installExample(FIX_BUG, 1);
+    expect(second).toEqual({ skills: [], personas: ["bugfix-loop"], tools: ["opencode"] });
+    expect(sidecar("bugfix-loop")).toBe("fix-bug");
+    const run = Bun.spawnSync(["sh", join(repo, "scripts", "agent-install.sh"), "--tool", "opencode", "--agent", "bugfix-loop", "--dry-run"], {
+      cwd: repo,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect({ exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exit: 0, stderr: "" });
+    const printed = run.stdout.toString().trim().split("\n");
+    expect(printed.map((path) => realpathSync(path))).toEqual([realpathSync(join(repo, "agents", "bugfix-loop", "opencode.md"))]);
   });
 
   test("each child is started in OpenCode by asking the main agent, as its subagent mode says, and is no picker pick", () => {
@@ -365,6 +405,16 @@ describe("bug-fix docs: the README and guide pages against the shipped files", (
     expect(shipped).toEqual(["APPROVAL NEEDED", "CHANGES NEEDED", "FIXED", "INCOMPLETE", "STOPPED"]);
     expect(resultHeads(section(FIX_BUG, USAGE))).toEqual(shipped);
   });
+
+  test("the fix-bug description is under 700 characters and names a trigger phrase in its first 200; the old one is reported", () => {
+    const description = frontmatter(join(repo, "skills", "engineering", "fix-bug", "SKILL.md")).top.description ?? "";
+    expect(description).toContain("Use when asked to fix a bug");
+    expect(descriptionDifferences(description)).toEqual([]);
+    // The 2.0.0 description, which named its trigger phrases only at the end.
+    const old =
+      "Diagnoses and fixes one small, reproducible bug. The main session launches a bug-fixer child, which proves the reported failure with a regression test on the pinned base, names the cause, and proposes one edit. After the owner's explicit yes to that edit, the child commits only the fix, any new test, and a short bug note on a local fix branch. A fresh bug-fix-reviewer checks the commit. Takes a description, an issue, a log, a CI failure, a failing test, or a screenshot. Hands strict, multi-file, and public-interface work to planning. Use when asked to fix a bug, fix bug, debug a failing test, or reproduce and fix an issue.";
+    expect(descriptionDifferences(old)).toEqual(['description: the first trigger phrase, "fix a bug", starts at character 558, not within the first 200']);
+  });
 });
 
 describe("bug-fix docs: QA", () => {
@@ -386,7 +436,7 @@ describe("bug-fix docs: QA", () => {
     expect(README).toContain(right);
     const copy = README.replace(right, "[bug-fix-review](skills/engineering/fix-bug/SKILL.md)");
     expect(copy).not.toBe(README);
-    expect(skillLinkDifferences(copy)).toEqual(["bug-fix-reviewer: the bug-fix-review link opens skills/engineering/fix-bug/SKILL.md, the fix-bug skill of bug-fixer"]);
+    expect(skillLinkDifferences(copy)).toEqual(["bug-fix-reviewer: the bug-fix-review link opens skills/engineering/fix-bug/SKILL.md, the fix-bug skill of bug-fixer, bugfix-loop"]);
   });
 
   test("failure: a start row that sends OpenCode to bug-fixer is reported", () => {

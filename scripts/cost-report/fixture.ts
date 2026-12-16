@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 /**
- * A fixture OpenCode session database for cost-report.ts. It holds only the
+ * A fixture OpenCode session database for the cost report. It holds only the
  * two tables the report reads, with the columns of OpenCode's own schema, and
  * every session carries a title, a directory, and message text the report
  * must never print.
  *
- * Usage: bun scripts/cost-report/fixture.ts <new database path>
- * It refuses a path that exists, so it never writes over a real database.
+ * Run without a path, it prints its usage. It refuses a path that exists, so
+ * it never writes over a real database.
  */
 
 import { Database } from "bun:sqlite";

@@ -1,9 +1,10 @@
 /**
- * Tests merge-wave.ts against real git fixtures. Each fixture is a reviewed
- * plan with three todos in one wave, a tracked plan directory, a baseline
- * from capture-build-state.ts, and T0's pass from record-receipt.ts. The
- * tests play each slot child by script: a commit in its own worktree and the
- * files the slot rules name. Every receipt comes from the real recorder.
+ * Tests the wave merge script against real git fixtures. Each fixture is a
+ * reviewed plan with three todos in one wave, a tracked plan directory, a
+ * baseline from the build-state capture, and T0's pass from the receipt
+ * recorder. The tests play each slot child by script: a commit in its own
+ * worktree and the files the slot rules name. Every receipt comes from the
+ * real recorder.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -477,7 +478,8 @@ describe("merge-wave", () => {
       expect(existsSync(foreign)).toBe(false);
       expect(git(f.root, "status", "--porcelain", "--", "src")).toBe(status);
       expect(git(f.root, "show", ":src/t1.ts")).toBe("staged\n");
-      expect(existsSync(join(f.root, "src/t1.ts")) ? read(f.root, "src/t1.ts") : null).toBe(working);
+      if (working === null) expect(existsSync(join(f.root, "src/t1.ts"))).toBe(false);
+      else expect(read(f.root, "src/t1.ts")).toBe(working);
       expect(git(slot, "status", "--porcelain")).toBe(status);
       expect(git(slot, "show", ":src/t1.ts")).toBe("staged\n");
     }
@@ -1075,7 +1077,10 @@ describe("merge-wave blocked handoff", () => {
     expect([r.nextTodo, r.recoveryRequired, "launched" in r]).toEqual(["T1", true, false]);
 
     // The last state write fails after the work reached the main checkout, with a commit and without: nothing is rolled back.
-    for (const options of [{ blocked: "stuck" }, { blocked: "stuck", commit: false }] as Child[]) {
+    for (const [options, status] of [
+      [{ blocked: "stuck" }, "A  src/t1.ts\n"],
+      [{ blocked: "stuck", commit: false }, "?? src/t1.ts\n"],
+    ] as [Child, string][]) {
       const g = fixture();
       launchedBatch(g);
       const sha = child(g, 1, "T1", options);
@@ -1085,7 +1090,7 @@ describe("merge-wave blocked handoff", () => {
       expect(failed.code).toBe(2);
       expect(failed.out).toStartWith(`CHECKPOINT T1: stuck; the main checkout already holds its work from ${source}, uncommitted, on src/t1.ts, but the wave state still holds T1 as blocked, because it could not be saved: `);
       expect(failed.out).toEndWith("; nothing was undone. Do not merge T1 again: finish it from the main checkout, or reconcile those paths by hand first");
-      expect(git(g.root, "status", "--porcelain", "--", "src")).toBe(sha === "" ? "?? src/t1.ts\n" : "A  src/t1.ts\n");
+      expect(git(g.root, "status", "--porcelain", "--", "src")).toBe(status);
       expect(stateOf(g)).toMatchObject({ serial: false, todos: { T1: { status: "blocked" } } });
     }
   });
@@ -1133,7 +1138,8 @@ describe("merge-wave blocked handoff", () => {
       expect(r.out).toStartWith("CHECKPOINT T1: stuck; the merge stopped before its handoff: cannot create ");
       expect(r.out).toEndWith(`; ${work}${KEPT_END}`);
       expect(checkout(f)).toEqual(before);
-      expect(existsSync(statePath) ? read(f.runDir, "wave/state.json") : null).toBe(state);
+      if (batch) expect(read(f.runDir, "wave/state.json")).toBe(state);
+      else expect(existsSync(statePath)).toBe(false);
     }
   });
 

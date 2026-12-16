@@ -1,8 +1,9 @@
 /**
- * Tests wave-slots.ts against real git fixtures: slots made under the Git
- * directory, reused at a new HEAD, both setup forms of .cursor/worktrees.json,
- * the .worktreeinclude copy list, a dirty slot, a refused worktree add, the
- * setup digest, a failed setup that runs again, and cleanup that only prints.
+ * Tests the wave slot script against real git fixtures: slots made under the
+ * Git directory, reused at a new HEAD, both setup forms of
+ * ".cursor/worktrees.json", the .worktreeinclude copy list, a dirty slot, a
+ * refused worktree add, the setup digest, a failed setup that runs again, and
+ * cleanup that only prints.
  * Also: the batch that --todos records and the exit 4 that keeps its slots,
  * a run directory or slot that resolves elsewhere, a setup script that runs
  * from its approved bytes, and a link planted where a write lands. The
@@ -93,7 +94,7 @@ describe("wave-slots prepare", () => {
     const paths = r.json?.slots.map((s) => s.path) ?? [];
     expect(paths).toEqual([join(runDir(root), "slots/1"), join(runDir(root), "slots/2")]);
     for (const p of paths) {
-      expect(p.startsWith(`${gitDir(root)}/`)).toBe(true);
+      expect(p).toStartWith(`${gitDir(root)}/`);
       expect(worktrees(root)).toContain(`worktree ${p}\n`);
       expect(git(p, "rev-parse", "HEAD")).toBe(git(root, "rev-parse", "HEAD"));
     }
@@ -365,7 +366,8 @@ describe("wave-slots prepare", () => {
     runSetup({ root, runDir: runDir(root) }, setup, slot, 1);
     expect(readFileSync(join(root, "made-by-script"), "utf8")).toBe("approved");
     const copies = readdirSync(join(runDir(root), "setup"));
-    expect(copies).toEqual([`${setup.kind === "script" ? setup.digest : ""}.sh`]);
+    expect(setup.kind).toBe("script");
+    if (setup.kind === "script") expect(copies).toEqual([`${setup.digest}.sh`]);
     expect(readFileSync(join(runDir(root), "setup", copies[0]), "utf8")).toBe(approved);
   });
 

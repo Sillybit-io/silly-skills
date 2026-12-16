@@ -225,7 +225,8 @@ describe("quality.yml workflow", () => {
   test("reads the repository only", () => {
     expect(workflow.permissions).toEqual({ contents: "read" });
     for (const job of jobs) expect(job.permissions).toBeUndefined();
-    expect(Object.keys(workflow.on ?? {})).not.toContain("pull_request_target");
+    expect(workflow.on).toBeObject();
+    expect(workflow.on).not.toHaveProperty("pull_request_target");
   });
 
   test("checks out without stored credentials", () => {

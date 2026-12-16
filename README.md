@@ -4,7 +4,7 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Sillybit-io/silly-skills/badge)](https://scorecard.dev/viewer/?uri=github.com/Sillybit-io/silly-skills)
 ![License: CC BY-ND 4.0](https://img.shields.io/badge/license-CC%20BY--ND%204.0-lightgrey)
 ![Skills: 22](https://img.shields.io/badge/skills-22-blue)
-![Agents: 12](https://img.shields.io/badge/agents-12-blue)
+![Agents: 13](https://img.shields.io/badge/agents-13-blue)
 
 AI skills for work quality, review, speed, and standardization. Each skill is a `SKILL.md` file that runs unchanged in Claude Code, Grok Build (formerly Cursor), and OpenCode, so it works the same way every time, for everyone on the team. A skill that recommends a model also has a persona under `agents/` for each of the three tools.
 

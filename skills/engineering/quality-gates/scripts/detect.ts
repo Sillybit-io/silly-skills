@@ -3,8 +3,6 @@
  * manifests, lockfiles, check configs, scripts, hooks, CI files, rules files,
  * and the tracked rule pack files a `.ignore` file hides from a directory scan.
  *
- * Usage: bun detect.ts <root> [--tokei-json <file>]
- *
  * Without `--tokei-json` it runs `tokei --output json <root>`. Exits 0 with the
  * report on standard output, 2 on a bad argument, and 3 when tokei is missing
  * or does not print its JSON report. Bun built-ins only.

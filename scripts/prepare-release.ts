@@ -4,12 +4,9 @@
  *
  * Zero runtime dependencies. Runs on Bun and uses only built-ins.
  *
- * Usage:
- *   bun scripts/prepare-release.ts <X.Y.Z> [rootDir]
- *
- * `rootDir` defaults to process.cwd(), mirroring scripts/validate.ts and
- * scripts/bump-skill-version.ts. It exists so the test suite can drive the real
- * CLI against a temporary fixture CHANGELOG.md.
+ * `USAGE` holds the usage line. `rootDir` defaults to process.cwd(), mirroring
+ * the catalogue validator and the version bumper. It exists so the test suite
+ * can drive the real CLI against a temporary fixture CHANGELOG.md.
  *
  * The script moves everything under `## [Unreleased]` into a new
  * `## [X.Y.Z] - YYYY-MM-DD` section directly below it, leaving `[Unreleased]`
@@ -38,11 +35,12 @@ export const CHANGELOG_FILE = "CHANGELOG.md";
 /**
  * Plain `x.y.z` only, with capture groups for the tuple comparison.
  *
- * validate.ts's SEMVER_RE is deliberately not reused here: it is not exported,
- * and it also accepts pre-release and build metadata (`1.2.3-rc.1+build`).
- * Ordering those correctly needs the full SemVer precedence rules, which is
- * exactly the complexity this repository decided not to take a dependency for.
- * Every version this repository releases is plain `x.y.z`, so the script
+ * The catalogue validator's SEMVER_RE is deliberately not reused here: it is
+ * not exported, and it also accepts pre-release and build metadata
+ * (`1.2.3-rc.1+build`). Ordering those correctly needs the full SemVer
+ * precedence rules, which is exactly the complexity this repository decided
+ * not to take a dependency for. Every version this repository releases is
+ * plain `x.y.z`, so the script
  * rejects anything else with a clear message instead of guessing.
  */
 const PLAIN_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;

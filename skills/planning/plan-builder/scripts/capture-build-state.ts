@@ -5,13 +5,8 @@
  * contract. It only reads the project and writes its own snapshot output: it
  * never stages, commits, restores, edits the project, or executes a
  * plan-supplied command. Every digest and inventory rule comes from the
- * plan-review validator bundled beside this skill
- * (`../../plan-review/scripts/validate-plan.ts`), so a captured snapshot and
+ * plan-review validator bundled beside this skill, so a captured snapshot and
  * the validator's resume check always agree.
- *
- *   bun capture-build-state.ts <plan> --root <project> --output <destination>
- *     [--carry <snapshot>]... [--include <path>]... [--report <path>]...
- *     [--run-id <id>] [--base-revision <revision>] [--approved-spec <digest>]
  *
  * <destination> is a name relative to the Git directory in a git project —
  * this script resolves it with `git rev-parse --git-path`, so give it

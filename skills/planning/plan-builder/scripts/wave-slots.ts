@@ -8,7 +8,7 @@
  * main checkout's HEAD; the run directory is the build record's `runDir`. A
  * slot gets its setup until one run succeeds, and then `<k>.ok` beside it
  * records that. The setup comes from the project: the `setup-worktree` keys
- * of `.cursor/worktrees.json`, or without that file, the ignored files that a
+ * of ".cursor/worktrees.json", or without that file, the ignored files that a
  * `.worktreeinclude` list matches, which are copied. Setup commands run only
  * when `--setup-digest` names their digest, so the owner approves each list
  * before it runs. The script installs nothing of its own, never removes a
@@ -347,7 +347,7 @@ function recordBatch(ctx: Context, todos: string[]): void {
   writeState(ctx, state);
 }
 
-/** The setup `.cursor/worktrees.json` declares for this platform, or else the copy list of `.worktreeinclude`. */
+/** The setup ".cursor/worktrees.json" declares for this platform, or else the copy list of `.worktreeinclude`. */
 export function readSetup(root: string, platform: NodeJS.Platform = process.platform): Setup {
   const file = join(root, ".cursor", "worktrees.json");
   if (!existsSync(file)) return copyList(root);

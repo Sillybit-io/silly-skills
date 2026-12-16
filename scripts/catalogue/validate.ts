@@ -6,12 +6,13 @@
  * Node-compatible `node:fs` / `node:path` for traversal and reading, plus a
  * hand-rolled frontmatter parser (no YAML or markdown package).
  *
- * This file holds the implementation. scripts/validate.ts is the public entry:
- * it forwards its arguments, its exit status, and every export here, so
- * `bun run validate` and the `./validate.ts` importers keep working.
+ * This module holds the implementation. The repository's validate entry is
+ * the public one: it forwards its arguments, its exit status, and every export
+ * here, so `bun run validate` and the modules that import that entry keep
+ * working.
  *
  * Usage:
- *   bun scripts/validate.ts [rootDir]    # rootDir defaults to process.cwd()
+ *   bun run validate [rootDir]    # rootDir defaults to process.cwd()
  *
  * Every failure prints exactly one line:
  *   ERROR[<CODE>] <file>:<line> <message>
@@ -71,7 +72,7 @@
  *                       low | medium | high | xhigh | max, or is present without
  *                       `metadata.suggested-model`. One code covers both keys.
  *   AGENT_WRAPPERS      A skill that declares `metadata.suggested-model` is not
- *                       named by exactly one agents/<persona>/skill sidecar, a
+ *                       named by at least one agents/<persona>/skill sidecar, a
  *                       persona folder is missing one of claude-code.md,
  *                       opencode.md, or grok-build.md, a wrapper is blank or has
  *                       malformed frontmatter, claude-code.md / grok-build.md
@@ -799,7 +800,7 @@ function frontmatterBody(text: string): string {
 
 /**
  * Persona folders live at agents/<persona>/, not inside a skill. A skill that
- * declares metadata.suggested-model is named by exactly one sidecar. A leftover
+ * declares metadata.suggested-model is named by at least one sidecar. A leftover
  * skills/<category>/<skill>/agents/ directory is an error.
  */
 function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { name: string; file: string }[], errors: Finding[]): number {
@@ -967,12 +968,12 @@ function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { n
 
   for (const skill of modelSkills) {
     const owners = skillToPersonas.get(skill.name) ?? [];
-    if (owners.length === 1) continue;
+    if (owners.length > 0) continue;
     errors.push({
       code: "AGENT_WRAPPERS",
       file: skill.file,
       line: 1,
-      message: owners.length === 0 ? `metadata.suggested-model requires exactly one agents/<persona>/skill sidecar naming '${skill.name}'` : `metadata.suggested-model on '${skill.name}' is named by ${owners.length} personas (${owners.join(", ")}); exactly one is required`,
+      message: `metadata.suggested-model requires at least one agents/<persona>/skill sidecar naming '${skill.name}'`,
     });
   }
 

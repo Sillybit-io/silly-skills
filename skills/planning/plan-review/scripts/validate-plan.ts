@@ -9,13 +9,6 @@
  * URL, or runs a command taken from a plan. The only subprocesses are fixed,
  * read-only git commands.
  *
- * Usage:
- *   bun validate-plan.ts <plan> [--review [--resume]] [--root <project>] [--json]
- *   bun validate-plan.ts --init --title <title> --slug <slug> --request <text>
- *     --intent <intent> --tier <tier> --branch <branch>
- *     [--source <chat|ticket:<id>>] [--date <YYYY-MM-DD>] [--ui <yes|no>] [--root <project>]
- *   bun validate-plan.ts --grammar
- *
  * A plan is a directory, docs/plans/<stem>/, holding <stem>.md (the spec) and
  * four siblings: <stem>.evidence-index.md, <stem>.reviews.md,
  * <stem>.gate-record.json, and <stem>.build.md. <plan> names <stem>.md.
@@ -1499,7 +1492,7 @@ export function checkoutBytes(root: string, rows: Map<string, PathRow>, path: st
 let captureScriptDigest: string | null | undefined;
 
 /**
- * The digest of plan-builder's `capture-build-state.ts` installed beside this
+ * The digest of plan-builder's capture-build-state script installed beside this
  * skill, as a capture records it in `producer.sha256`, or null when it is
  * missing. Read-only.
  */

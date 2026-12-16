@@ -4,15 +4,12 @@
  *
  * Zero runtime dependencies. Runs on Bun and uses only built-ins plus this
  * repository's own validator: frontmatter is parsed by `parseFrontmatter()`
- * from ./validate.ts and never re-implemented here, and the list of category
- * directories to search comes from the same module's `CATEGORIES`.
+ * from the catalogue validator and never re-implemented here, and the list of
+ * category directories to search comes from the same module's `CATEGORIES`.
  *
- * Usage:
- *   bun scripts/bump-skill-version.ts <skill-name> <patch|minor|major> [rootDir]
- *
- * `rootDir` defaults to process.cwd(), mirroring scripts/validate.ts's optional
- * root argument. It exists so the test suite can drive the real CLI against a
- * temporary fixture tree.
+ * `USAGE` holds the usage line. `rootDir` defaults to process.cwd(), mirroring
+ * the catalogue validator's optional root argument. It exists so the test
+ * suite can drive the real CLI against a temporary fixture tree.
  *
  * The script rewrites exactly one line: the `version:` line inside `metadata:`
  * of skills/<category>/<skill-name>/SKILL.md. It locates that line through
@@ -41,9 +38,10 @@ export type BumpType = (typeof BUMP_TYPES)[number];
 /**
  * Plain `x.y.z` only, with capture groups for the arithmetic.
  *
- * validate.ts's SEMVER_RE is deliberately not reused here: it is not exported,
- * and it also accepts pre-release and build metadata (`1.2.3-rc.1+build`). There
- * is no single correct way to increment such a version, so this script rejects
+ * The catalogue validator's SEMVER_RE is deliberately not reused here: it is
+ * not exported, and it also accepts pre-release and build metadata
+ * (`1.2.3-rc.1+build`). There is no single correct way to increment such a
+ * version, so this script rejects
  * one with a clear message instead of guessing. Every version shipped by this
  * repository is plain `x.y.z`.
  */
@@ -101,8 +99,8 @@ function isFile(abs: string): boolean {
 /**
  * Finds skills/<category>/<skillName>/SKILL.md across every category
  * directory in CATEGORIES. Throws BumpError on zero matches, and on more than
- * one — which validate.ts's DUPLICATE_NAME check should already prevent, but
- * is handled here rather than silently picking the first.
+ * one — which the catalogue validator's DUPLICATE_NAME check should already
+ * prevent, but is handled here rather than silently picking the first.
  */
 export function findSkillFile(root: string, skillName: string): string {
   const matches = CATEGORIES.map((category) => `skills/${category}/${skillName}/SKILL.md`).filter((rel) => isFile(join(root, rel)));

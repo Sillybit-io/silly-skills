@@ -1,9 +1,9 @@
 /**
- * Tests for scripts/bump-skill-version.ts.
+ * Tests for the per-skill version bumper.
  *
- * Every fixture is generated at test run time inside a fresh temp directory and
- * removed afterwards, following scripts/validate.test.ts. No SKILL.md in this
- * repository is ever read or written by these tests.
+ * Every fixture is generated at test run time inside a fresh temp directory,
+ * which is deleted afterwards, as in the catalogue validator tests. No
+ * SKILL.md in this repository is ever read or written by these tests.
  *
  * The default fixture deliberately carries a second `version:` line inside its
  * body, quoting the frontmatter contract the way skills/workflow/skill-writer

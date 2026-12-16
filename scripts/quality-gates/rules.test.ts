@@ -91,8 +91,8 @@ describe("rule files", () => {
     const cases = LANGUAGES.flatMap((language) => documents<TestCase>(join(TESTS, `${language}-test.yml`)));
     expect(cases.map((testCase) => testCase.id).sort()).toEqual(ALL_IDS);
     for (const testCase of cases) {
-      expect(testCase.valid?.length ?? 0).toBeGreaterThan(0);
-      expect(testCase.invalid?.length ?? 0).toBeGreaterThan(0);
+      expect(testCase.valid?.length).toBeGreaterThan(0);
+      expect(testCase.invalid?.length).toBeGreaterThan(0);
     }
   });
 

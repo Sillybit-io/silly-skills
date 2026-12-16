@@ -1,5 +1,5 @@
 /**
- * Tests for scripts/quality-gates/tool-binaries.ts.
+ * Tests for the quality-gates tool binaries module.
  *
  * The binary tests run the pinned binaries this repository installs. The
  * failure tests point the helpers at an empty root, which has no node_modules.

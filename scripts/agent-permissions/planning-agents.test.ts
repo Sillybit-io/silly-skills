@@ -1,14 +1,14 @@
 /**
  * Cross-host capability matrix for the six planning personas, per D6. This
- * goes beyond `validate.ts`'s generic AGENT_WRAPPERS shape check: it asserts
- * the actual semantics each host needs — OpenCode mode and effective
+ * goes beyond the catalogue validator's generic AGENT_WRAPPERS shape check: it
+ * asserts the actual semantics each host needs — OpenCode mode and effective
  * delegation, Claude Code's question-routing and subagent-restriction text,
  * and Grok Build's readonly flag and depth-limit fallback. The last describe
  * checks every directory under `agents/`, planning or not, against the Launch
  * table: its OpenCode mode and the exact set of agents it may launch. It also
  * checks the copy of that table in `docs/personas.md` against the same rows.
  *
- * The OpenCode rules are read with `effect.ts`, beside this file, which
+ * The OpenCode rules are read with the agent-permissions `effect` module, which
  * matches the action and the resource of each rule in order. The first
  * describe checks that matcher itself.
  */
@@ -25,7 +25,7 @@ const PERSONAS = ["plan-writer", "plan-reviewer", "plan-scout", "plan-builder", 
 type Persona = (typeof PERSONAS)[number];
 
 // D6's table, restated as test fixtures: the OpenCode mode and the exact set
-// of other planning personas each may launch as a subagent.
+// of agents each planning persona may launch as a subagent.
 const EXPECTED_MODE: Record<Persona, string> = {
   "plan-writer": "all",
   "plan-reviewer": "all",
@@ -35,8 +35,8 @@ const EXPECTED_MODE: Record<Persona, string> = {
   "plan-result-reviewer": "subagent",
 };
 
-const EXPECTED_DELEGATES: Record<Persona, Persona[]> = {
-  "plan-writer": ["plan-scout"],
+const EXPECTED_DELEGATES: Record<Persona, readonly string[]> = {
+  "plan-writer": ["plan-scout", "plan-researcher"],
   "plan-reviewer": ["plan-scout"],
   "plan-scout": [],
   "plan-builder": ["plan-builder", "plan-result-reviewer", "plan-writer", "plan-reviewer"],
@@ -46,8 +46,9 @@ const EXPECTED_DELEGATES: Record<Persona, Persona[]> = {
 
 // The Launch table: for each directory under agents/, its OpenCode mode and
 // the exact set of agents it may launch. The six planning rows are the
-// fixtures above; bug-fixer, bug-fix-reviewer, quality-engineer, tech-writer,
-// ui-engineer, and plan-researcher launch no agent, and no row launches
+// fixtures above; bugfix-loop launches only bug-fixer and bug-fix-reviewer;
+// bug-fixer, bug-fix-reviewer, quality-engineer, tech-writer, ui-engineer,
+// and plan-researcher launch no agent, and only plan-writer's row launches
 // plan-researcher.
 type LaunchRow = { mode: string; launches: readonly string[] };
 
@@ -55,6 +56,7 @@ const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>(
   ...PERSONAS.map((persona): [string, LaunchRow] => [persona, { mode: EXPECTED_MODE[persona], launches: EXPECTED_DELEGATES[persona] }]),
   ["bug-fixer", { mode: "subagent", launches: [] }],
   ["bug-fix-reviewer", { mode: "subagent", launches: [] }],
+  ["bugfix-loop", { mode: "primary", launches: ["bug-fixer", "bug-fix-reviewer"] }],
   ["quality-engineer", { mode: "all", launches: [] }],
   ["tech-writer", { mode: "subagent", launches: [] }],
   ["ui-engineer", { mode: "subagent", launches: [] }],
@@ -72,8 +74,8 @@ function frontmatterOf(persona: string, file: string) {
   return fm;
 }
 
-/** Lists the agent directories under `agentsRoot`, sorted. Like validate.ts,
- * it counts every entry that is a directory as a persona. */
+/** Lists the agent directories under `agentsRoot`, sorted. Like the catalogue
+ * validator, it counts every entry that is a directory as a persona. */
 function listAgentDirs(agentsRoot: string): string[] {
   return readdirSync(agentsRoot)
     .filter((name) => statSync(join(agentsRoot, name), { throwIfNoEntry: false })?.isDirectory() === true)
@@ -409,8 +411,8 @@ function suggestedEffort(skill: string): string | undefined {
 /** Compares the `effort:` line of the Claude Code file and the `[effort=…]`
  * suffix of the Grok Build file of one agent directory under `agentsRoot` with
  * `effort`. Returns one line per difference, naming the file; an empty list
- * means both match. The OpenCode variant is held by the effort test in
- * scripts/planning-contract.test.ts. */
+ * means both match. The OpenCode variant is held by the effort test in the
+ * planning contract test. */
 function wrapperEffortDifferences(agentsRoot: string, persona: string, effort: string): string[] {
   const top = (file: string) => parseFrontmatter(readFileSync(join(agentsRoot, persona, file), "utf8").split(/\r?\n/)).top;
   const claude = top("claude-code.md").effort;
@@ -425,9 +427,9 @@ describe("plan-builder: the Claude Code and Grok Build effort", () => {
   const agentsRoot = join(repo, "agents");
 
   test("plan-builder's Claude Code and Grok Build files carry the skill's suggested effort", () => {
-    const effort = suggestedEffort("plan-builder");
-    expect(effort).toBe("high");
-    expect(wrapperEffortDifferences(agentsRoot, "plan-builder", effort ?? "")).toEqual([]);
+    const effort = "high";
+    expect(suggestedEffort("plan-builder")).toBe(effort);
+    expect(wrapperEffortDifferences(agentsRoot, "plan-builder", effort)).toEqual([]);
   });
 
   test("a Grok Build file that still says max is reported by name", () => {
@@ -542,7 +544,7 @@ describe("planning agents: mutation detection", () => {
         // The "*" deny now decides the writer, so the launch set misses an agent
         // of plan-builder's row, which the delegation test reports.
         expect(effect(fm.permissions, "subagent", "plan-writer")).toBe("deny");
-        const launches = PERSONAS.filter((other) => effect(fm.permissions, "subagent", other) === "allow");
+        const launches: string[] = PERSONAS.filter((other) => effect(fm.permissions, "subagent", other) === "allow");
         const missing = EXPECTED_DELEGATES["plan-builder"].filter((other) => !launches.includes(other));
         expect(missing).toEqual(["plan-writer"]);
       },
@@ -703,22 +705,167 @@ describe("plan-researcher: web reading and one note under docs/plans/research/",
     }
   });
 
-  test("a copy where plan-writer may launch plan-researcher is reported by the launch table check", () => {
+  test("plan-writer may launch plan-researcher, and a copy where plan-reviewer may is reported by the launch table check", () => {
     expect(launchTableDifferences(agentsRoot, "plan-writer", "launch")).toEqual([]);
+    expect(launchTableDifferences(agentsRoot, "plan-reviewer", "launch")).toEqual([]);
     const root = mkdtempSync(join(tmpdir(), "planning-agents-researcher-"));
     try {
       for (const persona of listAgentDirs(agentsRoot)) {
         cpSync(join(agentsRoot, persona), join(root, persona), { recursive: true });
       }
-      const path = join(root, "plan-writer", "opencode.md");
+      const path = join(root, "plan-reviewer", "opencode.md");
       const text = readFileSync(path, "utf8");
       const scoutRule = '  - action: subagent\n    resource: "plan-scout"\n    effect: allow\n';
       const changed = text.replace(scoutRule, `${scoutRule}  - action: subagent\n    resource: "plan-researcher"\n    effect: allow\n`);
       expect(changed).not.toBe(text);
       writeFileSync(path, changed);
-      expect(launchTableDifferences(root, "plan-writer", "launch")).toEqual(["plan-writer: subagent plan-researcher is allow, not deny"]);
+      expect(launchTableDifferences(root, "plan-reviewer", "launch")).toEqual(["plan-reviewer: subagent plan-researcher is allow, not deny"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("each researcher body sends only a child with no question to the early NOT WRITTEN reply", () => {
+    for (const file of AGENT_WRAPPERS) {
+      expect({ file, differences: researcherEarlyReplyDifferences(file, readWrapper("plan-researcher", file)) }).toEqual({ file, differences: [] });
+    }
+    const text = readWrapper("plan-researcher", "opencode.md");
+    const limited = "you cannot ask the owner: run the Workflow for the questions you were given, and only when no question was given, reply with the skill's `NOT WRITTEN` line and stop.";
+    const changed = text.replace(limited, "you cannot ask the owner: reply with the skill's `NOT WRITTEN` line and stop.");
+    expect(changed).not.toBe(text);
+    expect(researcherEarlyReplyDifferences("opencode.md", changed)).toEqual(["plan-researcher/opencode.md: a sentence sends a child to `NOT WRITTEN` without a missing question"]);
+  });
+});
+
+/** Every body sentence that names `NOT WRITTEN` must say "no question"; returns
+ * one line naming the file when not. */
+function researcherEarlyReplyDifferences(file: string, text: string): string[] {
+  const body = text.slice(text.indexOf("\n---", 3) + 4);
+  const sentences = body.split(/(?<=\.)\s+/).filter((sentence) => sentence.includes("`NOT WRITTEN`"));
+  if (sentences.length === 0) return [`plan-researcher/${file}: no sentence names the \`NOT WRITTEN\` reply`];
+  return sentences.some((sentence) => !sentence.includes("no question")) ? [`plan-researcher/${file}: a sentence sends a child to \`NOT WRITTEN\` without a missing question`] : [];
+}
+
+/** bugfix-loop's OpenCode rules, in order, as `action resource effect`. */
+const BUGFIX_LOOP_RULES: readonly string[] = [
+  "* * deny",
+  "read * allow",
+  "read *.env deny",
+  "read *.env.* deny",
+  "read *.env.example allow",
+  "grep * allow",
+  "glob * allow",
+  "question * allow",
+  "skill * deny",
+  "skill fix-bug allow",
+  "shell * ask",
+  "subagent * deny",
+  "subagent bug-fixer allow",
+  "subagent bug-fix-reviewer allow",
+];
+
+/** What bugfix-loop's rules must decide: each action, a sample resource, and
+ * the effect. The three shell commands write a file, so no allow may cover
+ * them; they are only given to the matcher as strings, never run. */
+const BUGFIX_LOOP_EFFECTS: readonly (readonly [string, string, string])[] = [
+  ["read", "src/app.ts", "allow"],
+  ["read", ".env", "deny"],
+  ["read", "config/.env.local", "deny"],
+  ["read", "config/.env.example", "allow"],
+  ["grep", "*", "allow"],
+  ["glob", "*", "allow"],
+  ["question", "*", "allow"],
+  ["skill", "fix-bug", "allow"],
+  ["skill", "plan-loop", "deny"],
+  ["shell", "git status > report.txt", "ask"],
+  ["shell", "git rev-parse HEAD > report.txt", "ask"],
+  ["shell", "git log -1 --output=report.txt", "ask"],
+  ["edit", "src/app.ts", "deny"],
+  ["subagent", "bug-fixer", "allow"],
+  ["subagent", "bug-fix-reviewer", "allow"],
+  ["subagent", "general", "deny"],
+  ["subagent", "bugfix-loop", "deny"],
+  ["subagent", "plan-writer", "deny"],
+  ["webfetch", "https://example.com/", "deny"],
+  ["execute", "*", "deny"],
+  ["camofox_create_tab", "*", "deny"],
+];
+
+/** Checks bugfix-loop's OpenCode rules: the first rule denies every action,
+ * there is exactly one `shell` rule and no `edit` rule, and each row of
+ * BUGFIX_LOOP_EFFECTS resolves to its effect, the denied tools even after a
+ * global grant of them. Returns one line per difference; an empty list means
+ * the rules hold. */
+function bugfixLoopDifferences(rules: readonly Rule[]): string[] {
+  const differences: string[] = [];
+  const first = rules[0];
+  if (first?.action !== "*" || first.resource !== "*" || first.effect !== "deny") differences.push("the first rule is not a deny on every action");
+  const shellRules = rules.filter((r) => r.action === "shell").length;
+  if (shellRules !== 1) differences.push(`${shellRules} shell rules, not 1`);
+  if (rules.some((r) => r.action === "edit")) differences.push("an edit rule is present");
+  const grant = ["webfetch", "execute", "camofox_create_tab"].map((action) => ({ action, resource: "*", effect: "allow" }));
+  for (const [action, resource, expected] of BUGFIX_LOOP_EFFECTS) {
+    const actual = effect(rules, action, resource, grant);
+    if (actual !== expected) differences.push(`${action} ${resource} is ${actual}, not ${expected}`);
+  }
+  return differences;
+}
+
+describe("bugfix-loop: fix-bug's parent, with no edit and every shell command asked", () => {
+  const rulesOf = () => frontmatterOf("bugfix-loop", "opencode.md").permissions;
+  const flip = (effectName: string) => (effectName === "allow" ? "deny" : "allow");
+
+  test("the rules are the listed ones, in order, and decide every row of the table", () => {
+    const rules = rulesOf();
+    expect(rules.map((r) => `${r.action} ${r.resource} ${r.effect}`)).toEqual([...BUGFIX_LOOP_RULES]);
+    expect(bugfixLoopDifferences(rules)).toEqual([]);
+    expect(launchTableDifferences(join(repo, "agents"), "bugfix-loop", "launch")).toEqual([]);
+  });
+
+  // One breaking copy per rule: the copy turns that rule's effect over (ask
+  // becomes allow), and the check names what changed.
+  const BREAKS: readonly (readonly string[])[] = [
+    ["the first rule is not a deny on every action", "edit src/app.ts is allow, not deny", "webfetch https://example.com/ is allow, not deny", "execute * is allow, not deny", "camofox_create_tab * is allow, not deny"],
+    ["read src/app.ts is deny, not allow"],
+    ["read .env is allow, not deny"],
+    ["read config/.env.local is allow, not deny"],
+    ["read config/.env.example is deny, not allow"],
+    ["grep * is deny, not allow"],
+    ["glob * is deny, not allow"],
+    ["question * is deny, not allow"],
+    ["skill plan-loop is allow, not deny"],
+    ["skill fix-bug is deny, not allow"],
+    ["shell git status > report.txt is allow, not ask", "shell git rev-parse HEAD > report.txt is allow, not ask", "shell git log -1 --output=report.txt is allow, not ask"],
+    ["subagent general is allow, not deny", "subagent bugfix-loop is allow, not deny", "subagent plan-writer is allow, not deny"],
+    ["subagent bug-fixer is deny, not allow"],
+    ["subagent bug-fix-reviewer is deny, not allow"],
+  ];
+
+  test("a copy with any one rule turned over is reported", () => {
+    const rules = rulesOf();
+    expect(BREAKS).toHaveLength(rules.length);
+    rules.forEach((rule, at) => {
+      const copy = rules.map((r, i) => (i === at ? { ...r, effect: flip(r.effect) } : r));
+      const name = `${rule.action} ${rule.resource} ${rule.effect}`;
+      expect({ name, differences: bugfixLoopDifferences(copy) }).toEqual({ name, differences: BREAKS[at] });
+    });
+  });
+
+  test("a copy with an edit grant, a shell allow, or a third launch is reported", () => {
+    const rules = rulesOf();
+    const added = (rule: Rule) => bugfixLoopDifferences([...rules, rule]);
+    expect(added({ action: "edit", resource: "*", effect: "allow" })).toEqual(["an edit rule is present", "edit src/app.ts is allow, not deny"]);
+    expect(added({ action: "shell", resource: "git *", effect: "allow" })).toEqual(["2 shell rules, not 1", "shell git status > report.txt is allow, not ask", "shell git rev-parse HEAD > report.txt is allow, not ask", "shell git log -1 --output=report.txt is allow, not ask"]);
+    expect(added({ action: "subagent", resource: "plan-writer", effect: "allow" })).toEqual(["subagent plan-writer is allow, not deny"]);
+  });
+
+  test("the Claude Code and Grok Build files hold the parent's tools, readonly, and the child's one reply", () => {
+    const tools = (frontmatterOf("bugfix-loop", "claude-code.md").top.tools ?? "").split(",").map((t) => t.trim());
+    expect(tools).toEqual(["Read", "Grep", "Glob", "Bash", "Skill", "Agent"]);
+    expect(frontmatterOf("bugfix-loop", "grok-build.md").top.readonly).toBe("true");
+    for (const file of AGENT_WRAPPERS) {
+      const holds = readWrapper("bugfix-loop", file).includes("`FIX-BUG: INCOMPLETE (the owner's own session");
+      expect({ file, holds }).toEqual({ file, holds: true });
     }
   });
 });

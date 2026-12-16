@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `bugfix-loop` persona for `fix-bug`: an OpenCode `primary` agent that loads fix-bug, runs only its Parent steps, and launches only `bug-fixer` and `bug-fix-reviewer`. It has no `edit` rule, and its one `shell` rule asks for every command. Launched as a child, on any host, it replies one `FIX-BUG: INCOMPLETE` line that names the owner's own session. The Launch table in the test and in `docs/personas.md` has its row, a table test checks each of its rules with one breaking copy per rule, and the persona count is 13.
+
+### Changed
+
+- `skill-writer` 0.5.0: a skill that sets `metadata.suggested-model` is named by at least one `agents/<persona>/skill` sidecar, not exactly one. The catalogue validator accepts several personas for one such skill and still reports `AGENT_WRAPPERS` when none names it; every other persona check still applies to each persona. A test covers two personas for one hinted skill.
+- `fix-bug` 2.0.1: the description's first sentence says that the skill applies whenever the owner reports a bug or asks to fix a bug, before any code is read, so a session loads it before reading code. The body is unchanged. A docs test checks that the description stays under 700 characters and names a phrase from its closing trigger list within its first 200 characters, and reports where that phrase starts in the old description.
+- `bug-fixer` persona, on all three hosts: the description says that a run starts with `@fix-bug` in the main session or, in OpenCode, with the `bugfix-loop` agent. One sentence, the same in each file, says that a task holding neither "diagnose only" with a `bugRef` nor the owner's yes with the record changes nothing and gets one `blocked` handback whose `nextAction` names those two starts. Its rules, tools, and `readonly` are unchanged. An install test checks the sentence in each installed file and names a copy without it by file.
+- `plan-writer` persona, on all three hosts: it may launch `plan-researcher` for web research, once when the external-research reference's rule calls for it, and reads the web itself when the launch is refused or, on Grok Build, when it is already a child's child. The OpenCode file allows that launch after the `plan-scout` allow. The OpenCode `plan-researcher` description no longer says that no planning agent launches it, and a child that was given questions runs the Workflow; only a child with no question replies `NOT WRITTEN` at once. Its rules are unchanged. The Launch table in the test and in `docs/personas.md` gives plan-writer `plan-scout` and `plan-researcher`; a copy where plan-reviewer may launch the researcher is reported, and a test checks that each researcher body limits the early reply to a missing question.
+- `plan-writer` 3.7.0: the external-research reference has a new section, before "A research note", on sending research to `plan-researcher` when that agent is available and allowed. The writer sends the research questions in one launch when the request asks for research on the web or the research step would open three or more sources, and launches once more after the owner's answers only when they add a new point. A smaller lookup stays with the writer. It uses only the note whose path the child's reply names, by the research-note rules. On a refused launch or a `NOT WRITTEN` reply it reads the web itself, and it never cites a note this run did not write, with no exception. The research-note rules, for a note the request or the owner names, are unchanged. A contract test checks each rule, reports a copy without the refused-launch and reply-note rules, and reports a copy that lets a named older note through.
+- `plan-builder` 5.1.1: the comments in its scripts name no file path, the capture script's header drops the usage lines it already prints, and two step comments in the receipt command name what the code does. The scripts' behavior is unchanged.
+- `plan-review` 5.3.5: the comments in its scripts name no file path, and the validator's header drops the usage lines it already prints. The scripts' behavior is unchanged.
+- `plan-result-review` 2.6.1: the comments in its inventory script name no file path, and its header drops the usage line it already prints. The script's behavior is unchanged.
+- `quality-gates` 0.2.1: the comments in its detect script name no file path, and its header drops the usage line it already prints. The script's behavior is unchanged.
+
 ## [1.7.1] - 2026-12-16
 
 ### Changed

@@ -7,6 +7,7 @@
       "devDependencies": {
         "@ast-grep/cli": "0.51.3",
         "@biomejs/biome": "2.6.10",
+        "biome-plugin-aislop": "github:Sillybit-io/biome-plugin-aislop#v0.2.0",
         "lefthook": "2.2.4",
         "markdownlint-cli2": "0.24.2",
       },
@@ -74,6 +75,8 @@
     "ansi-regex": ["ansi-regex@6.6.0", "", {}, "sha512-XZ5apbzreCbXSKwPjJstu8R0zOi247w3XYwWxtwBXgpZrCyc1Ka7p9/xY0A9/diMewmHbEKz+FIraWaEWjlN5g=="],
 
     "argparse": ["argparse@3.0.4", "", {}, "sha512-fwWK3Zq22l4XJJjx5mcBHGikIk+hJqO+32dPm0Jur7+rtG5x1scOjSfdT9ZKeWHPpsya/l0HHK4tDImBkTrtvA=="],
+
+    "biome-plugin-aislop": ["biome-plugin-aislop@github:Sillybit-io/biome-plugin-aislop#31620ce", { "peerDependencies": { "@biomejs/biome": "2.6.10" } }, "Sillybit-io-biome-plugin-aislop-31620ce", "sha512-AJlBJDIBKiFYN9aZUNS/QIH1ZYNWv3OCjxXafe2XVBog0Q9vSTgpOjDaO+ZV1B+VwatZ5jp8SlnGxqGHRGjJHQ=="],
 
     "braces": ["braces@3.0.3", "", { "dependencies": { "fill-range": "^7.1.1" } }, "sha512-yQbXgO/OSZVD2IsiLlro+7Hf6Q18EJrKSEsdoMzKePKXct3gvD8oLcOQdIzGupr5Fj+EDe8gO/lxc1BzfMpxvA=="],
 
