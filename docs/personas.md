@@ -65,7 +65,7 @@ The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agen
 | --- | --- | --- | --- |
 | plan-builder | all | yes | plan-builder, plan-result-reviewer, plan-writer, plan-reviewer |
 | plan-loop | primary | yes | plan-writer, plan-reviewer |
-| plan-writer | all | yes | plan-scout |
+| plan-writer | all | yes | plan-scout, plan-researcher |
 | plan-reviewer | all | yes | plan-scout |
 | plan-result-reviewer | subagent | no | plan-scout |
 | plan-scout | subagent | no | none |

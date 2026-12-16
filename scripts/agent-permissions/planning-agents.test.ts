@@ -25,7 +25,7 @@ const PERSONAS = ["plan-writer", "plan-reviewer", "plan-scout", "plan-builder", 
 type Persona = (typeof PERSONAS)[number];
 
 // D6's table, restated as test fixtures: the OpenCode mode and the exact set
-// of other planning personas each may launch as a subagent.
+// of agents each planning persona may launch as a subagent.
 const EXPECTED_MODE: Record<Persona, string> = {
   "plan-writer": "all",
   "plan-reviewer": "all",
@@ -35,8 +35,8 @@ const EXPECTED_MODE: Record<Persona, string> = {
   "plan-result-reviewer": "subagent",
 };
 
-const EXPECTED_DELEGATES: Record<Persona, Persona[]> = {
-  "plan-writer": ["plan-scout"],
+const EXPECTED_DELEGATES: Record<Persona, readonly string[]> = {
+  "plan-writer": ["plan-scout", "plan-researcher"],
   "plan-reviewer": ["plan-scout"],
   "plan-scout": [],
   "plan-builder": ["plan-builder", "plan-result-reviewer", "plan-writer", "plan-reviewer"],
@@ -48,7 +48,8 @@ const EXPECTED_DELEGATES: Record<Persona, Persona[]> = {
 // the exact set of agents it may launch. The six planning rows are the
 // fixtures above; bugfix-loop launches only bug-fixer and bug-fix-reviewer;
 // bug-fixer, bug-fix-reviewer, quality-engineer, tech-writer, ui-engineer,
-// and plan-researcher launch no agent, and no row launches plan-researcher.
+// and plan-researcher launch no agent, and only plan-writer's row launches
+// plan-researcher.
 type LaunchRow = { mode: string; launches: readonly string[] };
 
 const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>([
@@ -543,7 +544,7 @@ describe("planning agents: mutation detection", () => {
         // The "*" deny now decides the writer, so the launch set misses an agent
         // of plan-builder's row, which the delegation test reports.
         expect(effect(fm.permissions, "subagent", "plan-writer")).toBe("deny");
-        const launches = PERSONAS.filter((other) => effect(fm.permissions, "subagent", other) === "allow");
+        const launches: string[] = PERSONAS.filter((other) => effect(fm.permissions, "subagent", other) === "allow");
         const missing = EXPECTED_DELEGATES["plan-builder"].filter((other) => !launches.includes(other));
         expect(missing).toEqual(["plan-writer"]);
       },
@@ -704,25 +705,46 @@ describe("plan-researcher: web reading and one note under docs/plans/research/",
     }
   });
 
-  test("a copy where plan-writer may launch plan-researcher is reported by the launch table check", () => {
+  test("plan-writer may launch plan-researcher, and a copy where plan-reviewer may is reported by the launch table check", () => {
     expect(launchTableDifferences(agentsRoot, "plan-writer", "launch")).toEqual([]);
+    expect(launchTableDifferences(agentsRoot, "plan-reviewer", "launch")).toEqual([]);
     const root = mkdtempSync(join(tmpdir(), "planning-agents-researcher-"));
     try {
       for (const persona of listAgentDirs(agentsRoot)) {
         cpSync(join(agentsRoot, persona), join(root, persona), { recursive: true });
       }
-      const path = join(root, "plan-writer", "opencode.md");
+      const path = join(root, "plan-reviewer", "opencode.md");
       const text = readFileSync(path, "utf8");
       const scoutRule = '  - action: subagent\n    resource: "plan-scout"\n    effect: allow\n';
       const changed = text.replace(scoutRule, `${scoutRule}  - action: subagent\n    resource: "plan-researcher"\n    effect: allow\n`);
       expect(changed).not.toBe(text);
       writeFileSync(path, changed);
-      expect(launchTableDifferences(root, "plan-writer", "launch")).toEqual(["plan-writer: subagent plan-researcher is allow, not deny"]);
+      expect(launchTableDifferences(root, "plan-reviewer", "launch")).toEqual(["plan-reviewer: subagent plan-researcher is allow, not deny"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("each researcher body sends only a child with no question to the early NOT WRITTEN reply", () => {
+    for (const file of AGENT_WRAPPERS) {
+      expect({ file, differences: researcherEarlyReplyDifferences(file, readWrapper("plan-researcher", file)) }).toEqual({ file, differences: [] });
+    }
+    const text = readWrapper("plan-researcher", "opencode.md");
+    const limited = "you cannot ask the owner: run the Workflow for the questions you were given, and only when no question was given, reply with the skill's `NOT WRITTEN` line and stop.";
+    const changed = text.replace(limited, "you cannot ask the owner: reply with the skill's `NOT WRITTEN` line and stop.");
+    expect(changed).not.toBe(text);
+    expect(researcherEarlyReplyDifferences("opencode.md", changed)).toEqual(["plan-researcher/opencode.md: a sentence sends a child to `NOT WRITTEN` without a missing question"]);
+  });
 });
+
+/** Every body sentence that names `NOT WRITTEN` must say "no question"; returns
+ * one line naming the file when not. */
+function researcherEarlyReplyDifferences(file: string, text: string): string[] {
+  const body = text.slice(text.indexOf("\n---", 3) + 4);
+  const sentences = body.split(/(?<=\.)\s+/).filter((sentence) => sentence.includes("`NOT WRITTEN`"));
+  if (sentences.length === 0) return [`plan-researcher/${file}: no sentence names the \`NOT WRITTEN\` reply`];
+  return sentences.some((sentence) => !sentence.includes("no question")) ? [`plan-researcher/${file}: a sentence sends a child to \`NOT WRITTEN\` without a missing question`] : [];
+}
 
 /** bugfix-loop's OpenCode rules, in order, as `action resource effect`. */
 const BUGFIX_LOOP_RULES: readonly string[] = [
