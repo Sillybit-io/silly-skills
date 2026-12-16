@@ -23,7 +23,7 @@ Use this section when the `plan-researcher` agent is available and your rules al
 3. A smaller lookup stays with the writer: open those sources yourself.
 4. Use only the note whose path the child's reply names, by the rules of "A research note" below.
 5. When the launch is refused or the child replies `NOT WRITTEN`, read the web as the rest of this file says.
-6. Never cite a note this run did not write, such as an older note in `docs/plans/research/`, unless the request or the owner names it.
+6. Never cite a note this run did not write, such as an older note in `docs/plans/research/`.
 
 ## A research note
 

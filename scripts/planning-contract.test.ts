@@ -1,7 +1,7 @@
 /**
  * Per-package authoring check for the planning skills and create-agent.
  *
- *   PLANNING_SKILLS=plan-writer,plan-review bun test scripts/planning-contract.test.ts --test-name-pattern 'package structure'
+ *   PLANNING_SKILLS=plan-writer,plan-review bun test planning-contract --test-name-pattern 'package structure'
  *
  * Each selected skill is copied with its persona into a disposable catalogue
  * whose README badge matches that catalogue, and the real validator runs
@@ -226,7 +226,7 @@ const RESEARCHER_LAUNCH_RULES: [string, RegExp][] = [
   ["small-lookup", /A smaller lookup stays with the writer/],
   ["reply-note", /Use only the note whose path the child's reply names/],
   ["refused", /When the launch is refused or the child replies `NOT WRITTEN`, read the web as the rest of this file says/],
-  ["no-foreign-note", /Never cite a note this run did not write/],
+  ["no-foreign-note", /Never cite a note this run did not write, such as an older note in `docs\/plans\/research\/`\./],
 ];
 
 /** Returns the rules the `## Sending research to plan-researcher` section of an external-research reference lacks. */
@@ -250,6 +250,12 @@ describe("plan-writer: sending research to plan-researcher", () => {
     const broken = reference.replace("When the launch is refused or the child replies `NOT WRITTEN`, read the web as the rest of this file says", "When the launch is refused, stop").replace("Use only the note whose path the child's reply names", "Use any note in the research folder");
     expect(researcherLaunchGaps(broken)).toEqual(["reply-note", "refused"]);
     expect(researcherLaunchGaps(reference.replace("## Sending research to plan-researcher", "## Researcher"))).toEqual(["section"]);
+  });
+
+  test("a copy that lets a refused launch cite an older note the request or the owner names is reported", () => {
+    const broken = reference.replace("such as an older note in `docs/plans/research/`.", "such as an older note in `docs/plans/research/`, unless the request or the owner names it.");
+    expect(broken).not.toBe(reference);
+    expect(researcherLaunchGaps(broken)).toEqual(["no-foreign-note"]);
   });
 });
 
@@ -582,7 +588,8 @@ test("plan-review: the fix-induced example's exact text removes the QA part the 
   expect(result.errors).toEqual([]);
   expect(result.exitCode).toBe(0);
   const todo = parsePlan(after).todos.find((t) => t.id === "T1");
-  expect(todo === undefined ? null : requiredCheckIds(todo)).toEqual(["acceptance", "qa:happy", "qa:failure"]);
+  if (todo === undefined) throw new Error("the fixture plan has no todo T1 after the Exact text copy");
+  expect(requiredCheckIds(todo)).toEqual(["acceptance", "qa:happy", "qa:failure"]);
 });
 
 /** A numbered Workflow step that a test finds by its bold label, with the step number and the names it must hold. */
