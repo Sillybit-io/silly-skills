@@ -236,6 +236,16 @@ describe("agent-install.sh", () => {
     expect(readFileSync(join(dest, "plan-reviewer.md"), "utf8")).toContain("model:");
   });
 
+  test("run from the repo root installs the product-analyst persona with its model and skill", () => {
+    const dest = newDir();
+    const result = run(["--tool", "opencode", "--agent", "product-analyst", "--dest", dest]);
+
+    expect(result.code).toBe(0);
+    const installed = readFileSync(join(dest, "product-analyst.md"), "utf8");
+    expect(installed).toContain("model: anthropic/claude-fable-5-2#high");
+    expect(installed).toContain("extract-product-overview");
+  });
+
   test("--dry-run --source prints the raw GitHub URL and does not write", () => {
     const dest = newDir();
     const result = run(["--tool", "opencode", "--agent", "plan-writer", "--source", "https://github.com/Sillybit-io/silly-skills/tree/main", "--dest", dest, "--dry-run"]);
@@ -449,7 +459,7 @@ describe("agent-install.sh grok-build and the deprecated cursor name", () => {
   test("every shipped grok-build.md reads the first of its three skill paths that exists and stops on a malformed copy", () => {
     const agents = join(import.meta.dir, "..", "agents");
     const personas = readdirSync(agents).sort();
-    expect(personas).toHaveLength(13);
+    expect(personas).toHaveLength(14);
     for (const persona of personas) {
       const skill = readFileSync(join(agents, persona, "skill"), "utf8").trim();
       const body = readFileSync(join(agents, persona, "grok-build.md"), "utf8");

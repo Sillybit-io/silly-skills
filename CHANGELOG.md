@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `extract-product-overview` 0.1.0, a new `docs` skill: it writes one presentation-ready product overview from a repository's own evidence, at `docs/product-overview.md`. It finds the product documents first, labels every claim by its source, lists the open questions, and shapes each section as one slide. It updates an earlier overview in place only after a yes in that run and a backup it read back.
+- `product-analyst` persona for `extract-product-overview`, on all three hosts. It pins the skill's suggested model, and each file says which limits its tool enforces and which only its prompt holds. `docs/personas.md` lists it, and the README's Install section names the persona installer as the second step.
+- Tests and counts: a contract test pins the skill's Output format, its Workflow, the example document's slide rules, and the README and `docs/personas.md` rows. The catalogue counts 23 skills and 14 personas.
+
 ## [1.8.0] - 2026-12-16
 
 ### Added
