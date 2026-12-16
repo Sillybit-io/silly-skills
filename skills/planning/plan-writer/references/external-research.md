@@ -14,6 +14,17 @@ Research ends when every external contract a todo relies on is verified, not whe
 
 General guidance, analogies, and examples for a different version do not verify a contract. When the documentation cannot be reached, record the access failure and any substitute evidence, such as the installed package's source. Keep the contract on the frontier until something establishes it.
 
+## Sending research to plan-researcher
+
+Use this section when the `plan-researcher` agent is available and your rules allow you to launch it. Otherwise read the web yourself, as the rest of this file says.
+
+1. Send the research questions, one line each, to one `plan-researcher` launch when the request asks for research on the web, or when the research step would open three or more sources.
+2. One more launch follows the owner's answers only when they add a new point, as "After the owner's answers" says.
+3. A smaller lookup stays with the writer: open those sources yourself.
+4. Use only the note whose path the child's reply names, by the rules of "A research note" below.
+5. When the launch is refused or the child replies `NOT WRITTEN`, read the web as the rest of this file says.
+6. Never cite a note this run did not write, such as an older note in `docs/plans/research/`, unless the request or the owner names it.
+
 ## A research note
 
 Use this section when the request or the owner names a research note, a file under `docs/plans/research/`. Without a note, the rest of this file applies as written.

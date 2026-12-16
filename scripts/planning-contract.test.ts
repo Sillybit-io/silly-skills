@@ -219,6 +219,40 @@ describe("plan-writer: research note", () => {
   });
 });
 
+/** Each rule the `## Sending research to plan-researcher` section must hold, with the text that states it. */
+const RESEARCHER_LAUNCH_RULES: [string, RegExp][] = [
+  ["when", /to one `plan-researcher` launch when the request asks for research on the web, or when the research step would open three or more sources/],
+  ["after-answers", /One more launch follows the owner's answers only when they add a new point/],
+  ["small-lookup", /A smaller lookup stays with the writer/],
+  ["reply-note", /Use only the note whose path the child's reply names/],
+  ["refused", /When the launch is refused or the child replies `NOT WRITTEN`, read the web as the rest of this file says/],
+  ["no-foreign-note", /Never cite a note this run did not write/],
+];
+
+/** Returns the rules the `## Sending research to plan-researcher` section of an external-research reference lacks. */
+function researcherLaunchGaps(reference: string): string[] {
+  const start = reference.indexOf("## Sending research to plan-researcher");
+  if (start < 0) return ["section"];
+  const end = reference.indexOf("\n## ", start + 1);
+  const section = reference.slice(start, end < 0 ? undefined : end);
+  return RESEARCHER_LAUNCH_RULES.filter(([, rule]) => !rule.test(section)).map(([id]) => id);
+}
+
+describe("plan-writer: sending research to plan-researcher", () => {
+  const reference = readFileSync(join(repo, "skills/planning/plan-writer/references/external-research.md"), "utf8");
+
+  test("the section holds every rule, before the research-note section", () => {
+    expect(researcherLaunchGaps(reference)).toEqual([]);
+    expect(reference.indexOf("## Sending research to plan-researcher")).toBeLessThan(reference.indexOf("## A research note"));
+  });
+
+  test("a copy without the refused-launch rule or the reply-note rule is reported", () => {
+    const broken = reference.replace("When the launch is refused or the child replies `NOT WRITTEN`, read the web as the rest of this file says", "When the launch is refused, stop").replace("Use only the note whose path the child's reply names", "Use any note in the research folder");
+    expect(researcherLaunchGaps(broken)).toEqual(["reply-note", "refused"]);
+    expect(researcherLaunchGaps(reference.replace("## Sending research to plan-researcher", "## Researcher"))).toEqual(["section"]);
+  });
+});
+
 describe("SKILL.md byte budget", () => {
   for (const [skill, cap] of Object.entries(BODY_BYTE_CAPS)) {
     test(`${skill}: SKILL.md body stays within its byte budget`, () => {
