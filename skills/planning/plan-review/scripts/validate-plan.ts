@@ -1119,22 +1119,30 @@ const MAX_LINKS = 40;
  * order, so a `..` after a link steps up from the link's target. Returns the
  * link-free path and the links met, each at its own link-free path. A target
  * outside the project, a `..` above the root, or more than 40 links, gives null. `linkAt` takes a project-relative path and
- * returns its link text, or null when it is no link. Pure.
+ * returns its link text, or null when it is no link. When `canStepUp` is
+ * given, a `..` may cancel a component only when it returns true for that
+ * component's path and the link whose target text gave the component, or
+ * null when the walked path itself gave it; otherwise the walk gives null.
+ * Pure.
  */
-export function resolveLinks(path: string, linkAt: (p: string) => string | null, root: string): { real: string; links: string[] } | null {
-  const done: string[] = [];
-  let pending = path.split("/");
+export function resolveLinks(path: string, linkAt: (p: string) => string | null, root: string, canStepUp?: (component: string, from: string | null) => boolean): { real: string; links: string[] } | null {
+  type Part = { name: string; from: string | null };
+  const done: Part[] = [];
+  const joined = (parts: Part[]): string => parts.map((p) => p.name).join("/");
+  let pending: Part[] = path.split("/").map((name) => ({ name, from: null }));
   const links: string[] = [];
   let hops = 0;
   while (pending.length > 0) {
-    const part = pending.shift() as string;
-    if (part === "" || part === ".") continue;
-    if (part === "..") {
+    const part = pending.shift() as Part;
+    if (part.name === "" || part.name === ".") continue;
+    if (part.name === "..") {
       if (done.length === 0) return null;
+      const top = done[done.length - 1];
+      if (canStepUp && !canStepUp(joined(done), top.from)) return null;
       done.pop();
       continue;
     }
-    const at = [...done, part].join("/");
+    const at = joined([...done, part]);
     const target = linkAt(at);
     if (target === null) {
       done.push(part);
@@ -1142,6 +1150,7 @@ export function resolveLinks(path: string, linkAt: (p: string) => string | null,
     }
     if (++hops > MAX_LINKS) return null;
     if (!links.includes(at)) links.push(at);
+    const given = (names: string[]): Part[] => names.map((name) => ({ name, from: at }));
     if (isAbsolute(target)) {
       // Keep the target's own components: `..` after a link must step up from
       // the link's target, which only the walk knows.
@@ -1150,10 +1159,10 @@ export function resolveLinks(path: string, linkAt: (p: string) => string | null,
       const parts = split(target);
       if (base.some((c, i) => parts[i] !== c)) return null;
       done.length = 0;
-      pending = [...parts.slice(base.length), ...pending];
-    } else pending = [...target.split("/"), ...pending];
+      pending = [...given(parts.slice(base.length)), ...pending];
+    } else pending = [...given(target.split("/")), ...pending];
   }
-  return { real: done.join("/"), links };
+  return { real: joined(done), links };
 }
 
 /** A `linkAt` for `resolveLinks` that reads the live links under `root`. Read-only. */
@@ -1500,8 +1509,14 @@ function snapshotSource(root: string, snap: { manifest: Manifest; dir: string })
     const w = rows.get(p)?.worktree;
     return w?.state === "symlink" ? readSnapshotBlob(snap.dir, w.sha256).toString("utf8") : null;
   };
+  // A component a `..` cancels must be known not to be a link the snapshot
+  // missed: a recorded checkout, a directory that holds a row, or a component
+  // whose link the snapshot includes, so the capture walked its target.
+  const paths = snap.manifest.paths.map((r) => r.path);
+  const included = new Set(snap.manifest.includes ?? []);
+  const canStepUp = (component: string, from: string | null): boolean => rows.get(component)?.worktree.state === "commit" || (from !== null && included.has(from)) || paths.some((p) => p.startsWith(`${component}/`));
   const read = (path: string): Buffer | null => {
-    const real = rows.get(path)?.worktree.state === "file" ? path : (resolveLinks(path, linkAt, root)?.real ?? null);
+    const real = rows.get(path)?.worktree.state === "file" ? path : (resolveLinks(path, linkAt, root, canStepUp)?.real ?? null);
     if (real === null) return null;
     const row = rows.get(real);
     if (!row) return checkoutBytes(root, rows, real, layers);

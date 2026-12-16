@@ -3492,29 +3492,35 @@ describe("snapshots that take in cited ignored sources", () => {
     expect([stopped.drift, stopped.recoveryRequired]).toEqual([[], false]);
 
     // A new OKAY round on the plan as it is, recorded by the receipt command, takes in the rest of each chain.
-    const gate = gateRecord(s.root, specOf(s.root, read(s.root, PLAN).replace("review_round: 2", "review_round: 3")), { round: 3 });
-    writePlan(s.root, read(s.root, PLAN).replace("review_round: 2", "review_round: 3"));
-    writeGate(s.root, gate);
-    gateSources(s.root, `${DIR_LINK}/app.ts`, FILE_LINK);
-    const older = read(s.root, REVIEWS)
+    const line = roundThree(s.root, `${DIR_LINK}/app.ts`, FILE_LINK);
+    expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
+    expect(line).not.toContain("errors:");
+  });
+
+  /** A new OKAY round 3 on the plan as it is, with each `gate` path as a gate record source, recorded by the receipt command as an amend; returns its line. */
+  const roundThree = (root: string, ...gate: string[]): string => {
+    const plan = read(root, PLAN).replace("review_round: 2", "review_round: 3");
+    const record = gateRecord(root, specOf(root, plan), { round: 3 });
+    writePlan(root, plan);
+    writeGate(root, record);
+    gateSources(root, ...gate);
+    const older = read(root, REVIEWS)
       .split("\n### Round ")
       .slice(1)
       .map((r) => `### Round ${r}`);
     writeReviews(
-      s.root,
+      root,
       historyTable([
         [1, "OKAY", 0],
         [2, "OKAY", 0],
         [3, "OKAY", 0],
       ]),
-      [renderRound(gate), ...older],
+      [renderRound(record), ...older],
     );
-    git(s.root, "add", "--", DIR);
-    git(s.root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
-    const line = receipt(s.root, "--event", "amend", "--note", "round 3 on the plan as it is", "--commit", "HEAD");
-    expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
-    expect(line).not.toContain("errors:");
-  });
+    git(root, "add", "--", DIR);
+    git(root, "commit", "-q", "-m", "docs(plans): amend fixture plan");
+    return receipt(root, "--event", "amend", "--note", "round 3 on the plan as it is", "--commit", "HEAD");
+  };
 
   const ALIAS_CHAIN = "vendor/alias";
   const PIVOT = "vendor/pivot";
@@ -3541,6 +3547,18 @@ describe("snapshots that take in cited ignored sources", () => {
     const links = (map: Record<string, string>) => (p: string) => map[p] ?? null;
     expect(resolveLinks(ALIAS_CHAIN, links({ [ALIAS_CHAIN]: "/project/vendor/pivot/../types.ts", [PIVOT]: "sub/dir" }), "/project")).toEqual({ real: CHAIN_REAL, links: [ALIAS_CHAIN, PIVOT] });
     expect(resolveLinks("a/x", links({ a: "/project/c/../../out" }), "/project")).toBeNull();
+    // With canStepUp, a `..` cancels only a component it accepts, given the link whose target gave it.
+    const asked: [string, string | null][] = [];
+    const only = (ok: string) => (c: string, from: string | null) => {
+      asked.push([c, from]);
+      return c === ok;
+    };
+    expect(resolveLinks(ALIAS_CHAIN, links({ [ALIAS_CHAIN]: "/project/vendor/pivot/../types.ts", [PIVOT]: "sub/dir" }), "/project", only("vendor/sub/dir"))).toEqual({ real: CHAIN_REAL, links: [ALIAS_CHAIN, PIVOT] });
+    expect(asked).toEqual([["vendor/sub/dir", PIVOT]]);
+    expect(resolveLinks(ALIAS_CHAIN, links({ [ALIAS_CHAIN]: "/project/vendor/pivot/../types.ts" }), "/project", only("vendor/sub/dir"))).toBeNull();
+    expect(asked.at(-1)).toEqual([PIVOT, ALIAS_CHAIN]);
+    expect(resolveLinks("a/../b", links({}), "/project", only("x"))).toBeNull();
+    expect(asked.at(-1)).toEqual(["a", null]);
     const root = tempDir();
     absoluteChain(root);
     const walked = resolveLinks(ALIAS_CHAIN, liveLinkAt(root), root);
@@ -3573,6 +3591,38 @@ describe("snapshots that take in cited ignored sources", () => {
     const result = resume(changed.root);
     expect([...new Set(codes(result))]).toEqual(["APPROVAL_BASELINE_MISMATCH"]);
     expect([result.resumeEligible, result.drift, result.recoveryRequired]).toEqual([false, [], false]);
+  });
+
+  test("absolute chain: a snapshot that misses the pivot link keeps the mismatch until a new round", () => {
+    // The alias and the decoy are tracked, so the older snapshot holds them, but not the ignored pivot or the real file.
+    const tracked = (root: string): void => {
+      absoluteChain(root, TYPES);
+      git(root, "add", "-f", "--", ALIAS_CHAIN, DECOY);
+      git(root, "commit", "-q", "-m", "vendor alias");
+    };
+    const MISMATCH: Record<string, [string, string]> = {
+      gate: ["APPROVAL_BASELINE_MISMATCH", `approved source ${ALIAS_CHAIN} does not match the amend snapshot of receipt 3`],
+      index: ["CITATION", ALIAS_CHAIN],
+    };
+    for (const kind of ["gate", "index"] as const) {
+      const options = kind === "gate" ? { gate: [ALIAS_CHAIN] } : { index: [ALIAS_CHAIN] };
+      const s = stoppedBuild({ project: tracked, ...options });
+      expect(chainRows(s.root, lastAfter(s.root))).toEqual({ [ALIAS_CHAIN]: "symlink", [DECOY]: "file" });
+      const stopped = resume(s.root);
+      expect([stopped.resumeEligible, stopped.drift, [...new Set(codes(stopped))]]).toEqual([false, [], [MISMATCH[kind][0]]]);
+      expect(stopped.errors.map((e: { message: string }) => e.message).join("\n")).toContain(MISMATCH[kind][1]);
+      writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
+      expect([...new Set(codes(resume(s.root)))]).toEqual([MISMATCH[kind][0]]);
+      writeFileSync(join(s.root, CHAIN_REAL), TYPES);
+
+      // A new round's amend takes in the pivot and the real file, and the walk then reaches the real file.
+      const line = roundThree(s.root, ...(kind === "gate" ? [ALIAS_CHAIN] : []));
+      expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
+      expect(chainRows(s.root, lastAfter(s.root))).toEqual({ ...CHAIN_ROWS, [DECOY]: "file" });
+      expect(resume(s.root).errors).toEqual([]);
+      writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
+      expect(resume(s.root).resumeEligible).toBe(false);
+    }
   });
 });
 
