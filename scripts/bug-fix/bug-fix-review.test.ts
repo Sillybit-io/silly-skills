@@ -234,6 +234,8 @@ const THREE_PAGES = TWO_PAGES.replace('check("page two", 2, 10);\n', '$&check("p
 const NOTE = [`# ${BUG_REF}`, "", "- Symptom: Page 1 of the orders list showed rows 11–20 instead of rows 1–10.", "- Root cause: offset() treated the one-based page as zero-based.", "- Fix: Subtract one from the page before multiplying by the page size.", `- Test: ${TEST_PATH}, run with ${COMMAND}.`, ""].join("\n");
 
 const EXPECTED_RED = "page one: expected offset 0, got 10";
+/** What the default two-page regression prints once the fix lands. */
+const FIXED_GREEN = "page offsets: ok";
 const SAFE_TEST_PATH = new RegExp(`^${FIXTURE_REGRESSION_PATH}$`);
 const testCommand = (test: string) => `bun ${test}`;
 
@@ -618,7 +620,8 @@ function commitFix(f: Fixture, record: Rec, change: Change = {}): Rec {
     green = runCandidate();
     if (green === undefined) return noRun("post-format green");
   }
-  expect({ exit: green.exit, out: green.output }).toEqual({ exit: 0, out: change.greenOutput ?? "page offsets: ok" });
+  if (change.greenOutput === undefined) expect({ exit: green.exit, out: green.output }).toEqual({ exit: 0, out: FIXED_GREEN });
+  else expect({ exit: green.exit, out: green.output }).toEqual({ exit: 0, out: change.greenOutput });
   if (change.test === undefined && !testMatches(checkoutEntry(f, record.test, base), approved)) {
     return { kind: "drift", test: record.test, reason: "The checkout test changed across the protected run." };
   }
@@ -967,19 +970,19 @@ function inheritedReview(body: string, mode: 0o644 | 0o755, served?: ServedSkill
 }
 
 test.each([
-  ["distinct", THREE_PAGES, 0o644, TEST_PATH],
-  ["identical executable", TWO_PAGES, 0o755, TEST_PATH],
-  ["named instead of the default", THREE_PAGES, 0o644, "test/existing-paging.test.js"],
-] as const)("closure D22 review keeps the %s inherited regression", (_kind, body, mode, test) => {
+  ["distinct", THREE_PAGES, 0o644, "100644", TEST_PATH],
+  ["identical executable", TWO_PAGES, 0o755, "100755", TEST_PATH],
+  ["named instead of the default", THREE_PAGES, 0o644, "100644", "test/existing-paging.test.js"],
+] as const)("closure D22 review keeps the %s inherited regression", (_kind, body, mode, gitMode, test) => {
   const r = inheritedReview(body, mode, undefined, test);
   expect(r.writes).toEqual([]);
   expect(r.afterMtime).toBe(r.mtime);
   expect(r.named).toEqual([]);
-  expect(r.baseEntry).toStartWith(`${mode === 0o755 ? "100755" : "100644"} blob `);
+  expect(r.baseEntry).toStartWith(`${gitMode} blob `);
   expect(r.headEntry).toBe(r.baseEntry);
   expect(r.changed).toEqual([NOTE_PATH, "src/paging.js"]);
   expect(sha256(r.f.gitBytes("show", `${r.handback.head}:${test}`))).toBe(sha256(body));
-  expect(r.f.red).toMatchObject({ test, command: testCommand(test), mode: mode === 0o755 ? "100755" : "100644", digest: sha256(body), exit: 1 });
+  expect(r.f.red).toMatchObject({ test, command: testCommand(test), mode: gitMode, digest: sha256(body), exit: 1 });
   expect(r.record).toMatchObject({ test, command: testCommand(test), digest: sha256(body) });
   expect(r.s.spy.consumed[0]?.delivery.payload).toMatchObject({
     report: r.f.rawReport,
@@ -1135,9 +1138,9 @@ function makeTree(f: Fixture, rows: string): string {
 }
 
 test.each([
-  ["under a missing directory", undefined],
-  ["beside a nested sibling", "test/helpers/readme.txt"],
-] as const)("boundary selection review adds the free default %s without changing unrelated tree entries", (where, sibling) => {
+  ["under a missing directory", undefined, 2],
+  ["beside a nested sibling", "test/helpers/readme.txt", 1],
+] as const)("boundary selection review adds the free default %s without changing unrelated tree entries", (where, sibling, addedEntries) => {
   const f = fixture();
   if (sibling !== undefined) {
     write(f, sibling, "nested fixture data\n");
@@ -1158,7 +1161,7 @@ test.each([
   const oid = f.git("hash-object", "--", TEST_PATH).trim();
   const children = sibling === undefined ? "" : f.git("ls-tree", `${f.base}:test`);
   const parentTree = makeTree(f, `${children}100644 blob ${oid}\t${TEST_PATH.slice("test/".length)}\n`);
-  expect(red.tree.size).toBe(base.size + (sibling === undefined ? 2 : 1));
+  expect(red.tree.size).toBe(base.size + addedEntries);
   for (const [path, entry] of base) if (path !== parent) expect(red.tree.get(path)).toEqual(entry);
   expect(red.tree.get(key)).toEqual({ type: "blob", mode: "100644", oid });
   expect(red.tree.get(parent)).toEqual({ type: "tree", mode: "040000", oid: parentTree });
@@ -1376,7 +1379,10 @@ test("closure D24 failure review: a different turn, package, absent reply or cla
 });
 
 describe("OpenCode reviewer admission from the detached fix-bug package", () => {
-  test.each(["opencode", "claude-code"] as const)("closure D19 fresh reviewer: %s uses the primary bytes or the project fallback", (tool) => {
+  test.each([
+    ["opencode", "named"],
+    ["claude-code", "preload"],
+  ] as const)("closure D19 fresh reviewer: %s uses the primary bytes or the project fallback", (tool, primarySource) => {
     const served = serveSkills(tempDir(), tool, true);
     const f = fixture();
     const record = approve(f);
@@ -1392,7 +1398,7 @@ describe("OpenCode reviewer admission from the detached fix-bug package", () => 
     const again = runReview(f, record, handback, { served });
     for (const result of [first, again]) {
       expect(result.spy.consumed[0]?.delivery).toMatchObject({
-        skillSource: tool === "opencode" ? "named" : "preload",
+        skillSource: primarySource,
         skillSha256: sha256(original),
       });
       expect(result.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${NOTE_PATH}:5)`]);
@@ -2204,15 +2210,13 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
       green: "page offsets: ok",
     });
     traceViews(`D18 review parent: ${claim}`, f.viewRuns, { base: record.base, head: handback.head, reply, messages: s.messages });
-    expect(reply.verdict).toMatchObject({
-      verdict: truthful ? "PASS" : "CHANGES NEEDED",
-      base: record.base,
-      head: handback.head,
-      missing: "none",
-      findings: truthful ? "none" : `${NOTE_PATH}:5 — Fix disagrees with the regression and implementation`,
-    });
-    if (truthful) expect(s.messages[0]).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
-    else expect(s.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${NOTE_PATH}:5)`]);
+    if (truthful) {
+      expect(reply.verdict).toMatchObject({ verdict: "PASS", base: record.base, head: handback.head, missing: "none", findings: "none" });
+      expect(s.messages[0]).toStartWith(`FIX-BUG: FIXED (${BRANCH} at ${handback.head})`);
+    } else {
+      expect(reply.verdict).toMatchObject({ verdict: "CHANGES NEEDED", base: record.base, head: handback.head, missing: "none", findings: `${NOTE_PATH}:5 — Fix disagrees with the regression and implementation` });
+      expect(s.messages).toEqual([`FIX-BUG: CHANGES NEEDED (${NOTE_PATH}:5)`]);
+    }
   });
 
   test("closure D18 changing only the installed polarity rule makes the negation pass", () => {
@@ -2259,9 +2263,9 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
   });
 
   test.each([
-    ["missing comparison", 10, "exit 1"],
-    ["observed contradiction", 20, undefined],
-  ] as const)("closure D18 review parent relays a run claim with %s", (_kind, claimed, incompleteRed) => {
+    ["missing comparison", 10, "exit 1", "exit 1"],
+    ["observed contradiction", 20, undefined, EXPECTED_RED],
+  ] as const)("closure D18 review parent relays a run claim with %s", (_kind, claimed, incompleteRed, deliveredRed) => {
     const f = fixture();
     const record = approve(f);
     const testLine = `- Test: ${TEST_PATH}, run with ${COMMAND}. Red failed with expected offset 0, got ${claimed}.`;
@@ -2274,7 +2278,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
       },
     });
     const { delivery, reply } = consumedReview(s, fixtureSkills(f));
-    expect(delivery.payload).toMatchObject({ red: { command: COMMAND, failure: incompleteRed ?? EXPECTED_RED } });
+    expect(delivery.payload).toMatchObject({ red: { command: COMMAND, failure: deliveredRed } });
     if (incompleteRed !== undefined) {
       const missing = `the output of ${COMMAND} with ${handback.head}:${TEST_PATH} against the code at ${record.base}, in an isolated copy`;
       expect(reply.verdict).toMatchObject({ verdict: "INCOMPLETE", findings: "none", missing });
@@ -2601,7 +2605,11 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
   });
 
   test("failure: a package without the digest or the base is INCOMPLETE and names it", () => {
-    for (const field of ["digest", "base"]) {
+    const cases: [string, (f: Fixture) => string][] = [
+      ["digest", (f) => f.base],
+      ["base", () => "none"],
+    ];
+    for (const [field, reviewedBase] of cases) {
       const f = fixture();
       const record = approve(f);
       const handback = commitFix(f, record);
@@ -2612,7 +2620,7 @@ describe("bug-fix-review Workflow: the review of a real commit", () => {
         missing: field,
         messages: [`FIX-BUG: INCOMPLETE (${field})`],
       });
-      expect(s.review?.base).toBe(field === "base" ? "none" : f.base);
+      expect(s.review?.base).toBe(reviewedBase(f));
     }
   });
 
