@@ -7,7 +7,26 @@ npx skills add Sillybit-io/silly-skills --skill fix-bug --skill bug-fix-review
 curl -fsSL https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/scripts/agent-install.sh | sh -s -- --tool opencode --agent bug-fixer,bug-fix-reviewer
 ```
 
-Swap `opencode` for `claude-code` or `grok-build`. The deprecated `cursor` still works and installs into `.cursor/agents`, the folder Grok Build's Agents Window reads. Then say "fix bug" in your main session and give it the report: a description, an issue, a log, a CI failure, a failing test, or a screenshot. In OpenCode, stay in your main session, such as Build: there is no agent to switch to. The main session launches `bug-fixer` to find the cause, and after the fix it launches a fresh `bug-fix-reviewer`. You can also call either child directly, like any subagent, but that does not start a fix: a child started on its own has no parent to check its limits, ask for your approval, or launch the review.
+Swap `opencode` for `claude-code` or `grok-build`. The deprecated `cursor` still works and installs into `.cursor/agents`, the folder Grok Build's Agents Window reads.
+
+Then start a run and give it the report: a description, an issue, a log, a CI failure, a failing test, or a screenshot. There are three ways to start:
+
+1. Type `@fix-bug` and the report in your main session, such as Build in OpenCode. OpenCode loads a skill you mention as `@fix-bug` itself, so this start does not depend on the model's choice.
+2. In OpenCode, switch to the `bugfix-loop` agent with Shift+Tab or `/agents`, and give it the report. It loads `fix-bug` and runs the same steps as the main session. Install it with a second command:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/scripts/agent-install.sh | sh -s -- --tool opencode --agent bugfix-loop
+   ```
+
+3. Say "fix bug" in your main session. The model then decides from the skill's description whether to load it, and it may not.
+
+The main session launches `bug-fixer` to find the cause, and after the fix it launches a fresh `bug-fix-reviewer`. You can also call either child directly, like any subagent, but that does not start a fix: a child started on its own has no parent to check its limits, ask for your approval, or launch the review. A `bug-fixer` you ask for by name changes nothing and replies with one `blocked` handback that names the two starts: `@fix-bug` in the main session, or the `bugfix-loop` agent in OpenCode.
+
+To have a plain bug report start the skill too, a project can copy this line into its own agent rules, such as `AGENTS.md`:
+
+```text
+When the owner reports a bug, load the fix-bug skill before you read any code.
+```
 
 Before each launch, the main session needs proof from the host that the child cannot launch an agent, and that the reviewer cannot write. Without that proof, it replies `FIX-BUG: INCOMPLETE (<what is missing>)` and launches nothing.
 

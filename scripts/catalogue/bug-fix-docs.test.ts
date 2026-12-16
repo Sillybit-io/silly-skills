@@ -1,8 +1,8 @@
 /**
  * The docs' guidance for the bug-fix pair, checked against the shipped files:
  * the two engineering skill links in README.md; the suggested-model rows, the
- * start row, and the two Launch rows in docs/personas.md; and the install
- * example and the result lines in docs/fix-bug.md. Each comparison returns
+ * start row, and the two Launch rows in docs/personas.md; and the two install
+ * examples and the result lines in docs/fix-bug.md. Each comparison returns
  * one line per difference, so a test can also run it on an in-memory copy of
  * a page with one thing broken.
  *
@@ -214,11 +214,13 @@ function launchRowDifferences(text: string): string[] {
 
 type Example = { skills: string[]; personas: string[]; tools: string[] };
 
-/** The skill ids, personas, and tools that the bash block of the usage section installs. */
-function installExample(text: string): Example {
+/** The skill ids, personas, and tools that a bash block of the usage section
+ * installs: the first block by default, or the block at `index`. */
+function installExample(text: string, index = 0): Example {
   const lines = section(text, USAGE);
-  const open = lines.findIndex((line) => line.trim() === "```bash");
-  const close = lines.findIndex((line, i) => i > open && line.trim() === "```");
+  const opens = lines.flatMap((line, i) => (line.trim() === "```bash" ? [i] : []));
+  const open = opens[index] ?? -1;
+  const close = lines.findIndex((line, i) => open !== -1 && i > open && line.trim() === "```");
   const example: Example = { skills: [], personas: [], tools: [] };
   if (open === -1 || close === -1) return example;
   for (const line of lines.slice(open + 1, close)) {
@@ -366,6 +368,20 @@ describe("bug-fix docs: the README and guide pages against the shipped files", (
         paths: personas.map((persona) => realpathSync(join(repo, "agents", persona, file))),
       });
     }
+  });
+
+  test("the second install block resolves bugfix-loop to its shipped OpenCode file on a dry run", () => {
+    const second = installExample(FIX_BUG, 1);
+    expect(second).toEqual({ skills: [], personas: ["bugfix-loop"], tools: ["opencode"] });
+    expect(sidecar("bugfix-loop")).toBe("fix-bug");
+    const run = Bun.spawnSync(["sh", join(repo, "scripts", "agent-install.sh"), "--tool", "opencode", "--agent", "bugfix-loop", "--dry-run"], {
+      cwd: repo,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect({ exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ exit: 0, stderr: "" });
+    const printed = run.stdout.toString().trim().split("\n");
+    expect(printed.map((path) => realpathSync(path))).toEqual([realpathSync(join(repo, "agents", "bugfix-loop", "opencode.md"))]);
   });
 
   test("each child is started in OpenCode by asking the main agent, as its subagent mode says, and is no picker pick", () => {
