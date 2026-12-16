@@ -1413,6 +1413,7 @@ export type Manifest = {
   includes?: string[];
   stateDigest: string;
   paths: PathRow[];
+  producer?: { name?: string; sha256?: string };
 };
 
 /** Reads and fully verifies a snapshot directory. Throws UnreadableInput when
@@ -1495,13 +1496,30 @@ export function checkoutBytes(root: string, rows: Map<string, PathRow>, path: st
   return null;
 }
 
+let captureScriptDigest: string | null | undefined;
+
+/**
+ * The digest of plan-builder's `capture-build-state.ts` installed beside this
+ * skill, as a capture records it in `producer.sha256`, or null when it is
+ * missing. Read-only.
+ */
+function captureDigest(): string | null {
+  if (captureScriptDigest === undefined) {
+    const bytes = readBytes(fileURLToPath(new URL("../../plan-builder/scripts/capture-build-state.ts", import.meta.url)));
+    captureScriptDigest = bytes === null ? null : sha256(bytes);
+  }
+  return captureScriptDigest;
+}
+
 /**
  * What a snapshot supplies at a cited path: the bytes of the `file` row the
  * path reaches, by its own row or through the snapshot's `symlink` rows,
  * never the live links, or else by the checkout rule of `checkoutBytes`.
- * `read` gives null when the snapshot supplies none. Read-only.
+ * `read` gives null when the snapshot does not supply the path, and
+ * `{ bytes: null }` when a checkout it records holds the path it reaches but
+ * cannot supply its bytes: the checkout rule then decides. Read-only.
  */
-function snapshotSource(root: string, snap: { manifest: Manifest; dir: string }): { rows: Map<string, PathRow>; read: (path: string) => Buffer | null } {
+function snapshotSource(root: string, snap: { manifest: Manifest; dir: string }): { rows: Map<string, PathRow>; read: (path: string) => { bytes: Buffer | null } | null } {
   const rows = new Map(snap.manifest.paths.map((r) => [r.path, r]));
   // A path the snapshot has no row for may lie inside a submodule, which it records by commit.
   const layers = new Map<string, Layer | null>();
@@ -1509,27 +1527,43 @@ function snapshotSource(root: string, snap: { manifest: Manifest; dir: string })
     const w = rows.get(p)?.worktree;
     return w?.state === "symlink" ? readSnapshotBlob(snap.dir, w.sha256).toString("utf8") : null;
   };
-  // A component a `..` cancels must be known not to be a link the snapshot
-  // missed: a recorded checkout, or a directory that holds a row. A link the
-  // snapshot includes proves nothing about its target, which an include never
-  // walks. Otherwise the walk counts only when it reaches a path the
-  // snapshot's `includes` names: a capture takes a cited file in from its
-  // live walk, which records each ignored link on the way.
-  const paths = snap.manifest.paths.map((r) => r.path);
-  const included = new Set(snap.manifest.includes ?? []);
-  const canStepUp = (component: string): boolean => rows.get(component)?.worktree.state === "commit" || paths.some((p) => p.startsWith(`${component}/`));
-  const walk = (path: string): string | null => {
-    const known = resolveLinks(path, linkAt, root, canStepUp);
-    if (known !== null) return known.real;
-    const reached = resolveLinks(path, linkAt, root);
-    return reached !== null && included.has(reached.real) ? reached.real : null;
+  /** True when the nearest recorded parent of `path` is a checkout, which records the path by its commit. */
+  const inCheckout = (path: string): boolean => {
+    const parts = path.split("/");
+    for (let n = parts.length - 1; n >= 1; n--) {
+      const row = rows.get(parts.slice(0, n).join("/"));
+      if (row) return row.worktree.state === "commit";
+    }
+    return false;
   };
-  const read = (path: string): Buffer | null => {
-    const real = rows.get(path)?.worktree.state === "file" ? path : walk(path);
+  // A component a `..` cancels must be known not to be a link the snapshot
+  // missed. The capture script beside this skill takes in each link on a
+  // cited path's live walk, so in a snapshot it wrote a component with no
+  // row is no link. Any other snapshot, an older capture or another writer,
+  // must show it: an include lies at or above it, and an include is walked
+  // without following a link and records each link it meets, or a row under
+  // it is one git tracks, which git never holds below a link. A component
+  // with a row of its own is no directory, unless it is a recorded checkout,
+  // which may be left; inside one no capture records a link.
+  const complete = captureDigest() !== null && snap.manifest.producer?.sha256 === captureDigest();
+  const includes = (snap.manifest.includes ?? []).map((inc) => inc.replace(/\/+$/, "")).filter((inc) => inc !== "");
+  const canStepUp = (component: string): boolean => {
+    const own = rows.get(component);
+    // A directory has no row of its own, except a checkout.
+    if (own) return own.worktree.state === "commit";
+    if (inCheckout(component)) return false;
+    if (complete) return true;
+    if (includes.some((inc) => component === inc || component.startsWith(`${inc}/`))) return true;
+    return snap.manifest.paths.some((r) => r.path.startsWith(`${component}/`) && (r.head.state !== "absent" || r.index.state !== "absent"));
+  };
+  const read = (path: string): { bytes: Buffer | null } | null => {
+    const own = rows.get(path)?.worktree;
+    if (own?.state === "file") return { bytes: readSnapshotBlob(snap.dir, own.sha256) };
+    const real = resolveLinks(path, linkAt, root, canStepUp)?.real ?? null;
     if (real === null) return null;
     const row = rows.get(real);
-    if (!row) return checkoutBytes(root, rows, real, layers);
-    return row.worktree.state === "file" ? readSnapshotBlob(snap.dir, row.worktree.sha256) : null;
+    if (row) return row.worktree.state === "file" ? { bytes: readSnapshotBlob(snap.dir, row.worktree.sha256) } : null;
+    return inCheckout(real) ? { bytes: checkoutBytes(root, rows, real, layers) } : null;
   };
   return { rows, read };
 }
@@ -3029,9 +3063,10 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     };
     const fromTree = new Map<string, Buffer>();
     const reader: SourceReader = (path) => {
+      // The first snapshot that holds the path it reaches decides, even when it cannot supply the bytes.
       for (const s of supply) {
-        const bytes = s.read(path);
-        if (bytes !== null) return bytes;
+        const held = s.read(path);
+        if (held !== null) return held.bytes;
       }
       const known = fromTree.get(path);
       if (known) return known;

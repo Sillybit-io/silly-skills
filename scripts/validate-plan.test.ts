@@ -2744,6 +2744,43 @@ describe("submodule", () => {
     expect(changed.errors.find((e) => e.code === "CITATION")?.message).toContain(`citation C7: source ${HEADER_PATH} is missing or unreadable`);
   });
 
+  test("a checkout the reference records with changes decides a source inside it, even when a later receipt holds the approved bytes", () => {
+    // The gate record approves the notes as committed, through their own path and through a tracked link; the baseline holds the checkout with the notes changed.
+    let root = "";
+    const s = buildScenario({
+      stopAfter: "T0",
+      project: (r) => {
+        root = r;
+        addEngine(r, false);
+        symlinkSync(NOTES_PATH, join(r, "NOTES.md"));
+        git(r, "add", "--", "NOTES.md");
+        git(r, "commit", "-q", "-m", "notes link");
+      },
+      mutateGate: (g) => {
+        const digest = sha(readFileSync(join(root, NOTES_PATH)));
+        g.sources.push({ path: NOTES_PATH, sha256: digest }, { path: "NOTES.md", sha256: digest });
+      },
+      beforeBaseline: (r) => writeFileSync(join(r, NOTES_PATH), "# Changed notes\n"),
+    });
+    const mismatch = (result: { errors: { code: string; message: string }[] }) =>
+      result.errors
+        .filter((e) => e.code === "APPROVAL_BASELINE_MISMATCH")
+        .map((e) => e.message)
+        .sort();
+    const WANT = [`approved source NOTES.md does not match the baseline snapshot`, `approved source ${NOTES_PATH} does not match the baseline snapshot`];
+    expect(mismatch(resume(s.root))).toEqual(WANT);
+    // T1 restores the approved notes, and its snapshot records the clean checkout: the baseline still decides.
+    git(join(s.root, SUB), "checkout", "-q", "--", "NOTES.md");
+    writeFileSync(join(s.root, "src/app.ts"), APP.replace("return register(config);", "return register(`hello ${config}`);"));
+    const after = saveSnapshot(s.root, snapshot(s.root, "silly-skills/plan-builds/run/T1-clean", { carry: s.carry }), s.spec);
+    s.record.receipts = receipts(s.baseline, [...s.inputs, { todo: "T1", event: "pass", after }]);
+    writeBuild(s.root, s.record);
+    const later = resume(s.root);
+    expect(later.drift).toEqual([]);
+    expect(mismatch(later)).toEqual(WANT);
+    expect(later.resumeEligible).toBe(false);
+  });
+
   test("a receipt that moves a submodule asks for a recheck of a pending todo that references a file inside it", () => {
     const s = engineScenario();
     writeFileSync(join(s.root, HEADER_PATH), EDITED);
@@ -3377,9 +3414,10 @@ describe("snapshots that take in cited ignored sources", () => {
    * cites each `index` path in the evidence index and names each `gate` path
    * as a gate record source, and the test's snapshot writer, which takes in
    * no cited ignored source, records the amend. Every snapshot takes in each
-   * `include` path, as `--include` gives it.
+   * `include` path, as `--include` gives it; `amendInclude`, when given,
+   * replaces it for the amend, which still carries the baseline's paths.
    */
-  const stoppedBuild = (options: { project: (root: string) => void; gate?: string[]; index?: string[]; include?: string[] }): Scenario => {
+  const stoppedBuild = (options: { project: (root: string) => void; gate?: string[]; index?: string[]; include?: string[]; amendInclude?: string[] }): Scenario => {
     const s = digestedScenario({
       project: (root) => {
         ignore(root, "/vendor/", "/node_modules/");
@@ -3393,7 +3431,7 @@ describe("snapshots that take in cited ignored sources", () => {
       },
     });
     gateSources(s.root, ...(options.gate ?? []));
-    recordAmend(s, s.inputs, { include: options.include });
+    recordAmend(s, s.inputs, { include: options.amendInclude ?? options.include });
     return s;
   };
 
@@ -3688,6 +3726,100 @@ describe("snapshots that take in cited ignored sources", () => {
     expect(resume(s.root).errors).toEqual([]);
     writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
     expect(resume(s.root).resumeEligible).toBe(false);
+  });
+
+  // The capture records each link on the live walk, so its walk may cancel the empty vendor/sub/dir, whichever parts git tracks.
+  const CHAIN_PARTS = [ALIAS_CHAIN, PIVOT, CHAIN_REAL];
+  for (let mask = 0; mask < 8; mask++) {
+    const tracked = CHAIN_PARTS.filter((_, i) => mask & (1 << i));
+    test(`absolute chain: a capture with ${tracked.join(" and ") || "nothing"} tracked resumes at T0 and after an amend`, () => {
+      const project = (root: string): void => {
+        ignore(root, "/vendor/");
+        absoluteChain(root);
+        if (tracked.length === 0) return;
+        git(root, "add", "-f", "--", ...tracked);
+        git(root, "commit", "-q", "-m", "vendor parts");
+      };
+      for (const kind of ["gate", "index"] as const) {
+        const root = makeProject();
+        project(root);
+        reviewedPlan(root, kind === "gate" ? { mutateGate: (g) => g.sources.push({ path: ALIAS_CHAIN, sha256: sha(TYPES) }) } : { mutateIndex: cite(root, ALIAS_CHAIN) });
+        const built = realBuild(root);
+        expect([kind, built.line]).toEqual([kind, T0_LINE]);
+        expect(chainRows(root, built.baseline)).toEqual(CHAIN_ROWS);
+        expect([kind, resume(root).errors]).toEqual([kind, []]);
+        writeFileSync(join(root, CHAIN_REAL), "export type Name = number;\n");
+        expect([kind, resume(root).resumeEligible]).toEqual([kind, false]);
+      }
+      const root = makeProject();
+      project(root);
+      reviewedPlan(root);
+      expect(realBuild(root).line).toBe(T0_LINE);
+      const amend = amendCiting(root, cite(root, ALIAS_CHAIN));
+      expect(amend.line).toBe(AMEND_LINE);
+      expect(chainRows(root, amend.after)).toEqual(CHAIN_ROWS);
+      expect(resume(root).errors).toEqual([]);
+      writeFileSync(join(root, CHAIN_REAL), "export type Name = number;\n");
+      expect(resume(root).resumeEligible).toBe(false);
+    });
+  }
+
+  /** Older snapshots, from the test's writer, that cannot show the walk reaches the real file: each keeps the mismatch until a new round. */
+  const UNPROVEN: { name: string; track: string[]; include: string[]; amendInclude?: string[] }[] = [
+    { name: "includes the alias and the decoy", track: [], include: [ALIAS_CHAIN, DECOY] },
+    { name: "carries the alias and the decoy without their include", track: [], include: [ALIAS_CHAIN, DECOY], amendInclude: [] },
+    { name: "includes the pivot and the decoy", track: [], include: [PIVOT, DECOY] },
+    { name: "includes both links of a chain to a tracked file", track: [CHAIN_REAL], include: [ALIAS_CHAIN, PIVOT] },
+    { name: "includes the whole chain", track: [], include: [ALIAS_CHAIN, PIVOT, CHAIN_REAL] },
+    { name: "includes a path below the pivot link", track: [], include: [ALIAS_CHAIN, `${PIVOT}/marker.ts`, DECOY] },
+  ];
+  for (const c of UNPROVEN) {
+    test(`absolute chain: an older snapshot that ${c.name} keeps the mismatch until a new round`, () => {
+      const MISMATCH: Record<string, [string, string]> = {
+        gate: ["APPROVAL_BASELINE_MISMATCH", `approved source ${ALIAS_CHAIN} does not match the amend snapshot of receipt 3`],
+        index: ["CITATION", ALIAS_CHAIN],
+      };
+      const project = (root: string): void => {
+        absoluteChain(root, TYPES);
+        put(root, "vendor/sub/dir/marker.ts", "marker\n");
+        if (c.track.length === 0) return;
+        git(root, "add", "-f", "--", ...c.track);
+        git(root, "commit", "-q", "-m", "vendor parts");
+      };
+      for (const kind of ["gate", "index"] as const) {
+        const options = kind === "gate" ? { gate: [ALIAS_CHAIN] } : { index: [ALIAS_CHAIN] };
+        const s = stoppedBuild({ project, include: c.include, amendInclude: c.amendInclude, ...options });
+        const stopped = resume(s.root);
+        expect([kind, stopped.resumeEligible, stopped.drift, [...new Set(codes(stopped))]]).toEqual([kind, false, [], [MISMATCH[kind][0]]]);
+        expect(stopped.errors.map((e: { message: string }) => e.message).join("\n")).toContain(MISMATCH[kind][1]);
+        // A changed real file stays a mismatch; it is drift too where the snapshot holds it.
+        writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
+        const changed = resume(s.root);
+        const held = c.include.includes(CHAIN_REAL) || c.track.includes(CHAIN_REAL);
+        expect([kind, changed.resumeEligible, changed.drift, [...new Set(codes(changed))].sort()]).toEqual([kind, false, held ? [`${CHAIN_REAL} [worktree]`] : [], held ? [MISMATCH[kind][0], "STATE_DRIFT"].sort() : [MISMATCH[kind][0]]]);
+        writeFileSync(join(s.root, CHAIN_REAL), TYPES);
+
+        const line = roundThree(s.root, ...(kind === "gate" ? [ALIAS_CHAIN] : []));
+        expect([kind, line]).toEqual([kind, "RECEIPT: plan amend seq 4; resumeEligible true; next T2"]);
+        expect(chainRows(s.root, lastAfter(s.root))).toMatchObject(CHAIN_ROWS);
+        expect([kind, resume(s.root).errors]).toEqual([kind, []]);
+        writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
+        expect([kind, resume(s.root).resumeEligible]).toEqual([kind, false]);
+      }
+    });
+  }
+
+  test("absolute chain: an older snapshot that includes the directory above the chain shows the walk", () => {
+    // The include walks vendor without following a link, so it records both links and every directory it passes is real.
+    for (const kind of ["gate", "index"] as const) {
+      const options = kind === "gate" ? { gate: [ALIAS_CHAIN] } : { index: [ALIAS_CHAIN] };
+      const s = stoppedBuild({ project: (root) => absoluteChain(root), include: ["vendor"], ...options });
+      expect(chainRows(s.root, lastAfter(s.root))).toEqual({ ...CHAIN_ROWS, [DECOY]: "file" });
+      expect([kind, resume(s.root).errors]).toEqual([kind, []]);
+      writeFileSync(join(s.root, CHAIN_REAL), "export type Name = number;\n");
+      const changed = resume(s.root);
+      expect([kind, changed.drift]).toEqual([kind, [`${CHAIN_REAL} [worktree]`]]);
+    }
   });
 });
 
