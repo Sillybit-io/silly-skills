@@ -1517,9 +1517,10 @@ function captureDigest(): string | null {
  * never the live links, or else by the checkout rule of `checkoutBytes`.
  * `read` gives null when the snapshot does not supply the path, and
  * `{ bytes: null }` when a checkout it records holds the path it reaches but
- * cannot supply its bytes: the checkout rule then decides. Read-only.
+ * cannot supply its bytes: the checkout rule then decides. `way` holds each
+ * link the walk met and the path it reached. Read-only.
  */
-function snapshotSource(root: string, snap: { manifest: Manifest; dir: string }): { rows: Map<string, PathRow>; read: (path: string) => { bytes: Buffer | null } | null } {
+function snapshotSource(root: string, snap: { manifest: Manifest; dir: string }): { rows: Map<string, PathRow>; read: (path: string) => { bytes: Buffer | null; way: string[] } | null } {
   const rows = new Map(snap.manifest.paths.map((r) => [r.path, r]));
   // A path the snapshot has no row for may lie inside a submodule, which it records by commit.
   const layers = new Map<string, Layer | null>();
@@ -1544,9 +1545,23 @@ function snapshotSource(root: string, snap: { manifest: Manifest; dir: string })
   // without following a link and records each link it meets, or a row under
   // it is one git tracks, which git never holds below a link. A component
   // with a row of its own is no directory, unless it is a recorded checkout,
-  // which may be left; inside one no capture records a link.
+  // which may be left; inside one no capture records a link. In git, every
+  // capture records each link git does not ignore, tracked or not, so a
+  // component git does not ignore, which is a directory and no link now, is
+  // no link a snapshot missed either, as an empty directory is.
   const complete = captureDigest() !== null && snap.manifest.producer?.sha256 === captureDigest();
   const includes = (snap.manifest.includes ?? []).map((inc) => inc.replace(/\/+$/, "")).filter((inc) => inc !== "");
+  const inGit = isGitRoot(root);
+  const plainDirectory = (component: string): boolean => {
+    if (!inGit) return false;
+    try {
+      if (!lstatSync(join(root, component)).isDirectory()) return false;
+    } catch {
+      return false;
+    }
+    // Exit 1 alone: 0 is ignored, and 128 is a path beyond a link or inside a submodule.
+    return git(root, ["check-ignore", "-q", "--", component]).code === 1;
+  };
   const canStepUp = (component: string): boolean => {
     const own = rows.get(component);
     // A directory has no row of its own, except a checkout.
@@ -1554,16 +1569,19 @@ function snapshotSource(root: string, snap: { manifest: Manifest; dir: string })
     if (inCheckout(component)) return false;
     if (complete) return true;
     if (includes.some((inc) => component === inc || component.startsWith(`${inc}/`))) return true;
-    return snap.manifest.paths.some((r) => r.path.startsWith(`${component}/`) && (r.head.state !== "absent" || r.index.state !== "absent"));
+    if (snap.manifest.paths.some((r) => r.path.startsWith(`${component}/`) && (r.head.state !== "absent" || r.index.state !== "absent"))) return true;
+    return plainDirectory(component);
   };
-  const read = (path: string): { bytes: Buffer | null } | null => {
+  const read = (path: string): { bytes: Buffer | null; way: string[] } | null => {
     const own = rows.get(path)?.worktree;
-    if (own?.state === "file") return { bytes: readSnapshotBlob(snap.dir, own.sha256) };
-    const real = resolveLinks(path, linkAt, root, canStepUp)?.real ?? null;
-    if (real === null) return null;
+    if (own?.state === "file") return { bytes: readSnapshotBlob(snap.dir, own.sha256), way: [path] };
+    const walked = resolveLinks(path, linkAt, root, canStepUp);
+    if (walked === null) return null;
+    const { real } = walked;
+    const way = [...walked.links, real];
     const row = rows.get(real);
-    if (row) return row.worktree.state === "file" ? { bytes: readSnapshotBlob(snap.dir, row.worktree.sha256) } : null;
-    return inCheckout(real) ? { bytes: checkoutBytes(root, rows, real, layers) } : null;
+    if (row) return row.worktree.state === "file" ? { bytes: readSnapshotBlob(snap.dir, row.worktree.sha256), way } : null;
+    return inCheckout(real) ? { bytes: checkoutBytes(root, rows, real, layers), way } : null;
   };
   return { rows, read };
 }
@@ -3048,14 +3066,15 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
   // cannot supply comes from a later snapshot, or else from the working tree.
   const unrecorded = new Set<string>();
   const checkReference = (reference: { manifest: Manifest; dir: string }, later: { manifest: Manifest; dir: string }[], name: string, prefix: string): void => {
-    const supply = [reference, ...later].map((snap) => snapshotSource(ctx.root, snap));
-    const rows = supply[0].rows;
+    const [own, ...after] = [reference, ...later].map((snap) => snapshotSource(ctx.root, snap));
+    const rows = own.rows;
+    // A row at a path or above it: a chain the reference holds in part, or a recorded checkout.
+    const held = (p: string): boolean => p.split("/").some((_, n, parts) => rows.has(parts.slice(0, n + 1).join("/")));
+    const late = later.map((snap) => lateIncluded(reference.manifest, snap.manifest));
     let cited: Set<string> | null = null;
     const treePath = (path: string): string | null => {
       const live = "error" in safeResolve(ctx.root, path) ? null : resolveLinks(path, liveLinkAt(ctx.root), ctx.root);
       if (live === null) return null;
-      // A row at any of these paths or above one: a chain the reference holds in part, or a recorded checkout.
-      const held = (p: string): boolean => p.split("/").some((_, n, parts) => rows.has(parts.slice(0, n + 1).join("/")));
       if ([path, ...live.links, live.real].some(held)) return null;
       cited ??= new Set(citedSources(ctx.root, planRel));
       const listed = cited;
@@ -3063,10 +3082,16 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     };
     const fromTree = new Map<string, Buffer>();
     const reader: SourceReader = (path) => {
-      // The first snapshot that holds the path it reaches decides, even when it cannot supply the bytes.
-      for (const s of supply) {
-        const held = s.read(path);
-        if (held !== null) return held.bytes;
+      // The reference decides a path it reaches, even when it cannot supply the bytes.
+      const first = own.read(path);
+      if (first !== null) return first.bytes;
+      // The first later snapshot that reaches it decides too. It supplies the
+      // bytes only when it took in the whole way the reference lacks, so a
+      // chain the reference holds in part keeps the mismatch.
+      for (const [n, s] of after.entries()) {
+        const got = s.read(path);
+        if (got === null) continue;
+        return [path, ...got.way].some(held) || got.way.some((p) => !late[n].has(p)) ? null : got.bytes;
       }
       const known = fromTree.get(path);
       if (known) return known;
