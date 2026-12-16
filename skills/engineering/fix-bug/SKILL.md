@@ -1,9 +1,9 @@
 ---
 name: fix-bug
-description: Diagnoses and fixes one small, reproducible bug. The main session launches a bug-fixer child, which proves the reported failure with a regression test on the pinned base, names the cause, and proposes one edit. After the owner's explicit yes to that edit, the child commits only the fix, any new test, and a short bug note on a local fix branch. A fresh bug-fix-reviewer checks the commit. Takes a description, an issue, a log, a CI failure, a failing test, or a screenshot. Hands strict, multi-file, and public-interface work to planning. Use when asked to fix a bug, fix bug, debug a failing test, or reproduce and fix an issue.
+description: Diagnoses and fixes one small, reproducible bug, and applies whenever the owner reports a bug or asks to fix a bug, before any code is read. The main session launches a bug-fixer child, which proves the failure with a regression test on the pinned base, names the cause, and proposes one edit. After the owner's explicit yes, the child commits the fix, any new test, and a bug note on a local fix branch, and a fresh bug-fix-reviewer checks the commit. Takes a description, an issue, a log, a CI failure, a failing test, or a screenshot. Hands strict, multi-file, and public-interface work to planning. Use when asked to fix a bug, fix bug, debug a failing test, or reproduce and fix an issue.
 license: CC-BY-ND-4.0
 metadata:
-  version: "2.0.0"
+  version: "2.0.1"
   category: engineering
   suggested-model: anthropic/claude-sonnet-5-5
   suggested-effort: high

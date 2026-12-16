@@ -296,6 +296,29 @@ function resultHeads(lines: string[]): string[] {
   return [...new Set(heads)].sort();
 }
 
+/** A skill description against the skill-writer rules a trigger depends on:
+ * under 700 characters, and a phrase from its closing "Use when asked to"
+ * list within its first 200 characters. One line per difference; a late
+ * phrase is reported with the character where the first one starts. */
+function descriptionDifferences(description: string): string[] {
+  const differences: string[] = [];
+  if (description.length >= 700) differences.push(`description: ${description.length} characters, not under 700`);
+  const lead = "Use when asked to ";
+  const at = description.lastIndexOf(lead);
+  if (at === -1) return [...differences, `description: no closing "${lead.trim()}" list`];
+  const phrases = description
+    .slice(at + lead.length)
+    .replace(/\.$/, "")
+    .split(/,\s*(?:or\s+)?|\s+or\s+/)
+    .map((phrase) => phrase.trim())
+    .filter((phrase) => phrase !== "");
+  const starts = phrases.map((phrase) => ({ phrase, start: description.indexOf(phrase) })).sort((a, b) => a.start - b.start);
+  const first = starts[0];
+  if (first === undefined) return [...differences, `description: the "${lead.trim()}" list is empty`];
+  if (first.start + first.phrase.length > 200) differences.push(`description: the first trigger phrase, "${first.phrase}", starts at character ${first.start}, not within the first 200`);
+  return differences;
+}
+
 const byPersona = (a: Pair, b: Pair): number => a.persona.localeCompare(b.persona);
 const expectedPairs = (): Pair[] => PAIRS.map(({ persona, skill }) => ({ persona, skill })).sort(byPersona);
 
@@ -364,6 +387,16 @@ describe("bug-fix docs: the README and guide pages against the shipped files", (
     const shipped = resultHeads(section(skill, "## Output format"));
     expect(shipped).toEqual(["APPROVAL NEEDED", "CHANGES NEEDED", "FIXED", "INCOMPLETE", "STOPPED"]);
     expect(resultHeads(section(FIX_BUG, USAGE))).toEqual(shipped);
+  });
+
+  test("the fix-bug description is under 700 characters and names a trigger phrase in its first 200; the old one is reported", () => {
+    const description = frontmatter(join(repo, "skills", "engineering", "fix-bug", "SKILL.md")).top.description ?? "";
+    expect(description).toContain("Use when asked to fix a bug");
+    expect(descriptionDifferences(description)).toEqual([]);
+    // The 2.0.0 description, which named its trigger phrases only at the end.
+    const old =
+      "Diagnoses and fixes one small, reproducible bug. The main session launches a bug-fixer child, which proves the reported failure with a regression test on the pinned base, names the cause, and proposes one edit. After the owner's explicit yes to that edit, the child commits only the fix, any new test, and a short bug note on a local fix branch. A fresh bug-fix-reviewer checks the commit. Takes a description, an issue, a log, a CI failure, a failing test, or a screenshot. Hands strict, multi-file, and public-interface work to planning. Use when asked to fix a bug, fix bug, debug a failing test, or reproduce and fix an issue.";
+    expect(descriptionDifferences(old)).toEqual(['description: the first trigger phrase, "fix a bug", starts at character 558, not within the first 200']);
   });
 });
 
