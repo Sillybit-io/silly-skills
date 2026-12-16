@@ -6,12 +6,13 @@
  * Node-compatible `node:fs` / `node:path` for traversal and reading, plus a
  * hand-rolled frontmatter parser (no YAML or markdown package).
  *
- * This file holds the implementation. scripts/validate.ts is the public entry:
- * it forwards its arguments, its exit status, and every export here, so
- * `bun run validate` and the `./validate.ts` importers keep working.
+ * This module holds the implementation. The repository's validate entry is
+ * the public one: it forwards its arguments, its exit status, and every export
+ * here, so `bun run validate` and the modules that import that entry keep
+ * working.
  *
  * Usage:
- *   bun scripts/validate.ts [rootDir]    # rootDir defaults to process.cwd()
+ *   bun run validate [rootDir]    # rootDir defaults to process.cwd()
  *
  * Every failure prints exactly one line:
  *   ERROR[<CODE>] <file>:<line> <message>

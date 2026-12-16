@@ -1,5 +1,5 @@
 /**
- * Tests for the bundled plan validator (skills/planning/plan-review/scripts/validate-plan.ts).
+ * Tests for the bundled plan validator, the plan-review skill's validate-plan module.
  *
  * Every fixture is generated in a fresh temp directory. Snapshots are written by
  * an independent minimal implementation in this file, not by the validator or by
@@ -694,7 +694,7 @@ function setBoxes(root: string, done: string[]): void {
 }
 
 /**
- * An approved two-todo build: T0 passes, T1 edits the cited src/app.ts and
+ * An approved two-todo build: T0 passes, T1 edits the cited "src/app.ts" and
  * passes. Returns the pieces so tests can mutate them.
  */
 const T1_COMMIT = (t: string) => t.replace("- QA scenario: happy — greets; failure — empty name.\n- Strict: no.\n- Commit: no.", "- QA scenario: happy — greets; failure — empty name.\n- Strict: no.\n- Commit: yes — `feat: greet`.");
@@ -1240,7 +1240,7 @@ describe("wave hint", () => {
     const result = run(root);
     expect(result.errors).toEqual([]);
     expect(result.exitCode).toBe(0);
-    // T2 and T5 share `src/t2.ts`, but T5 depends on T2, so that pair is not named.
+    // T2 and T5 share "src/t2.ts", but T5 depends on T2, so that pair is not named.
     const hint = `${COUNTS}. Shared Owns keep apart T4 and T5 at \`src/shared.ts\`; T5 and T6 at \`src/shared.ts\` and \`src/\`.`;
     expect(waveHint(parsePlan(read(root, PLAN)))).toBe(hint);
     const p = cli([PLAN, "--root", root]);
@@ -2022,7 +2022,7 @@ describe("slices", () => {
 
     test("slice review after a rename: the writer points the citations at the new path, and the S2 round and the amend go through", () => {
       const { root } = s1Build();
-      // T1 renames src/app.ts, the only file its References cite.
+      // T1 renames "src/app.ts", the only file its References cite.
       renameSync(join(root, "src/app.ts"), join(root, "src/greet.ts"));
       expect(receipt(root, ...PASS_T1).out).toContain("; slice review S2");
       expect(codes(run(root, ["--review"]))).toContain("CITATION");
@@ -2799,7 +2799,7 @@ describe("submodule", () => {
     const checks = ["acceptance", "qa:happy", "qa:failure"].flatMap((id) => ["--check", JSON.stringify({ id, command: "bun test", exit: 0 })]);
     const p = spawnSync("bun", [join(repo, "skills/planning/plan-builder/scripts/record-receipt.ts"), PLAN, "--root", root, "--todo", "T1", "--event", "pass", ...checks], { encoding: "utf8" });
     expect(`${p.stdout}${p.stderr}`.trim()).toBe("RECEIPT: T1 pass seq 2; resumeEligible true; next T2");
-    // The baseline from the test's writer and the receipt's capture agree on the submodule, so only src/app.ts changed.
+    // The baseline from the test's writer and the receipt's capture agree on the submodule, so only "src/app.ts" changed.
     const result = resume(root);
     expect(result.errors).toEqual([]);
     expect(result.requiredRechecks).toEqual([{ todo: "T2", paths: ["src/app.ts"] }]);
@@ -2870,7 +2870,7 @@ describe("plan change during a build", () => {
   });
 
   test("amend: citations are checked against the amend snapshot", () => {
-    // The changed plan stamps the citations of src/app.ts, which T1 changed, again: they drift against
+    // The changed plan stamps the citations of "src/app.ts", which T1 changed, again: they drift against
     // the baseline before the amend receipt, and hold against its snapshot after it.
     const s = digestedScenario();
     reviewChange(s.root, T2_HELP);
@@ -3241,7 +3241,7 @@ describe("snapshots that take in cited ignored sources", () => {
   });
 
   const TYPES = "export type Name = string;\n";
-  /** Tracked links: types.ts, a gate record source, and cli.ts and lib, cited through. */
+  /** Tracked links: "types.ts", a gate record source, and "cli.ts" and lib, cited through. */
   const linkedScenario = (options: { stopAfter?: "T0"; beforeBaseline?: (root: string) => void } = {}): Scenario => {
     let root = "";
     return buildScenario({
@@ -3643,7 +3643,7 @@ describe("snapshots that take in cited ignored sources", () => {
   const PIVOT = "vendor/pivot";
   const CHAIN_REAL = "vendor/sub/types.ts";
   const DECOY = "vendor/types.ts";
-  /** An absolute link whose `..` follows another link: vendor/alias reaches vendor/sub/types.ts, never the decoy vendor/types.ts. */
+  /** An absolute link whose `..` follows another link: vendor/alias reaches "vendor/sub/types.ts", never the decoy "vendor/types.ts". */
   const absoluteChain = (root: string, decoy = "export type Decoy = 1;\n"): void => {
     put(root, CHAIN_REAL, TYPES);
     mkdirSync(join(root, "vendor/sub/dir"), { recursive: true });
@@ -3926,7 +3926,7 @@ describe("snapshots that take in cited ignored sources", () => {
       if (paths.length > 0) commitAll(root, ...paths);
     };
   const PIVOT_LINK = "src/empty";
-  /** A tracked link types.ts to src/empty/../types.ts and a tracked src/types.ts; src/empty is an empty directory, or an ignored link to other/inner. */
+  /** A tracked link "types.ts" to "src/empty/../types.ts" and a tracked "src/types.ts"; src/empty is an empty directory, or an ignored link to other/inner. */
   const throughEmpty =
     (pivot: "directory" | "ignored link") =>
     (root: string): void => {

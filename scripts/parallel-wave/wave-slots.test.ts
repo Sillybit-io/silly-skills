@@ -1,6 +1,6 @@
 /**
- * Tests wave-slots.ts against real git fixtures: slots made under the Git
- * directory, reused at a new HEAD, both setup forms of .cursor/worktrees.json,
+ * Tests the wave slot script against real git fixtures: slots made under the
+ * Git directory, reused at a new HEAD, both setup forms of ".cursor/worktrees.json",
  * the .worktreeinclude copy list, a dirty slot, a refused worktree add, the
  * setup digest, a failed setup that runs again, and cleanup that only prints.
  * Also: the batch that --todos records and the exit 4 that keeps its slots,

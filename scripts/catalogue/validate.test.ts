@@ -1,8 +1,7 @@
 /**
- * Tests for the catalogue validator, scripts/catalogue/validate.ts, and its
- * public entry, scripts/validate.ts, which only forwards to it. The CLI tests
- * run that public entry; the real-repository tests read the checkout two
- * levels up.
+ * Tests for the catalogue validator and its public entry, which only forwards
+ * to it. The CLI tests run that public entry; the real-repository tests read
+ * the checkout two levels up.
  *
  * Every fixture is generated at test run time inside a fresh temp directory and
  * removed afterwards. Nothing is committed to the repository.

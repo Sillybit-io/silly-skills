@@ -1,6 +1,6 @@
 /**
  * Cross-host capability matrix for the six planning personas, per D6. This
- * goes beyond `validate.ts`'s generic AGENT_WRAPPERS shape check: it asserts
+ * goes beyond the catalogue validator's generic AGENT_WRAPPERS shape check: it asserts
  * the actual semantics each host needs — OpenCode mode and effective
  * delegation, Claude Code's question-routing and subagent-restriction text,
  * and Grok Build's readonly flag and depth-limit fallback. The last describe
@@ -8,7 +8,7 @@
  * table: its OpenCode mode and the exact set of agents it may launch. It also
  * checks the copy of that table in `docs/personas.md` against the same rows.
  *
- * The OpenCode rules are read with `effect.ts`, beside this file, which
+ * The OpenCode rules are read with the agent-permissions `effect` module, which
  * matches the action and the resource of each rule in order. The first
  * describe checks that matcher itself.
  */
@@ -74,8 +74,8 @@ function frontmatterOf(persona: string, file: string) {
   return fm;
 }
 
-/** Lists the agent directories under `agentsRoot`, sorted. Like validate.ts,
- * it counts every entry that is a directory as a persona. */
+/** Lists the agent directories under `agentsRoot`, sorted. Like the catalogue
+ * validator, it counts every entry that is a directory as a persona. */
 function listAgentDirs(agentsRoot: string): string[] {
   return readdirSync(agentsRoot)
     .filter((name) => statSync(join(agentsRoot, name), { throwIfNoEntry: false })?.isDirectory() === true)
@@ -411,8 +411,8 @@ function suggestedEffort(skill: string): string | undefined {
 /** Compares the `effort:` line of the Claude Code file and the `[effort=…]`
  * suffix of the Grok Build file of one agent directory under `agentsRoot` with
  * `effort`. Returns one line per difference, naming the file; an empty list
- * means both match. The OpenCode variant is held by the effort test in
- * scripts/planning-contract.test.ts. */
+ * means both match. The OpenCode variant is held by the effort test in the
+ * planning contract test. */
 function wrapperEffortDifferences(agentsRoot: string, persona: string, effort: string): string[] {
   const top = (file: string) => parseFrontmatter(readFileSync(join(agentsRoot, persona, file), "utf8").split(/\r?\n/)).top;
   const claude = top("claude-code.md").effort;

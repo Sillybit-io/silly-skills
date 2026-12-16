@@ -1,5 +1,5 @@
 /**
- * The protected-view cases in bug-fixer.test.ts and bug-fix-review.test.ts run
+ * The protected-view cases in the bug-fixer and bug-fix-review tests run
  * each command in a user namespace that mounts a tmpfs. On a host that cannot
  * mount there, every view stops before its command runs, and each case fails
  * without saying why. This test makes the same kind of mount and, when the

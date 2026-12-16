@@ -1,5 +1,5 @@
 /**
- * Tests capture-build-state.ts against real projects and the bundled
+ * Tests the build-state capture against real projects and the bundled
  * plan-review validator, per T9's Acceptance: the actual capture helper and
  * the actual validator, tested together, not a reimplementation of either.
  */
@@ -390,7 +390,7 @@ describe("cited ignored sources", () => {
   const gitIn = (cwd: string, ...args: string[]): void => {
     expect(Bun.spawnSync(["git", "-c", "commit.gpgSign=false", ...args], { cwd, env, stdout: "pipe", stderr: "pipe" }).exitCode).toBe(0);
   };
-  /** A git project whose plan cites vendor/lib.d.ts, which git ignores. */
+  /** A git project whose plan cites "vendor/lib.d.ts", which git ignores. */
   function project(): string {
     const dir = tempDir();
     gitIn(dir, "init", "-q");

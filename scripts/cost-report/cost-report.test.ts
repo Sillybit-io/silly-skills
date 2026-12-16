@@ -1,5 +1,5 @@
 /**
- * Tests cost-report.ts against a fixture database that holds only the two
+ * Tests the cost report against a fixture database that holds only the two
  * session tables: totals and medians, a role whose pin changed between two
  * windows, a rise above 10%, too few sessions, children that overlap in
  * time, the plan counts, a missing database, and that no title, directory,

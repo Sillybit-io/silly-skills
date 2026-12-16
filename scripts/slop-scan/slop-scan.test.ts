@@ -1,6 +1,6 @@
 /**
- * Tests slop-scan.ts against disposable git projects: each holds a plan, a
- * baseline from capture-build-state.ts, and a build file, and then changes.
+ * Tests the slop scan against disposable git projects: each holds a plan, a
+ * baseline from the build-state capture, and a build file, and then changes.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";

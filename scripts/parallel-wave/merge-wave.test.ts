@@ -1,7 +1,8 @@
 /**
- * Tests merge-wave.ts against real git fixtures. Each fixture is a reviewed
- * plan with three todos in one wave, a tracked plan directory, a baseline
- * from capture-build-state.ts, and T0's pass from record-receipt.ts. The
+ * Tests the wave merge script against real git fixtures. Each fixture is a
+ * reviewed plan with three todos in one wave, a tracked plan directory, a
+ * baseline from the build-state capture, and T0's pass from the receipt
+ * recorder. The
  * tests play each slot child by script: a commit in its own worktree and the
  * files the slot rules name. Every receipt comes from the real recorder.
  */

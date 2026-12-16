@@ -10,8 +10,8 @@
  *   proxy variables point at a closed port. Every install records no fetch.
  * - Packages: the checks read only the detached project: the installed
  *   wrappers, and the two skill packages copied where the wrappers look for
- *   them. OpenCode's rules are evaluated with ../agent-permissions/effect.ts
- *   over the base policy and an earlier synthetic grant. Claude Code's
+ *   them. OpenCode's rules are evaluated with the agent-permissions `effect`
+ *   matcher over the base policy and an earlier synthetic grant. Claude Code's
  *   allowlists and preloads, and Grok Build's readonly values and prompts, are
  *   package content.
  * - Grok Build launch: no Grok Build file can show that a child cannot launch or
@@ -21,7 +21,7 @@
  *   with a dispatch spy. A Workflow copy without that check must fail.
  *
  * No Grok Build host runs and no model is called. The planning personas keep
- * their own fixtures in planning-install.test.ts.
+ * their own fixtures in the planning install test.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";

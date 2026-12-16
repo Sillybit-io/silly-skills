@@ -1,5 +1,5 @@
 /**
- * Tests for scripts/quality-gates/osv-query.ts.
+ * Tests for the OSV query script.
  *
  * The verdict tests feed answers straight to osvVerdict. The script tests run
  * the script against a local server or a closed local port through
