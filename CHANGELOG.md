@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `extract-product-overview` 1.0.0, a breaking change to its workflow and its output: the overview is now a guide that teaches the product on the first read, not a set of slides. It opens with the product promise, follows each main task through the product's own screens and copy across the roles that take part, and explains each rule where a person meets it. Status sits next to each claim: `(planned)`, `(inferred)`, an open question, or an `Owner:` paragraph, and Sources groups the evidence by topic. There are no slide rules, notes blocks, Basis lists, or length quotas. Discovery reads the product intent first: owner-named files, `docs/product/intent.md`, the rest of `docs/product/`, and intent file names come before general matches, within the same 120 files and 50 searches. The skill writes only `docs/product-overview.md`. It makes no backup and ignores `docs/product-overview.previous.md`, which an earlier version may have left, without opening or removing it. An update recognizes this format or the 0.1.0 format, keeps every owner statement word for word, shows a preview, and replaces the file only after a plain yes in that run and a check that the file did not change. A refused update replies with a short reason and a next step, not the whole draft; the guide comes back as text only on request. A failed write warns that the target may be damaged and says that Git can restore it only from a commit. `references/slides.md` becomes `references/onboarding.md`. The examples show a first guide and an approved update of a 0.1.0 overview for a made-up lending service, and the contract test checks the discovery order, the file outcomes, the guides, their replies, and the owner statements instead of slide shapes.
+
 ## [1.9.0] - 2026-12-16
 
 ### Added
