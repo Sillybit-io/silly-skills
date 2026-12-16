@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-16
+
 ### Changed
 
 - `plan-review` 5.1.0: a receipt snapshot may take in a file under an include the previous snapshot lacked. Such a late-included path, a new `file` or `symlink` row under a new include, is no change: an amend receipt passes with it, and it asks no pending todo for a recheck. A later change to it still does, and a new row under an include the previous snapshot already had is still a change. The validator exports `lateIncluded`, `citedSources`, which lists the cited sources git ignores with each ignored link on their way and each file at its real path, and `resolveLinks`, which walks a path through links inside the project. The validator contract says so. Tests tagged `late include`, `cited sources`, and `resolve links` cover them.
