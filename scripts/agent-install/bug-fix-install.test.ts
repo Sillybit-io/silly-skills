@@ -202,6 +202,15 @@ function claudeBreaks(fm: Frontmatter, persona: Persona, wrapper: string): strin
 /** The sentence each Grok Build prompt holds, since a Grok Build file has no launch field. */
 const CURSOR_NO_LAUNCH = "Do not launch another subagent, and use no tool that launches one";
 
+/** The sentence each bug-fixer file holds, word for word on every host: a task the fix-bug parent did not send changes nothing and points to the two starts. */
+const DIRECT_START = 'When your task holds neither "diagnose only" with a `bugRef` nor the owner\'s yes with the record, change nothing and reply with one `blocked` handback whose `nextAction` names the two starts: `@fix-bug` in the main session, or the `bugfix-loop` agent in OpenCode.';
+
+/** Each installed bug-fixer file for this host, by its path in the project, that lacks the direct-start sentence. */
+function directStartMissing(project: string, host: Host): string[] {
+  const file = `${AGENTS_DIR[host]}/bug-fixer.md`;
+  return readFileSync(join(project, file), "utf8").includes(DIRECT_START) ? [] : [file];
+}
+
 function cursorBreaks(fm: Frontmatter, body: string, persona: Persona): string[] {
   const out: string[] = [];
   if (fm.top.name !== persona) out.push(`name ${fm.top.name}, not ${persona}`);
@@ -593,6 +602,21 @@ describe("bug-fix install: the detached packages", () => {
     // The reviewer's prompt says what readonly does not cover, so the parent asks the host instead of trusting the file.
     const reviewer = readFileSync(wrapperPath(s.project, "cursor", "bug-fix-reviewer"), "utf8");
     expect(reviewer).toContain("It does not block Task or the MCP tools you inherit, so the parent launches you only with host evidence that those are blocked");
+  });
+
+  test("direct start: every installed fixer holds the sentence that points a task without a diagnose-only report or a yes to the two starts, and a copy without it is named by file", () => {
+    for (const host of HOSTS) {
+      const s = detachedProject(host);
+      expect({ host, missing: directStartMissing(s.project, host) }).toEqual({ host, missing: [] });
+      expect(fetches(s)).toEqual([]);
+    }
+    const s = detachedProject("opencode");
+    const path = wrapperPath(s.project, "opencode", "bug-fixer");
+    const text = readFileSync(path, "utf8");
+    expect(text).toContain(DIRECT_START);
+    writeFileSync(path, text.replace(DIRECT_START, ""));
+    expect(directStartMissing(s.project, "opencode")).toEqual([".opencode/agents/bug-fixer.md"]);
+    expect(fetches(s)).toEqual([]);
   });
 
   const INITIAL_DENY = '  - action: "*"\n    resource: "*"\n    effect: deny\n';
