@@ -3515,6 +3515,65 @@ describe("snapshots that take in cited ignored sources", () => {
     expect(line).toBe("RECEIPT: plan amend seq 4; resumeEligible true; next T2");
     expect(line).not.toContain("errors:");
   });
+
+  const ALIAS_CHAIN = "vendor/alias";
+  const PIVOT = "vendor/pivot";
+  const CHAIN_REAL = "vendor/sub/types.ts";
+  const DECOY = "vendor/types.ts";
+  /** An absolute link whose `..` follows another link: vendor/alias reaches vendor/sub/types.ts, never the decoy vendor/types.ts. */
+  const absoluteChain = (root: string, decoy = "export type Decoy = 1;\n"): void => {
+    put(root, CHAIN_REAL, TYPES);
+    mkdirSync(join(root, "vendor/sub/dir"), { recursive: true });
+    put(root, DECOY, decoy);
+    symlinkSync("sub/dir", join(root, PIVOT));
+    // A string, not join: join would drop pivot/.. before the file system sees it.
+    symlinkSync(`${root}/${PIVOT}/../types.ts`, join(root, ALIAS_CHAIN));
+  };
+  const chainRows = (root: string, ref: Ref) =>
+    Object.fromEntries(
+      manifestOf(root, ref)
+        .paths.filter((p: { path: string }) => [ALIAS_CHAIN, PIVOT, CHAIN_REAL, DECOY].includes(p.path))
+        .map((p: { path: string; worktree: { state: string } }) => [p.path, p.worktree.state]),
+    );
+  const CHAIN_ROWS = { [ALIAS_CHAIN]: "symlink", [PIVOT]: "symlink", [CHAIN_REAL]: "file" };
+
+  test("absolute chain: a `..` after a link resolves as the file system does", () => {
+    const links = (map: Record<string, string>) => (p: string) => map[p] ?? null;
+    expect(resolveLinks(ALIAS_CHAIN, links({ [ALIAS_CHAIN]: "/project/vendor/pivot/../types.ts", [PIVOT]: "sub/dir" }), "/project")).toEqual({ real: CHAIN_REAL, links: [ALIAS_CHAIN, PIVOT] });
+    expect(resolveLinks("a/x", links({ a: "/project/c/../../out" }), "/project")).toBeNull();
+    const root = tempDir();
+    absoluteChain(root);
+    const walked = resolveLinks(ALIAS_CHAIN, liveLinkAt(root), root);
+    expect(walked).toEqual({ real: CHAIN_REAL, links: [ALIAS_CHAIN, PIVOT] });
+    expect(join(realpathSync(root), walked?.real ?? "")).toBe(realpathSync(join(root, ALIAS_CHAIN)));
+  });
+
+  test("absolute chain: T0 records both links and the real file", () => {
+    const root = makeProject();
+    ignore(root, "/vendor/");
+    absoluteChain(root);
+    reviewedPlan(root, { mutateGate: (g) => g.sources.push({ path: ALIAS_CHAIN, sha256: sha(TYPES) }) });
+    const built = realBuild(root);
+    expect(built.line).toBe(T0_LINE);
+    expect(chainRows(root, built.baseline)).toEqual(CHAIN_ROWS);
+    expect(resume(root).errors).toEqual([]);
+  });
+
+  test("absolute chain: a build with no rows resumes through recovery, and a changed real file is a mismatch", () => {
+    // The decoy holds the approved bytes, so only the real file's bytes can tell the two apart.
+    const s = stoppedBuild({ project: (root) => absoluteChain(root, TYPES), gate: [ALIAS_CHAIN] });
+    const stopped = resume(s.root);
+    expect([stopped.drift, [...new Set(codes(stopped))]]).toEqual([[unrecorded(ALIAS_CHAIN)], ["STATE_DRIFT"]]);
+    expect(receipt(s.root, "--todo", "T2", "--event", "recovery", "--note", "took in the linked source")).toBe("RECEIPT: T2 recovery seq 4; resumeEligible true; next T2");
+    expect(chainRows(s.root, lastAfter(s.root))).toEqual(CHAIN_ROWS);
+    expect(resume(s.root).errors).toEqual([]);
+
+    const changed = stoppedBuild({ project: (root) => absoluteChain(root, TYPES), gate: [ALIAS_CHAIN] });
+    writeFileSync(join(changed.root, CHAIN_REAL), "export type Name = number;\n");
+    const result = resume(changed.root);
+    expect([...new Set(codes(result))]).toEqual(["APPROVAL_BASELINE_MISMATCH"]);
+    expect([result.resumeEligible, result.drift, result.recoveryRequired]).toEqual([false, [], false]);
+  });
 });
 
 describe("ignored plan directory", () => {

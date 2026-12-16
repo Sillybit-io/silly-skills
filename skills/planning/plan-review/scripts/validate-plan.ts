@@ -1114,9 +1114,11 @@ const MAX_LINKS = 40;
 /**
  * Walks a project path one component at a time and replaces each component
  * that `linkAt` reports as a link by its target: relative to the link's
- * directory, or absolute under `root`. Returns the link-free path and the
- * links met, each at its own link-free path. A target outside the project, or
- * more than 40 links, gives null. `linkAt` takes a project-relative path and
+ * directory, or absolute under `root`. An absolute target must start with the
+ * root's own components; the walk then takes its remaining components in
+ * order, so a `..` after a link steps up from the link's target. Returns the
+ * link-free path and the links met, each at its own link-free path. A target
+ * outside the project, a `..` above the root, or more than 40 links, gives null. `linkAt` takes a project-relative path and
  * returns its link text, or null when it is no link. Pure.
  */
 export function resolveLinks(path: string, linkAt: (p: string) => string | null, root: string): { real: string; links: string[] } | null {
@@ -1141,11 +1143,14 @@ export function resolveLinks(path: string, linkAt: (p: string) => string | null,
     if (++hops > MAX_LINKS) return null;
     if (!links.includes(at)) links.push(at);
     if (isAbsolute(target)) {
-      const base = resolve(root);
-      const abs = resolve(target);
-      if (abs !== base && !abs.startsWith(base + sep)) return null;
+      // Keep the target's own components: `..` after a link must step up from
+      // the link's target, which only the walk knows.
+      const split = (p: string): string[] => p.split(sep === "/" ? "/" : /[\\/]/).filter((c) => c !== "" && c !== ".");
+      const base = split(resolve(root));
+      const parts = split(target);
+      if (base.some((c, i) => parts[i] !== c)) return null;
       done.length = 0;
-      pending = [...abs.slice(base.length).split(sep), ...pending];
+      pending = [...parts.slice(base.length), ...pending];
     } else pending = [...target.split("/"), ...pending];
   }
   return { real: done.join("/"), links };
