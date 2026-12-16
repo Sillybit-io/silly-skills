@@ -11,7 +11,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { main as recordMain } from "../skills/planning/plan-builder/scripts/record-receipt.ts";
 import {
   amendRefusal,
@@ -3235,7 +3235,7 @@ describe("snapshots that take in cited ignored sources", () => {
     symlinkSync("abs/lib/index.d.ts", join(root, "types.d.ts"));
     for (const path of [`${LINK}/lib/index.d.ts`, "abs/lib/index.d.ts", "types.d.ts", "store/pkg/lib/index.d.ts"]) {
       const walked = resolveLinks(path, liveLinkAt(root), root);
-      expect(join(realpathSync(root), walked?.real ?? "")).toBe(realpathSync(join(root, path)));
+      expect(walked?.real).toBe(relative(realpathSync(root), realpathSync(join(root, path))));
     }
     expect(resolveLinks("types.d.ts", liveLinkAt(root), root)?.links).toEqual(["types.d.ts", "abs", LINK]);
   });
@@ -3680,7 +3680,7 @@ describe("snapshots that take in cited ignored sources", () => {
     absoluteChain(root);
     const walked = resolveLinks(ALIAS_CHAIN, liveLinkAt(root), root);
     expect(walked).toEqual({ real: CHAIN_REAL, links: [ALIAS_CHAIN, PIVOT] });
-    expect(join(realpathSync(root), walked?.real ?? "")).toBe(realpathSync(join(root, ALIAS_CHAIN)));
+    expect(join(realpathSync(root), CHAIN_REAL)).toBe(realpathSync(join(root, ALIAS_CHAIN)));
   });
 
   test("absolute chain: T0 records both links and the real file", () => {
@@ -4063,7 +4063,8 @@ describe("snapshots that take in cited ignored sources", () => {
             const active = resume(root).activeTodo;
             if (active) receipt(root, "--todo", active, "--event", "block", "--note", "the plan needs a new round");
             const line = nextRound(root, ...(kind === "gate" ? [rule.cited] : []), ...(rule.alsoGate ?? []));
-            expect([kind, n, line.includes("resumeEligible true") && !line.includes("errors:") ? "ok" : line]).toEqual([kind, n, "ok"]);
+            expect([kind, n, line]).toEqual([kind, n, expect.stringContaining("resumeEligible true")]);
+            expect([kind, n, line]).toEqual([kind, n, expect.not.stringContaining("errors:")]);
           } else step.act(root);
           if (step.want) expect([kind, n, outcome(root, rule.cited)]).toEqual([kind, n, wanted(step.want, rule.cited)]);
         }

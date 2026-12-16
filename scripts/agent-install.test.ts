@@ -303,17 +303,17 @@ describe("agent-install.sh model variants and overrides", () => {
       .join("\n");
   }
 
-  const cases: [string, string, string[], string][] = [
-    ["model-only keeps the wrapper's variant", V2, ["--model", "anthropic/claude-sonnet-5"], "anthropic/claude-sonnet-5#high"],
-    ["effort-only replaces the variant", V2, ["--effort", "low"], "openai/gpt-6-astra#low"],
-    ["a variant inside --model replaces the wrapper's variant", V2, ["--model", "openai/gpt-6-sol#max"], "openai/gpt-6-sol#max"],
-    ["explicit --effort beats a variant inside --model", V2, ["--model", "openai/gpt-6-sol#max", "--effort", "medium"], "openai/gpt-6-sol#medium"],
-    ["a legacy reasoningEffort line becomes the variant", LEGACY, ["--model", "openai/gpt-6-sol"], "openai/gpt-6-sol#max"],
-    ["--effort on a legacy wrapper beats its reasoningEffort", LEGACY, ["--effort", "low"], "openai/gpt-6-astra#low"],
-    ["a wrapper with no effort hint gets no variant", NO_EFFORT, ["--model", "anthropic/claude-haiku-4-5"], "anthropic/claude-haiku-4-5"],
+  const cases: [string, string, string[], string, number][] = [
+    ["model-only keeps the wrapper's variant", V2, ["--model", "anthropic/claude-sonnet-5"], "anthropic/claude-sonnet-5#high", 1],
+    ["effort-only replaces the variant", V2, ["--effort", "low"], "openai/gpt-6-astra#low", 1],
+    ["a variant inside --model replaces the wrapper's variant", V2, ["--model", "openai/gpt-6-sol#max"], "openai/gpt-6-sol#max", 1],
+    ["explicit --effort beats a variant inside --model", V2, ["--model", "openai/gpt-6-sol#max", "--effort", "medium"], "openai/gpt-6-sol#medium", 1],
+    ["a legacy reasoningEffort line becomes the variant", LEGACY, ["--model", "openai/gpt-6-sol"], "openai/gpt-6-sol#max", 0],
+    ["--effort on a legacy wrapper beats its reasoningEffort", LEGACY, ["--effort", "low"], "openai/gpt-6-astra#low", 0],
+    ["a wrapper with no effort hint gets no variant", NO_EFFORT, ["--model", "anthropic/claude-haiku-4-5"], "anthropic/claude-haiku-4-5", 1],
   ];
 
-  for (const [name, body, args, expected] of cases) {
+  for (const [name, body, args, expected, permissionEntries] of cases) {
     test(`opencode: ${name}`, () => {
       const { result, text } = install(body, args);
       expect(result.code).toBe(0);
@@ -323,7 +323,7 @@ describe("agent-install.sh model variants and overrides", () => {
       expect("reasoningEffort" in fm.top).toBe(false);
       expect(text.match(/^model: /gm)?.length).toBe(1);
       expect(withoutModelLines(text)).toBe(withoutModelLines(body));
-      expect(fm.permissions.length).toBe(body.includes("permissions:") ? 1 : 0);
+      expect(fm.permissions.length).toBe(permissionEntries);
     });
   }
 
@@ -431,10 +431,16 @@ describe("agent-install.sh grok-build and the deprecated cursor name", () => {
   });
 
   test("the deprecation note appears once on stderr for cursor only, never on stdout, and the exit stays 0", () => {
-    for (const tool of ["claude-code", "opencode", "grok-build", "cursor"] as Tool[]) {
+    const expectedStderr: [Tool, string][] = [
+      ["claude-code", ""],
+      ["opencode", ""],
+      ["grok-build", ""],
+      ["cursor", CURSOR_NOTE],
+    ];
+    for (const [tool, stderr] of expectedStderr) {
       for (const extra of [[], ["--dry-run"]]) {
         const { result } = installDefault(tool, extra);
-        expect({ tool, extra, code: result.code, stderr: result.stderr }).toEqual({ tool, extra, code: 0, stderr: tool === "cursor" ? CURSOR_NOTE : "" });
+        expect({ tool, extra, code: result.code, stderr: result.stderr }).toEqual({ tool, extra, code: 0, stderr });
         expect(result.stdout).not.toContain("deprecated");
       }
     }

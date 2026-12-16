@@ -365,7 +365,8 @@ describe("wave-slots prepare", () => {
     runSetup({ root, runDir: runDir(root) }, setup, slot, 1);
     expect(readFileSync(join(root, "made-by-script"), "utf8")).toBe("approved");
     const copies = readdirSync(join(runDir(root), "setup"));
-    expect(copies).toEqual([`${setup.kind === "script" ? setup.digest : ""}.sh`]);
+    expect(setup.kind).toBe("script");
+    if (setup.kind === "script") expect(copies).toEqual([`${setup.digest}.sh`]);
     expect(readFileSync(join(runDir(root), "setup", copies[0]), "utf8")).toBe(approved);
   });
 

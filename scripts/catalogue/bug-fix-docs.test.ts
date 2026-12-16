@@ -359,7 +359,8 @@ describe("bug-fix docs: the README and guide pages against the shipped files", (
       });
       // stderr holds exactly one deprecation note for the old cursor name, and nothing for another tool.
       const note = "note: --tool cursor is deprecated; use --tool grok-build (Grok Build's terminal app reads .grok/agents)\n";
-      expect({ tool, exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ tool, exit: 0, stderr: tool === "cursor" ? note : "" });
+      if (tool === "cursor") expect({ tool, exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ tool, exit: 0, stderr: note });
+      else expect({ tool, exit: run.exitCode, stderr: run.stderr.toString() }).toEqual({ tool, exit: 0, stderr: "" });
       const printed = run.stdout.toString().trim().split("\n");
       // A local path for each persona, not a download URL: realpathSync
       // throws on anything that is not a file on disk.

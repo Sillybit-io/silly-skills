@@ -427,9 +427,9 @@ describe("plan-builder: the Claude Code and Grok Build effort", () => {
   const agentsRoot = join(repo, "agents");
 
   test("plan-builder's Claude Code and Grok Build files carry the skill's suggested effort", () => {
-    const effort = suggestedEffort("plan-builder");
-    expect(effort).toBe("high");
-    expect(wrapperEffortDifferences(agentsRoot, "plan-builder", effort ?? "")).toEqual([]);
+    const effort = "high";
+    expect(suggestedEffort("plan-builder")).toBe(effort);
+    expect(wrapperEffortDifferences(agentsRoot, "plan-builder", effort)).toEqual([]);
   });
 
   test("a Grok Build file that still says max is reported by name", () => {
@@ -847,7 +847,7 @@ describe("bugfix-loop: fix-bug's parent, with no edit and every shell command as
     rules.forEach((rule, at) => {
       const copy = rules.map((r, i) => (i === at ? { ...r, effect: flip(r.effect) } : r));
       const name = `${rule.action} ${rule.resource} ${rule.effect}`;
-      expect({ name, differences: bugfixLoopDifferences(copy) }).toEqual({ name, differences: [...(BREAKS[at] ?? [])] });
+      expect({ name, differences: bugfixLoopDifferences(copy) }).toEqual({ name, differences: BREAKS[at] });
     });
   });
 
