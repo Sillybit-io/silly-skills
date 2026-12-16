@@ -12,16 +12,15 @@
  * checked before the capture, so a refused call writes nothing. The script
  * never runs a command taken from a check, a plan, or an argument: every
  * argument is data. The only processes it starts are git commands with fixed
- * arguments, through the validator and capture-build-state.ts and to resolve
+ * arguments, through the validator and the capture script and to resolve
  * --commit. Parsing, digests, the todo digest, the required check ids, the
  * ignored-directory check, the state inventory, the review and resume
  * checks, and the first three refusals of an amend come from the plan-review
- * validator installed beside this skill
- * (`../../plan-review/scripts/validate-plan.ts`). The snapshot comes from the
- * `run` function of capture-build-state.ts, which takes in each cited source
+ * validator installed beside this skill. The snapshot comes from the
+ * `run` function of capture-build-state, which takes in each cited source
  * git ignores by itself, so this command has no include option.
  *
- * A pass or a fix gets a `slop` check from the `scan` of slop-scan.ts, over
+ * A pass or a fix gets a `slop` check from the `scan` of slop-scan, over
  * the files only. Hits that stay need --note, at most 200 characters.
  */
 
@@ -646,7 +645,7 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
   const snap = captureAfter(v, loaded, seq, args.todo, parts.approval?.specDigest ?? String(approvalInForce(loaded).specDigest ?? ""));
   if ("reason" in snap) return refuse(snap.reason);
 
-  // Step 4: the contract's keys only; `todoDigest` only on a pass, `approval` only on an amend, `log` only when given.
+  // The receipt holds the contract's keys only; `todoDigest` only on a pass, `approval` only on an amend, `log` only when given.
   const last = loaded.receipts[loaded.receipts.length - 1];
   const receipt: Receipt = {
     seq,
@@ -679,7 +678,7 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
     return 1;
   }
 
-  // Step 7: the validator's resume check, in this process.
+  // The validator's resume check, in this process.
   let result: Validator.ValidationResult;
   try {
     result = v.validatePlan(loaded.planRel, { root: loaded.root, review: true, resume: true });

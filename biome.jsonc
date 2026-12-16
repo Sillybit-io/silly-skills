@@ -1,6 +1,12 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
-  "plugins": ["biome-plugin-aislop/presets/recommended"],
+  "plugins": [
+    {
+      "path": "biome-plugin-aislop/presets/recommended",
+      // The wave-slots script clears git's repository variables in process.env on purpose, around one command, and puts them back. A preset cannot drop one rule, so the file leaves the whole preset.
+      "includes": ["**", "!skills/planning/plan-builder/scripts/wave-slots.ts"]
+    }
+  ],
   "formatter": {
     "indentStyle": "space",
     "indentWidth": 2,

@@ -7,9 +7,6 @@
  * of this script before validation stamps them all. It never changes a filled
  * hash, any other field, or any file but the evidence index.
  *
- * Usage:
- *   bun stamp-evidence.ts <plan> [--root <project>]
- *
  * <plan> is docs/plans/<stem>/<stem>.md; the evidence index is found beside it.
  * Exit codes: 0 — every source citation has a hash; 1 — a cited file is
  * missing or unsafe, and its citation stays empty; 2 — invalid arguments or an

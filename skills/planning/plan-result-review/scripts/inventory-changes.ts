@@ -3,16 +3,13 @@
  * inventory-changes — lists every path whose HEAD, index, or working-tree
  * layer differs from a plan-builder baseline snapshot, with content diffs.
  *
- *   bun inventory-changes.ts <plan> [--root <project>] [--baseline <snapshot>] [--base <revision>] [--brief] [--json]
- *
  * --brief prints a short summary for a result reviewer instead of diffs: the
  * requirements, each todo with its strict areas, recorded checks, and commit,
  * and each changed path with the todo whose receipt interval changed it. A
  * plan with Behavior lines or slices also gets them, with their todos.
  *
  * Read-only. It uses the validator bundled with the plan-review skill, found
- * beside this skill (`../../plan-review/scripts/validate-plan.ts`), for
- * snapshot verification and the state inventory. With --base and no
+ * beside this skill, for snapshot verification and the state inventory. With --base and no
  * snapshot, it lists committed and current changes but cannot tell the
  * owner's pre-build work from the build's: `ownerWorkCertifiable` is false.
  *
