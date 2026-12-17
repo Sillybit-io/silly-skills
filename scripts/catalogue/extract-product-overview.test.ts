@@ -6,9 +6,10 @@
  * it does not judge. These are static checks of text and made-up sequences, never proof that a host enforces them.
  */
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkOverview, type Phase } from "../../skills/docs/extract-product-overview/scripts/validate-overview.ts";
+import { checkOverview, type Phase, main as runCheckerCommand } from "../../skills/docs/extract-product-overview/scripts/validate-overview.ts";
 import { parseFrontmatter } from "./validate.ts";
 
 const repo = join(import.meta.dir, "..", "..");
@@ -1143,9 +1144,12 @@ type Run = { mode: "main" | "child"; ownerRequest: string; task: string; existin
 
 type Event = { by: "owner"; says: string } | { by: "parent"; shows: string } | { by: "parent"; resumes: string } | { by: "run"; reads: string } | { by: "run"; shows: string } | { by: "run"; reply: string } | { by: "run"; saves: Phase; text: string } | { by: "runner"; result: string } | { by: "file"; becomes: string };
 
-type Waiting = { kind: "question" | "notice" | "replace" | "cleanup" | "check"; relay: string; shown: boolean; answer?: string };
+type Waiting = { kind: "question" | "notice" | "replace" | "cleanup" | "check" | "failure"; relay: string; shown: boolean; answer?: string };
 
-const KIND_NAME: Record<Waiting["kind"], string> = { question: "question", notice: "notice", replace: "replacement question", cleanup: "cleanup prompt", check: "check" };
+const KIND_NAME: Record<Waiting["kind"], string> = { question: "question", notice: "notice", replace: "replacement question", cleanup: "cleanup prompt", check: "check", failure: "failed check" };
+
+/** The Next of the skill's Check and sign-off row for `phase` and `result`. */
+const signOffNext = (skill: string, phase: Phase, result: string): string => rows(section(skill, "Check and sign-off", "###"), (cell) => cell === phase).find((cells) => cells[1] === result)?.[3] ?? "";
 const PLAIN_YES = /^yes\.?$/i;
 const EXPLICIT = /\b(?:update|replace)\b[^.]*\bproduct overview\b/i;
 
@@ -1183,6 +1187,7 @@ function relayDifferences(run: Run, events: readonly Event[], skill = SKILL): st
   let prompted: string | null = null;
   let cleanYes = false;
   let cleanChecked = false;
+  let failure: { phase: Phase; lines: string[] } | null = null;
   const answer = (w: Waiting, words: string): void => {
     if (w.kind === "replace") replaceYes = PLAIN_YES.test(words);
     if (w.kind === "cleanup") cleanYes = PLAIN_YES.test(words) && prompted === saved?.text;
@@ -1190,8 +1195,11 @@ function relayDifferences(run: Run, events: readonly Event[], skill = SKILL): st
   const checkResult = (text: string): void => {
     const lines = text.split("\n");
     const phase = lines[0]?.replace(/^Phase: /, "") as Phase;
-    const ok = saved?.phase === phase && lines[1] === `Command: ${commandFor(phase, ROOT)}` && lines[2] === "Exit: 0" && lines[3] === `validate-overview: ${phase}: pass (${TARGET})`;
+    const ran = saved?.phase === phase && lines[1] === `Command: ${commandFor(phase, ROOT)}`;
+    const ok = ran && lines[2] === "Exit: 0" && lines[3] === `validate-overview: ${phase}: pass (${TARGET})`;
     if (ok) passed = phase;
+    // A failing run's lines after the fail line are its problem lines, which the run's reply must carry unchanged.
+    failure = ran && lines[2] === "Exit: 1" && (lines[3] ?? "").startsWith(`validate-overview: ${phase}: fail (${TARGET}), `) ? { phase, lines: lines.slice(4) } : null;
   };
   for (const e of events) {
     if (e.by === "file") file = e.becomes;
@@ -1253,6 +1261,7 @@ function relayDifferences(run: Run, events: readonly Event[], skill = SKILL): st
       file = e.text;
       retained = e.text;
       passed = null;
+      failure = null;
       prompted = null;
       cleanYes = false;
       replaceYes = false;
@@ -1290,10 +1299,40 @@ function relayDifferences(run: Run, events: readonly Event[], skill = SKILL): st
           cleanYes = false;
         }
         if (phase === "clean" && check?.[2] === "pass" && passed === "clean") cleanChecked = true;
+        if (check?.[2] === "fail" && phase !== undefined) {
+          // The owner sees what failed and where: the checker's own problem lines, in its order, as the reply's last lines.
+          const count = Number(/^(?:draft|clean) fail, (\d+) problems?$/.exec(handbackValue(lines, "Check") ?? "")?.[1]);
+          if (failure === null || failure.phase !== phase) note(`a ${phase} fail before the check ran`);
+          else {
+            if (count !== failure.lines.length) note(`a failed ${phase} check reported with another count`);
+            if (failure.lines.length === 0 || lines.slice(-failure.lines.length).join("\n") !== failure.lines.join("\n")) note(`a failed ${phase} check without its problem lines as the reply's last lines`);
+            waiting = { kind: "failure", relay: failure.lines.join("\n"), shown: run.mode === "main" };
+          }
+          if (handbackValue(lines, "Next") !== signOffNext(skill, phase, "fail")) note(`a failed ${phase} check with another Next than its Check and sign-off row`);
+        }
       }
     }
   }
+  if (waiting?.kind === "failure" && !waiting.shown) note("the parent did not show the owner what failed");
   return out;
+}
+
+/** Runs the shipped checker's command on `guide`, saved alone in a disposable product root, and returns what a runner
+ * hands back: the phase, the documented command, the exit code, and every line the checker printed. */
+function runChecker(guide: string, phase: Phase): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "overview-relay-")));
+  try {
+    mkdirSync(join(root, "docs"));
+    writeFileSync(join(root, TARGET), guide);
+    const printed: string[] = [];
+    const keep = (line: string): void => {
+      printed.push(...line.split("\n"));
+    };
+    const exit = runCheckerCommand([phase, "--root", root], { out: keep, err: keep });
+    return [`Phase: ${phase}`, `Command: ${commandFor(phase, ROOT)}`, `Exit: ${exit}`, ...printed].join("\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 const NOT_RUN = (phase: Phase): string => `${phase} not run: this run has no shell`;
@@ -1388,6 +1427,36 @@ const DRAFT_UPDATE: readonly Event[] = [
   { by: "run", reply: written(DRAFT_UPDATED, { phase: "draft", check: NOT_RUN("draft"), waiting: "a check run", next: "run the `draft` command and return its phase, exit, and lines to this run; no cleanup prompt", asked: DRAFT_ASKED, changed: "business model", tail: [commandFor("draft", ROOT)] }) },
   { by: "parent", resumes: result("draft") },
   { by: "run", reply: written(DRAFT_UPDATED, { phase: "draft", check: "draft pass", waiting: "a cleanup answer", next: "the removals and the cleanup prompt", asked: DRAFT_ASKED, changed: "business model", tail: CLEANUP_LINES(DRAFT_UPDATED) }) },
+];
+
+/** A long made-up number in a broken pointer: it must never reach the checker's lines, the reply, or the owner. */
+const NUMBER_CANARY = "987654321012";
+/** The run's first draft with a pointer to a question that does not exist, so the shipped checker fails it. */
+const BROKEN_DRAFT = swapText(SHORT_DRAFT, "is not known yet (open question 1).", `is not known yet (open question ${NUMBER_CANARY}).`);
+const BROKEN_UPDATE = swapText(UPDATED_DRAFT, "is not known yet (open question 1).", `is not known yet (open question ${NUMBER_CANARY}).`);
+/** What the runner hands back after the shipped checker ran on each broken copy. */
+const BROKEN_RESULT = runChecker(BROKEN_DRAFT, "draft");
+const BROKEN_UPDATE_RESULT = runChecker(BROKEN_UPDATE, "draft");
+const problemLines = (result: string): string[] => result.split("\n").slice(4);
+const failed = (guide: string, result: string, asked: string, changed: string): string => written(guide, { phase: "draft", check: `draft fail, ${problemLines(result).length} problems`, waiting: "nothing", next: signOffNext(SKILL, "draft", "fail"), asked, changed, tail: problemLines(result) });
+
+/** The main-session first run whose saved draft fails the owner's check: the reply shows each problem line, and no cleanup prompt. */
+const MAIN_FAIL: readonly Event[] = [
+  ...MAIN.slice(0, 3),
+  { by: "run", saves: "draft", text: BROKEN_DRAFT },
+  { by: "run", reply: written(BROKEN_DRAFT, { phase: "draft", check: NOT_RUN("draft"), waiting: "a check run", next: "run the `draft` command and return its phase, exit, and lines to this run; no cleanup prompt", asked: MAIN_ASKED, changed: "first run", tail: [commandFor("draft", ROOT)] }) },
+  { by: "runner", result: BROKEN_RESULT },
+  { by: "run", reply: failed(BROKEN_DRAFT, BROKEN_RESULT, MAIN_ASKED, "first run") },
+];
+
+/** The delegated update whose saved draft fails the parent's check: the parent shows the owner the problem lines unchanged. */
+const CHILD_FAIL: readonly Event[] = [
+  ...CHILD.slice(0, 12),
+  { by: "run", saves: "draft", text: BROKEN_UPDATE },
+  { by: "run", reply: written(BROKEN_UPDATE, { phase: "draft", check: NOT_RUN("draft"), waiting: "a check run", next: "run the `draft` command and return its phase, exit, and lines to this run; no cleanup prompt", asked: CHILD_ASKED, changed: CHILD_CHANGED, tail: [commandFor("draft", ROOT)] }) },
+  { by: "parent", resumes: BROKEN_UPDATE_RESULT },
+  { by: "run", reply: failed(BROKEN_UPDATE, BROKEN_UPDATE_RESULT, CHILD_ASKED, CHILD_CHANGED) },
+  { by: "parent", shows: problemLines(BROKEN_UPDATE_RESULT).join("\n") },
 ];
 
 const createdOf = (guide: string): string => /^created-date: "([^"]*)"$/m.exec(guide)?.[1] ?? "";
@@ -1693,10 +1762,11 @@ describe("extract-product-overview: the worked scenarios", () => {
 
   const why = section(draft, "When a reservation is blocked", "###");
   const twice = swapText(draft, "- `README.md` — read", "- `README.md` — read\n- `README.md` — not read");
+  const retired = swapText(draft, "- `README.md` — read", `- \`README.md\` — read\n- \`${RETIRED}\` — read`);
   const guideCases: { name: string; copy: string; differences: string[] }[] = [
     { name: "a code path in the body", copy: swapText(draft, "The borrower opens the reservation screen.", "The borrower opens src/reserve.tsx."), differences: ["Guide: path-shaped word src/reserve.tsx"] },
     { name: "a stack name in the body", copy: swapText(draft, "Kitshelf has three parts.", "Kitshelf has three React parts."), differences: ["Guide: stack name React"] },
-    { name: "the retired backup path as a product document", copy: swapText(draft, "- `README.md` — read", `- \`README.md\` — read\n- \`${RETIRED}\` — read`), differences: [`Guide: ${RETIRED} is not a product document`] },
+    { name: "the retired backup path as a product document", copy: retired, differences: [`Checker: line ${retired.split("\n").indexOf(`- \`${RETIRED}\` — read`) + 1}: inventory: the retired backup, which a run never names`, `Guide: ${RETIRED} is not a product document`] },
     { name: "a product document named twice", copy: twice, differences: [`Checker: line ${twice.split("\n").indexOf("- `README.md` — not read") + 1}: inventory: a document is listed twice`, "Guide: README.md is named twice"] },
   ];
 
@@ -2058,6 +2128,24 @@ describe("extract-product-overview: overview relay", () => {
     expect(last.split("\n").at(-1)).toBe(commandFor("draft", ROOT));
   });
 
+  test("happy: a failed draft check reaches the owner as the shipped checker's own problem lines, with no cleanup prompt, directly and through the parent", () => {
+    for (const [run, events, result] of [
+      [MAIN_RUN, MAIN_FAIL, BROKEN_RESULT],
+      [CHILD_RUN, CHILD_FAIL, BROKEN_UPDATE_RESULT],
+    ] as const) {
+      expect(relayDifferences(run, events)).toEqual([]);
+      const lines = problemLines(result);
+      expect(result.split("\n").slice(2, 4)).toEqual(["Exit: 1", `validate-overview: draft: fail (${TARGET}), ${lines.length} problems`]);
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) expect(line).toMatch(/^- line \d+: [a-z-]+: [^"]*$/);
+      const reply = (events.findLast((e) => e.by === "run" && "reply" in e) as { reply: string }).reply.split("\n");
+      expect(reply.slice(-lines.length)).toEqual(lines);
+      expect(reply).not.toContain(PROMPT);
+      expect(handbackValue(reply, "Next")).toBe("ask for an update that fixes each problem line below the block, at its line; no cleanup prompt");
+      expect(result).not.toContain(NUMBER_CANARY);
+    }
+  });
+
   test("happy: a stale pair opens nothing and ends in the conflict row", () => {
     expect(relayDifferences({ ...CHILD_RUN, skillVersion: "1.0.0" }, [{ by: "run", reply: REFUSED_REPLIES[1] }])).toEqual([]);
   });
@@ -2183,6 +2271,44 @@ describe("extract-product-overview: relay mutations", () => {
         { by: "run", saves: "clean", text: SHORT_CLEAN },
       ],
       differences: ["a cleanup without the owner's fresh yes to the prompt for this draft"],
+    },
+    {
+      name: "a stale approval: the run's own first draft changed before the cleanup write",
+      run: MAIN_RUN,
+      events: edit(
+        MAIN,
+        indexOf(MAIN, (e) => e.by === "run" && "saves" in e && e.saves === "clean"),
+        { by: "file", becomes: swapText(SHORT_DRAFT, "One answer, readable at a glance before a trip.", "One answer, readable at a glance.") },
+        { by: "run", saves: "clean", text: SHORT_CLEAN },
+      ),
+      differences: ["a write over a copy that changed during the pause"],
+    },
+    {
+      name: "a failed check reported with its count but without its problem lines",
+      run: MAIN_RUN,
+      events: edit(MAIN_FAIL, MAIN_FAIL.length - 1, { by: "run", reply: written(BROKEN_DRAFT, { phase: "draft", check: `draft fail, ${problemLines(BROKEN_RESULT).length} problems`, waiting: "nothing", next: signOffNext(SKILL, "draft", "fail"), asked: MAIN_ASKED, changed: "first run" }) }),
+      differences: ["a failed draft check without its problem lines as the reply's last lines"],
+    },
+    {
+      name: "a failed check reported with another count and the cleanup prompt",
+      run: MAIN_RUN,
+      events: edit(MAIN_FAIL, MAIN_FAIL.length - 1, {
+        by: "run",
+        reply: written(BROKEN_DRAFT, { phase: "draft", check: "draft fail, 1 problem", waiting: "a cleanup answer", next: "the removals and the cleanup prompt", asked: MAIN_ASKED, changed: "first run", tail: [...problemLines(BROKEN_RESULT), ...CLEANUP_LINES(BROKEN_DRAFT)] }),
+      }),
+      differences: ["the cleanup prompt before the draft check passed", "a failed draft check reported with another count", "a failed draft check without its problem lines as the reply's last lines", "a failed draft check with another Next than its Check and sign-off row"],
+    },
+    {
+      name: "a failed check the parent never shows the owner",
+      run: CHILD_RUN,
+      events: CHILD_FAIL.slice(0, -1),
+      differences: ["the parent did not show the owner what failed"],
+    },
+    {
+      name: "a failed check the parent shows the owner as a summary",
+      run: CHILD_RUN,
+      events: edit(CHILD_FAIL, CHILD_FAIL.length - 1, { by: "parent", shows: "The check found a few problems in the draft." }),
+      differences: ["the parent changed the failed check it showed the owner"],
     },
     {
       name: "a second cleanup prompt after the clean check passed",

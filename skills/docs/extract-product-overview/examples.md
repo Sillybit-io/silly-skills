@@ -472,7 +472,8 @@ The owner's answers, given to the parent in the order the questions arrive:
 3. I can't answer that yet. Leave it open.
 4. Not decided yet. Leave it open.
 5. The stewards are still deciding. Leave it open.
-6. To the cleanup prompt: yes
+6. Leave it out. Nobody has seen that happen.
+7. To the cleanup prompt: yes
 ```
 
 <!-- markdownlint-disable-next-line MD024 -->
@@ -505,7 +506,7 @@ The owner's words survive, because the helper changed almost nothing. That is al
 
 **Step 9.** The journey, its handoffs, and its blocked branch are the same as in the first scenario.
 
-**Steps 10–11, through the parent.** The run rechecks the earlier copy as gaps, not as evidence. Two of its headlines, under The problem and Vocabulary, rest on a Basis entry marked `inferred`, so each is a claim to check, not a fact to carry over. The product intent states that kits are scarce and that access must be fair, but no source and no answer says what would happen without a rule, so the new guide states the scarcity and the rule and drops the old claim that a few members would hold every kit. The intent and the screens use each of the four words of the old Vocabulary headline, so the new Vocabulary rests on them, not on that headline. The old open question about a charge is still open, so it is asked again. The 0.1.0 copy has no creation date, and that gap blocks every write. The run asks five questions, one at a time, the blocking one first. Each goes to the parent in a pending block; the parent shows the question to the owner unchanged and resumes this same child with the owner's own answer. The third pending block, in full:
+**Steps 10–11, through the parent.** The run rechecks the earlier copy as gaps, not as evidence. Two of its headlines, under The problem and Vocabulary, rest on a Basis entry marked `inferred`, so each is a claim to check, not a fact to carry over. The product intent states that kits are scarce and that access must be fair, but no source says what would happen without a rule. So the old claim that a few members would hold every kit is a gap: the run neither keeps it nor drops it on its own, and asks the owner whether the guide should keep it. The intent and the screens use each of the four words of the old Vocabulary headline, so the new Vocabulary rests on them, not on that headline. The old open question about a charge is still open, so it is asked again. The 0.1.0 copy has no creation date, and that gap blocks every write. The run asks six questions, one at a time, the blocking one first. Each goes to the parent in a pending block; the parent shows the question to the owner unchanged and resumes this same child with the owner's own answer. The third pending block, in full:
 
 ```markdown
 Paused: a question for the owner.
@@ -518,7 +519,7 @@ Paused: a question for the owner.
 How is Kitshelf paid for: does the workshop charge members for a loan, or does something else sustain it?
 ```
 
-The owner leaves it unanswered: "I can't answer that yet. Leave it open." The parent passes those words back as given. It does not guess a business model, and it does not answer for the owner. All five questions and their answers:
+The owner leaves it unanswered: "I can't answer that yet. Leave it open." The parent passes those words back as given. It does not guess a business model, and it does not answer for the owner. All six questions and their answers:
 
 | Question | The owner's answer | Result |
 | --- | --- | --- |
@@ -527,6 +528,9 @@ The owner leaves it unanswered: "I can't answer that yet. Leave it open." The pa
 | How is Kitshelf paid for: does the workshop charge members for a loan, or does something else sustain it? | I can't answer that yet. Leave it open. | deferred |
 | How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? | Not decided yet. Leave it open. | deferred |
 | What happens to a reservation that nobody collects? | The stewards are still deciding. Leave it open. | deferred |
+| The earlier overview says: "Members want the same few kits, so without a rule a few members would hold them all." No source says so. Should the new guide keep that claim? | Leave it out. Nobody has seen that happen. | left out |
+
+The owner settles the old claim: the new guide leaves it out, as the owner directed, and its problem chapter states only the scarcity and the fair-access rule that the product intent gives. The owner's answer is a direction about the guide, not a statement about the product, so it adds no `Owner:` paragraph.
 
 **Step 17, reconciliation.** The run maps each owner reference of the 0.1.0 copy to its words:
 
@@ -549,7 +553,7 @@ Paused: the owner must see the notice first.
 - Next: show the owner the notice, then resume this run with notice delivered
 Notice: this run replaces `docs/product-overview.md` with the new guide. No backup is made.
 - Current copy: the 0.1.0 format, dated 2026-12-01, 685 words, opening "**Kitshelf lends shared workshop kits to members, one kit at a time.**"
-- Changes: the format — frontmatter and the 0.2.0 chapters replace the slide sections, notes, and Basis lists; what people can do — a loan from start to finish in six steps, with the blocked-borrower message and its way back; process flow and work graph — new; the problem and vocabulary — rewritten from the product intent and the screens, because the old headlines had no source; business model, renewals, and uncollected reservations — open questions you deferred; created-date — 2026-12-01, as you confirmed
+- Changes: the format — frontmatter and the 0.2.0 chapters replace the slide sections, notes, and Basis lists; what people can do — a loan from start to finish in six steps, with the blocked-borrower message and its way back; process flow and work graph — new; the problem — the old claim that a few members would hold every kit is left out, as you directed, and the chapter rests on the product intent; vocabulary — rewritten from the product intent and the screens, because the old headline had no source; business model, renewals, and uncollected reservations — open questions you deferred; created-date — 2026-12-01, as you confirmed
 - Owner statements: 5 kept word for word
 - How the write works: one write replaces the file, then a full read-back. No other file is written and no copy is kept. This holds only while nobody else saves to the file and no path on the way is a link. To keep the current text, copy it yourself first; Git can restore it only from a commit you made.
 ```
@@ -707,7 +711,7 @@ Written: `docs/product-overview.md` — draft saved, 1446 words.
 - Conflicts: none found
 - Owner statements: 5 kept word for word
 - Skipped at the budget: none
-- Asked: 5 questions, 2 answered, 3 deferred
+- Asked: 6 questions, 3 answered, 3 deferred
 - Changed since the last run: the format, the problem, who it is for, what people can do, process flow, product work graph, vocabulary, business model, where it stands today, open questions, sources
 - Open questions: 3, each on its own numbered line below
 1. How is Kitshelf paid for: does the workshop charge members for a loan, or does something else sustain it? — No screen or document mentions money, and the owner has not answered yet.
@@ -739,7 +743,7 @@ Written: `docs/product-overview.md` — draft saved, 1446 words.
 - Conflicts: none found
 - Owner statements: 5 kept word for word
 - Skipped at the budget: none
-- Asked: 5 questions, 2 answered, 3 deferred
+- Asked: 6 questions, 3 answered, 3 deferred
 - Changed since the last run: the format, the problem, who it is for, what people can do, process flow, product work graph, vocabulary, business model, where it stands today, open questions, sources
 - Open questions: 3, each on its own numbered line below
 1. How is Kitshelf paid for: does the workshop charge members for a loan, or does something else sustain it? — No screen or document mentions money, and the owner has not answered yet.
@@ -892,7 +896,7 @@ Written: `docs/product-overview.md` — cleanup saved, 1321 words.
 - Conflicts: none found
 - Owner statements: 5 kept word for word
 - Skipped at the budget: none
-- Asked: 5 questions, 2 answered, 3 deferred
+- Asked: 6 questions, 3 answered, 3 deferred
 - Changed since the last run: cleanup only
 - Open questions: none
 bun --no-env-file --no-install ./scripts/validate-overview.ts clean --root "/work/kitshelf"
@@ -921,7 +925,7 @@ Written: `docs/product-overview.md` — cleanup saved, 1321 words.
 - Conflicts: none found
 - Owner statements: 5 kept word for word
 - Skipped at the budget: none
-- Asked: 5 questions, 2 answered, 3 deferred
+- Asked: 6 questions, 3 answered, 3 deferred
 - Changed since the last run: cleanup only
 - Open questions: none
 ```

@@ -46,6 +46,13 @@ const INFERENCE = /\(inferred\)|— inferred\s*$/i;
 const POINTER = /\(\s*open\s+questions?\b[^()]*\)?/gi;
 const INVENTORY_LIKE = /^[*_\s]*product documents\s*:?[*_\s]*:?$/i;
 const EXACT_POINTER = /^\(open question ([1-9]\d*)\)$/;
+/** Kinds of line a reader takes as the body of a chapter: a pointer only there links a question to its claim. */
+const BODY: readonly Kind[] = ["prose", "list", "quote", "table"];
+const PERSONAL = new Set(["home", "users", "documents and settings"]);
+const GATED = new Set(["node_modules", "vendor", "dist", "build", ".git"]);
+const ENV_FILE = /^\.env$|^\.env\.|\.env$/i;
+/** The backup an earlier release wrote. A run never looks it up, opens it, counts it, or names it. */
+const RETIRED = "docs/product-overview.previous.md";
 const KIND = "(?:stated|observed|owner)";
 const SOURCE_GROUP = new RegExp(`^- [^:\\s][^:]*: \\S.* — ${KIND}(?:, ${KIND})*$`);
 const INVENTORY = "Product documents:";
@@ -54,6 +61,8 @@ const DOCUMENT = /^- (?:`([^`]+)`|withheld: a path that is not safe to name) —
 const QUESTION = /^(\d+)\. \S.*\? — \S/;
 /** A diagram line that holds a link, an interaction command, an init directive, or markup. */
 const UNSAFE_LABEL = /:\/\/|javascript:|^\s*(?:click|href|call)\b|%%\{|<[A-Za-z/!]|`|\]\(/i;
+/** Markup in a node, edge, or subgraph label: Markdown emphasis or code, an entity code, or a link. A label is plain text. */
+const MARKUP = /[*_~`]|#\w*;|&#?\w+;|\[[^\]]*\]\(/;
 /** Statements a flowchart may hold besides nodes and edges. Every other statement, a command or a style included, is refused. */
 const STRUCTURE = /^(?:subgraph(?:\s+\S.*)?|end|direction\s+(?:TD|TB|BT|LR|RL))$/;
 /** The first word of a Mermaid statement that runs, links, or styles something rather than draw it. */
@@ -67,23 +76,25 @@ const MASK = /\uE000(\d+)\uE001/g;
 type Kind = "blank" | "heading" | "prose" | "list" | "quote" | "table" | "indented" | "break" | "fence" | "code" | "comment";
 type Line = { n: number; text: string; kind: Kind; level?: number; title?: string; fence?: Fence };
 type Fence = { n: number; info: string; body: { n: number; text: string }[]; closed: boolean; close: number };
-type Problem = { line?: number; rule: string; message: string };
+/** One broken rule: its line, its rule name, and a fixed message. No message ever holds text or a number from the guide. */
+type Problem = { line: number; rule: string; message: string };
 
 /** Returns one line per way `text` breaks the guide contract for `phase`, ordered by line; an empty list is a pass. */
 export function checkOverview(text: string, phase: Phase): string[] {
   const problems: Problem[] = [];
   const raw = text.split(/\r?\n/);
+  const eof = Math.max(1, raw.length - (raw.at(-1) === "" ? 1 : 0));
   const start = frontmatter(raw, problems);
   if (start !== -1) {
     const lines = scan(raw, start, problems);
     global(lines, problems);
-    const sections = structure(lines, phase, problems);
-    if (sections !== null) content(sections, phase, problems);
+    const sections = structure(lines, phase, eof, problems);
+    if (sections !== null) content(lines, sections, phase, problems);
   }
   return problems
     .map((problem, order) => ({ problem, order }))
-    .sort((a, b) => (a.problem.line ?? Number.POSITIVE_INFINITY) - (b.problem.line ?? Number.POSITIVE_INFINITY) || a.order - b.order)
-    .map(({ problem }) => (problem.line === undefined ? `${problem.rule}: ${problem.message}` : `line ${problem.line}: ${problem.rule}: ${problem.message}`));
+    .sort((a, b) => a.problem.line - b.problem.line || a.order - b.order)
+    .map(({ problem }) => `line ${problem.line}: ${problem.rule}: ${problem.message}`);
 }
 
 /* ── metadata ──────────────────────────────────────────────────────────────── */
@@ -250,10 +261,10 @@ function global(lines: Line[], problems: Problem[]): void {
 type Section = { title: string; n: number; lines: Line[] };
 
 /** Checks the title and the chapter headings, and returns the chapters, or null when their order cannot be trusted. */
-function structure(lines: Line[], phase: Phase, problems: Problem[]): Map<string, Section> | null {
+function structure(lines: Line[], phase: Phase, eof: number, problems: Problem[]): Map<string, Section> | null {
   const first = lines.find((line) => line.kind !== "blank" && line.kind !== "comment");
   const titles = lines.filter((line) => line.kind === "heading" && line.level === 1);
-  if (first === undefined) problems.push({ rule: "title", message: "the guide has no product-name title" });
+  if (first === undefined) problems.push({ line: eof, rule: "title", message: "the guide has no product-name title" });
   else if (first.kind !== "heading" || first.level !== 1 || first.title === "") problems.push({ line: first.n, rule: "title", message: "the first line after the frontmatter is not the product-name title" });
   for (const extra of titles.filter((line) => line !== first)) problems.push({ line: extra.n, rule: "title", message: "a second H1 title" });
   for (const deep of lines.filter((line) => line.kind === "heading" && (line.level ?? 0) > 3)) problems.push({ line: deep.n, rule: "headings", message: "a heading below H3; subtopics and extra journeys use H3" });
@@ -289,12 +300,14 @@ function structure(lines: Line[], phase: Phase, problems: Problem[]): Map<string
       } else last = position;
     }
   }
-  for (const title of expected) {
-    if (!seen.has(title)) {
-      problems.push({ rule: "chapters", message: `missing chapter "${title}"` });
-      broken = true;
-    }
-  }
+  expected.forEach((title, i) => {
+    if (seen.has(title)) return;
+    // The line a missing chapter belongs before: the heading of the next chapter that is there, or the end of the file.
+    const next = expected.slice(i + 1).find((later) => seen.has(later));
+    const at = next === undefined ? eof : (headings.find((heading) => heading.title === next)?.n ?? eof);
+    problems.push({ line: at, rule: "chapters", message: `missing chapter "${title}"` });
+    broken = true;
+  });
   if (broken) return null;
 
   const sections = new Map<string, Section>();
@@ -310,7 +323,16 @@ function structure(lines: Line[], phase: Phase, problems: Problem[]): Map<string
 
 /* ── chapter content ───────────────────────────────────────────────────────── */
 
-function content(sections: Map<string, Section>, phase: Phase, problems: Problem[]): void {
+/** True for a fence a renderer may draw as a Mermaid diagram: its info string starts with the word mermaid, in any case. */
+const mermaidLike = (fence: Fence): boolean => /^mermaid(?:\s|$)/i.test(fence.info);
+
+/** The text a line shows as a label, without heading, quote, or list marks, for the Product documents test. */
+function inventoryLike(line: Line): boolean {
+  const label = (line.kind === "heading" ? (line.title ?? "") : line.text.trim()).replace(/^(?:>\s*)+/, "").replace(/^(?:[-*+]|\d{1,9}[.)])\s+/, "");
+  return INVENTORY_LIKE.test(label.trim());
+}
+
+function content(lines: Line[], sections: Map<string, Section>, phase: Phase, problems: Problem[]): void {
   const at = (title: string): Section => sections.get(title) ?? { title, n: 0, lines: [] };
   for (const title of CHAPTERS) {
     if (title === OPEN_QUESTIONS || title === SOURCES || !sections.has(title)) continue;
@@ -331,35 +353,44 @@ function content(sections: Map<string, Section>, phase: Phase, problems: Problem
   for (const fence of work) {
     if (processBodies.has(normal(fence))) problems.push({ line: fence.n, rule: "copied-graph", message: `the work graph repeats a ${PROCESS} diagram` });
   }
-  for (const section of sections.values()) {
-    for (const line of section.lines) {
-      if (line.kind !== "fence" || line.fence === undefined || line.fence.n !== line.n || line.fence.info !== "mermaid") continue;
-      for (const each of line.fence.body) {
-        if (UNSAFE_LABEL.test(each.text)) problems.push({ line: each.n, rule: "diagram-label", message: "a diagram line holds a link, a command, or markup" });
-      }
+  // Every Mermaid block is a checked graph-chapter diagram or refused, so none escapes the statement and label checks.
+  let chapter = "";
+  for (const line of lines) {
+    if (line.kind === "heading" && line.level === 2) chapter = line.title ?? "";
+    if (line.kind !== "fence" || line.fence === undefined || line.fence.n !== line.n || !mermaidLike(line.fence)) continue;
+    if (line.fence.info !== "mermaid") problems.push({ line: line.n, rule: "diagram", message: "a Mermaid block whose info string is not exactly mermaid" });
+    else if (chapter !== PROCESS && chapter !== WORK) problems.push({ line: line.n, rule: "diagram", message: `a Mermaid block outside "${PROCESS}" and "${WORK}"` });
+    for (const each of line.fence.body) {
+      if (UNSAFE_LABEL.test(each.text)) problems.push({ line: each.n, rule: "diagram-label", message: "a diagram line holds a link, a command, or markup" });
     }
   }
 
   const asked = phase === "draft" ? questions(at(OPEN_QUESTIONS), problems) : [];
   const pointed = new Set<number>();
-  for (const section of sections.values()) {
-    if (section.title === OPEN_QUESTIONS) continue;
-    for (const line of section.lines) {
-      if (!visible(line)) continue;
-      for (const match of line.text.matchAll(POINTER)) {
-        const exact = EXACT_POINTER.exec(match[0]);
-        if (exact === null) problems.push({ line: line.n, rule: "pointer", message: "a malformed pointer to an open question" });
-        else if (phase === "clean") problems.push({ line: line.n, rule: "pointer", message: "a pointer to an open question in a clean guide" });
-        else if (Number(exact[1]) > asked.length) problems.push({ line: line.n, rule: "pointer", message: `a pointer to open question ${Number(exact[1])}, which does not exist` });
-        else pointed.add(Number(exact[1]));
-      }
-      // The Product documents list lives only at the end of Sources: anywhere else it survives cleanup unseen.
-      if (section.title !== SOURCES && INVENTORY_LIKE.test(line.text.trim())) problems.push({ line: line.n, rule: phase === "clean" ? "phase" : "inventory", message: phase === "clean" ? "a clean guide omits the Product documents list" : `the Product documents list belongs at the end of ${SOURCES}` });
+  chapter = "";
+  for (const line of lines) {
+    if (line.kind === "heading" && line.level === 2) chapter = line.title ?? "";
+    if (!visible(line)) continue;
+    // Every visible pointer is checked; only one in a reader chapter's body links its question to a claim.
+    const body = chapter !== "" && chapter !== OPEN_QUESTIONS && chapter !== SOURCES && BODY.includes(line.kind);
+    for (const match of line.text.matchAll(POINTER)) {
+      const exact = EXACT_POINTER.exec(match[0]);
+      if (exact === null) problems.push({ line: line.n, rule: "pointer", message: "a malformed pointer to an open question" });
+      else if (phase === "clean") problems.push({ line: line.n, rule: "pointer", message: "a pointer to an open question in a clean guide" });
+      else if (Number(exact[1]) > asked.length) problems.push({ line: line.n, rule: "pointer", message: "a pointer to an open question that does not exist" });
+      else if (body) pointed.add(Number(exact[1]));
+    }
+    // The Product documents list lives only at the end of Sources: anywhere else it survives cleanup unseen.
+    if (chapter === SOURCES) continue;
+    const listed = line.kind === "list" && (DOCUMENT.test(line.text.trimStart()) || line.text.trimStart() === NONE_FOUND);
+    if (inventoryLike(line) || listed) {
+      if (phase === "clean") problems.push({ line: line.n, rule: "phase", message: "a clean guide omits the Product documents list" });
+      else problems.push({ line: line.n, rule: "inventory", message: `the Product documents list belongs at the end of ${SOURCES}` });
     }
   }
   // Each question is linked to the claim it holds back, so cleanup can strip the pointer and keep the caveat.
   asked.forEach((line, i) => {
-    if (!pointed.has(i + 1)) problems.push({ line, rule: "pointer", message: `open question ${i + 1} has no pointer in the guide` });
+    if (!pointed.has(i + 1)) problems.push({ line, rule: "pointer", message: "an open question with no pointer in a reader chapter" });
   });
   sources(at(SOURCES), phase, problems);
 }
@@ -382,10 +413,12 @@ function statements(text: string): Statement[] {
 
 /** Reads one statement of the narrow flowchart form: a node, or nodes joined by links, or a subgraph line. */
 function statement(text: string, unmask: (part: string) => string): Statement {
-  if (STRUCTURE.test(text)) return { kind: "structure" };
+  const shape = (node: RegExpExecArray): string => unmask((node[2] ?? "").replace(/^[[({>/\\]+/, "").replace(/[\])}/\\]+$/, ""));
+  if (STRUCTURE.test(text)) return MARKUP.test(unmask(text)) ? { kind: "command" } : { kind: "structure" };
   if (COMMAND.test(text)) return { kind: "command" };
   const first = NODE.exec(text);
   if (first === null) return { kind: "syntax" };
+  const labels = [shape(first)];
   let rest = text.slice(first[0].length);
   const edges: Edge[] = [];
   while (rest.trim() !== "") {
@@ -397,8 +430,10 @@ function statement(text: string, unmask: (part: string) => string): Statement {
     rest = rest.slice(node[0].length);
     const arrow = link[1] ?? link[4] ?? link[6] ?? link[8] ?? "";
     const label = link[2] ?? link[3] ?? link[5] ?? link[7];
+    labels.push(shape(node), unmask(label ?? ""));
     edges.push({ directed: arrow.endsWith(">"), label: label === undefined ? null : unmask(label).trim() });
   }
+  if (labels.some((label) => MARKUP.test(label))) return { kind: "command" };
   return { kind: "edges", edges };
 }
 
@@ -463,10 +498,23 @@ function questions(section: Section, problems: Problem[]): number[] {
   return found;
 }
 
-/** True for a path that names a person, a personal folder, or a place outside the product. */
-function unsafePath(path: string): boolean {
-  return path.includes("@") || path.startsWith("~") || path.startsWith("/") || path.split("/").includes("..") || /^(?:home|Users)\//.test(path);
+/** Why a listed path may not be named, or null. It reads the path as text and checks each folder name, for both slash kinds. */
+function pathProblem(path: string): string | null {
+  const names = path.split(/[\\/]+/).filter((name) => name !== "" && name !== ".");
+  const unsafe = path.includes("@") || /^[\\/~]/.test(path) || /^[A-Za-z]:/.test(path) || names.some((name) => name === ".." || name.startsWith("~") || PERSONAL.has(name.toLowerCase()));
+  if (unsafe) return "a path that is not safe to name";
+  const lower = names.map((name) => name.toLowerCase());
+  if (lower.join("/") === RETIRED) return "the retired backup, which a run never names";
+  if (lower.slice(0, -1).some((name) => GATED.has(name)) || ENV_FILE.test(names.at(-1) ?? "")) return "a path the read gate keeps out";
+  return null;
 }
+
+const pathKey = (path: string): string =>
+  path
+    .split(/[\\/]+/)
+    .filter((name) => name !== "" && name !== ".")
+    .join("/")
+    .toLowerCase();
 
 /** Checks the source groups, and the Product documents list a draft needs and a clean guide omits. */
 function sources(section: Section, phase: Phase, problems: Problem[]): void {
@@ -476,7 +524,7 @@ function sources(section: Section, phase: Phase, problems: Problem[]): void {
   let none: Line | null = null;
   for (const line of section.lines) {
     if (line.kind === "blank" || line.kind === "comment" || line.kind === "code") continue;
-    if ((line.kind === "prose" && line.text === INVENTORY) || (phase === "clean" && visible(line) && INVENTORY_LIKE.test(line.text.trim()))) {
+    if ((line.kind === "prose" && line.text === INVENTORY) || (phase === "clean" && visible(line) && inventoryLike(line))) {
       if (inventory !== null) problems.push({ line: line.n, rule: "sources", message: "a second Product documents list" });
       else inventory = line;
       continue;
@@ -497,9 +545,10 @@ function sources(section: Section, phase: Phase, problems: Problem[]): void {
       continue;
     }
     const path = entry[1];
-    if (path !== undefined && unsafePath(path)) problems.push({ line: line.n, rule: "inventory", message: "a path that is not safe to name" });
-    if (path !== undefined && documents.includes(path)) problems.push({ line: line.n, rule: "inventory", message: "a document is listed twice" });
-    documents.push(path ?? "");
+    const why = path === undefined ? null : pathProblem(path);
+    if (why !== null) problems.push({ line: line.n, rule: "inventory", message: why });
+    if (path !== undefined && documents.includes(pathKey(path))) problems.push({ line: line.n, rule: "inventory", message: "a document is listed twice" });
+    documents.push(path === undefined ? "" : pathKey(path));
   }
   if (groups === 0) problems.push({ line: section.n, rule: "sources", message: `${SOURCES} has no source group` });
   if (phase === "clean") {

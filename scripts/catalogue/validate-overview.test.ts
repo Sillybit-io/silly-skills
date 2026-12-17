@@ -338,6 +338,25 @@ function linesWith(text: string, part: string): number[] {
   return text.split("\n").flatMap((line, i) => (line.includes(part) ? [i + 1] : []));
 }
 
+/** The last line of `text`: where the checker reports a part that is missing at the very end. */
+function eofOf(text: string): number {
+  const lines = text.split("\n");
+  return lines.at(-1) === "" ? lines.length - 1 : lines.length;
+}
+
+/** Where a missing chapter belongs: the line of the next chapter heading that `copy` holds, or its last line. */
+function missingAt(copy: string, title: string, chapters: readonly string[] = CHAPTERS): number {
+  const lines = copy.split("\n");
+  for (const later of chapters.slice(chapters.indexOf(title) + 1)) {
+    const at = lines.indexOf(`## ${later}`);
+    if (at !== -1) return at + 1;
+  }
+  return eofOf(copy);
+}
+
+/** The checker's line for a chapter missing from `copy`. */
+const missingLine = (copy: string, title: string, chapters: readonly string[] = CHAPTERS): string => `line ${missingAt(copy, title, chapters)}: chapters: missing chapter "${title}"`;
+
 /** The [start, end) line indexes of chapter `title`: its heading up to the next H2. The fixtures hold no H2 inside a fence. */
 function sectionOf(lines: string[], title: string): [number, number] {
   const start = lines.indexOf(`## ${title}`);
@@ -443,7 +462,7 @@ describe("validate-overview: unsafe or invalid targets and phases", () => {
 
   test("failure: a clean guide checked as a draft fails with exit 1", () => {
     const root = productRoot(CLEAN);
-    expect(check(["draft", "--root", root])).toEqual({ exit: 1, stdout: `validate-overview: draft: fail (${TARGET}), 1 problem\n- chapters: missing chapter "Open questions"\n`, stderr: "" });
+    expect(check(["draft", "--root", root])).toEqual({ exit: 1, stdout: `validate-overview: draft: fail (${TARGET}), 1 problem\n- ${missingLine(CLEAN, "Open questions")}\n`, stderr: "" });
   });
 
   test("failure: a draft with no work graph fails with exit 1", () => {
@@ -536,7 +555,7 @@ describe("validate-overview: each chapter missing, duplicated, reordered, empty,
 
     test(`failure: a draft without "${title}" is reported`, () => {
       const copy = [...lines.slice(0, start), ...lines.slice(end)].join("\n");
-      expect(checkOverview(copy, "draft")).toEqual([`chapters: missing chapter "${title}"`]);
+      expect(checkOverview(copy, "draft")).toEqual([missingLine(copy, title)]);
     });
 
     test(`failure: a draft with "${title}" twice is reported`, () => {
@@ -561,14 +580,14 @@ describe("validate-overview: each chapter missing, duplicated, reordered, empty,
         "Process flow": [`line ${heading}: prose: "Process flow" holds no prose`, `line ${heading}: diagram: "Process flow" has no Mermaid flowchart`],
         "Product work graph": [`line ${heading}: prose: "Product work graph" holds no prose`, `line ${heading}: diagram: "Product work graph" has no Mermaid flowchart`],
         "Open questions": [
-          `line ${linesWith(copy, "(open question 1)")[0]}: pointer: a pointer to open question 1, which does not exist`,
-          `line ${linesWith(copy, "(open question 2)")[0]}: pointer: a pointer to open question 2, which does not exist`,
+          `line ${linesWith(copy, "(open question 1)")[0]}: pointer: a pointer to an open question that does not exist`,
+          `line ${linesWith(copy, "(open question 2)")[0]}: pointer: a pointer to an open question that does not exist`,
           `line ${heading}: questions: Open questions holds neither None. nor a numbered question`,
         ],
         Sources: [`line ${heading}: sources: Sources has no source group`, `line ${heading}: inventory: a draft needs the Product documents list`],
         // These two chapters hold the only pointer to a question, so the question is left without one.
-        "Business model": [`line ${heading}: prose: "Business model" holds no prose`, `line ${linesWith(copy, "1. Will the workshop")[0]}: pointer: open question 1 has no pointer in the guide`],
-        "Where it stands today": [`line ${heading}: prose: "Where it stands today" holds no prose`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: open question 2 has no pointer in the guide`],
+        "Business model": [`line ${heading}: prose: "Business model" holds no prose`, `line ${linesWith(copy, "1. Will the workshop")[0]}: pointer: an open question with no pointer in a reader chapter`],
+        "Where it stands today": [`line ${heading}: prose: "Where it stands today" holds no prose`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: an open question with no pointer in a reader chapter`],
       };
       const expected = Object.hasOwn(special, title) ? special[title] : [`line ${heading}: prose: "${title}" holds no prose`];
       expect(checkOverview(copy, "draft")).toEqual(expected);
@@ -576,8 +595,8 @@ describe("validate-overview: each chapter missing, duplicated, reordered, empty,
 
     test(`failure: a draft whose "${title}" sits inside a code block is reported`, () => {
       const copy = [...lines.slice(0, start), "````markdown", ...lines.slice(start, end), "````", "", ...lines.slice(end)].join("\n");
-      const missing = `chapters: missing chapter "${title}"`;
-      expect(checkOverview(copy, "draft")).toEqual(i === 0 ? [`line ${start + 1}: title: text between the title and the first chapter`, missing] : [missing]);
+      const gone = missingLine(copy, title);
+      expect(checkOverview(copy, "draft")).toEqual(i === 0 ? [`line ${start + 1}: title: text between the title and the first chapter`, gone] : [gone]);
     });
   });
 
@@ -585,7 +604,14 @@ describe("validate-overview: each chapter missing, duplicated, reordered, empty,
   for (const title of CHAPTERS.filter((each) => each !== "Open questions")) {
     test(`failure: a clean guide without "${title}" is reported`, () => {
       const [start, end] = sectionOf(cleanLines, title);
-      expect(checkOverview([...cleanLines.slice(0, start), ...cleanLines.slice(end)].join("\n"), "clean")).toEqual([`chapters: missing chapter "${title}"`]);
+      const copy = [...cleanLines.slice(0, start), ...cleanLines.slice(end)].join("\n");
+      expect(checkOverview(copy, "clean")).toEqual([
+        missingLine(
+          copy,
+          title,
+          CHAPTERS.filter((each) => each !== "Open questions"),
+        ),
+      ]);
     });
   }
 
@@ -595,7 +621,8 @@ describe("validate-overview: each chapter missing, duplicated, reordered, empty,
   });
 
   test("failure: a chapter quoted instead of written is reported", () => {
-    expect(checkOverview(swap(DRAFT, "## Vocabulary\n", "> ## Vocabulary\n"), "draft")).toEqual(['chapters: missing chapter "Vocabulary"']);
+    const copy = swap(DRAFT, "## Vocabulary\n", "> ## Vocabulary\n");
+    expect(checkOverview(copy, "draft")).toEqual([missingLine(copy, "Vocabulary")]);
   });
 });
 
@@ -607,7 +634,7 @@ describe("validate-overview: headings that only look like headings", () => {
 
   const screens = "Kitshelf has two screens: the reservation screen for borrowers and the pickup screen for stewards.\n";
   const cases: readonly (readonly [string, string, string, (copy: string) => string[]])[] = [
-    ["an indented heading", "## Vocabulary\n", "  ## Vocabulary\n", (copy) => [`line ${lineOf(copy, "  ## Vocabulary")}: ambiguous: an indented heading or code fence`, 'chapters: missing chapter "Vocabulary"']],
+    ["an indented heading", "## Vocabulary\n", "  ## Vocabulary\n", (copy) => [`line ${lineOf(copy, "  ## Vocabulary")}: ambiguous: an indented heading or code fence`, missingLine(copy, "Vocabulary")]],
     ["a setext underline", screens, `${screens}---\n`, (copy) => [`line ${lineOf(copy, screens.trim()) + 1}: ambiguous: a setext underline that turns the line above into a heading`]],
     ["a hash with no space", "Fair access comes first", "#Fair access comes first", (copy) => [`line ${linesWith(copy, "#Fair access")[0]}: ambiguous: a line that starts with # but is not a heading`]],
   ];
@@ -714,15 +741,36 @@ describe("validate-overview: open questions, pointers, and the tail", () => {
       "(open question 2)",
       "(open question 3)",
       "draft",
-      (copy) => [`line ${linesWith(copy, "(open question 3)")[0]}: pointer: a pointer to open question 3, which does not exist`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: open question 2 has no pointer in the guide`],
+      (copy) => [`line ${linesWith(copy, "(open question 3)")[0]}: pointer: a pointer to an open question that does not exist`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: an open question with no pointer in a reader chapter`],
     ],
-    ["a malformed pointer", DRAFT, "(open question 2)", "(open question two)", "draft", (copy) => [`line ${linesWith(copy, "(open question two)")[0]}: pointer: a malformed pointer to an open question`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: open question 2 has no pointer in the guide`]],
-    ["a pointer cut off before its bracket", DRAFT, "(open question 2).", "(open question 2.", "draft", (copy) => [`line ${linesWith(copy, "(open question 2.")[0]}: pointer: a malformed pointer to an open question`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: open question 2 has no pointer in the guide`]],
-    ["a question with no pointer", DRAFT, " (open question 2)", "", "draft", (copy) => [`line ${linesWith(copy, "2. How long may")[0]}: pointer: open question 2 has no pointer in the guide`]],
-    ["a draft with no pointer at all", DRAFT, "Whether that changes is not decided yet (open question 1).", "Whether that changes is not decided yet.", "draft", (copy) => [`line ${linesWith(copy, "1. Will the workshop")[0]}: pointer: open question 1 has no pointer in the guide`]],
+    ["a malformed pointer", DRAFT, "(open question 2)", "(open question two)", "draft", (copy) => [`line ${linesWith(copy, "(open question two)")[0]}: pointer: a malformed pointer to an open question`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: an open question with no pointer in a reader chapter`]],
+    [
+      "a pointer cut off before its bracket",
+      DRAFT,
+      "(open question 2).",
+      "(open question 2.",
+      "draft",
+      (copy) => [`line ${linesWith(copy, "(open question 2.")[0]}: pointer: a malformed pointer to an open question`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: an open question with no pointer in a reader chapter`],
+    ],
+    ["a question with no pointer", DRAFT, " (open question 2)", "", "draft", (copy) => [`line ${linesWith(copy, "2. How long may")[0]}: pointer: an open question with no pointer in a reader chapter`]],
+    ["a draft with no pointer at all", DRAFT, "Whether that changes is not decided yet (open question 1).", "Whether that changes is not decided yet.", "draft", (copy) => [`line ${linesWith(copy, "1. Will the workshop")[0]}: pointer: an open question with no pointer in a reader chapter`]],
     ["none found twice", NO_DOCUMENTS, "- none found\n", "- none found\n- none found\n", "draft", (copy) => [`line ${linesWith(copy, "- none found")[1]}: inventory: none found more than once`]],
-    ["a Product documents list moved out of Sources in a draft", DRAFT, "## Open questions\n", "Product documents:\n\n- `README.md` — read\n\n## Open questions\n", "draft", (copy) => [`line ${linesWith(copy, "Product documents:")[0]}: inventory: the Product documents list belongs at the end of Sources`]],
-    ["a Product documents list left just before Sources in a clean guide", CLEAN, "## Sources\n", "Product documents:\n\n- `README.md` — read\n\n## Sources\n", "clean", (copy) => [`line ${lineOf(copy, "Product documents:")}: phase: a clean guide omits the Product documents list`]],
+    [
+      "a Product documents list moved out of Sources in a draft",
+      DRAFT,
+      "## Open questions\n",
+      "Product documents:\n\n- `README.md` — read\n\n## Open questions\n",
+      "draft",
+      (copy) => [`line ${linesWith(copy, "Product documents:")[0]}: inventory: the Product documents list belongs at the end of Sources`, `line ${linesWith(copy, "- `README.md` — read")[0]}: inventory: the Product documents list belongs at the end of Sources`],
+    ],
+    [
+      "a Product documents list left just before Sources in a clean guide",
+      CLEAN,
+      "## Sources\n",
+      "Product documents:\n\n- `README.md` — read\n\n## Sources\n",
+      "clean",
+      (copy) => [`line ${lineOf(copy, "Product documents:")}: phase: a clean guide omits the Product documents list`, `line ${lineOf(copy, "- `README.md` — read")}: phase: a clean guide omits the Product documents list`],
+    ],
     ["a bold Product documents list in a clean guide", CLEAN, "the owner's answer — owner\n", "the owner's answer — owner\n\n**Product documents:**\n\n- `README.md` — read\n", "clean", (copy) => [`line ${lineOf(copy, "**Product documents:**")}: phase: a clean guide omits the Product documents list`]],
     ["a pointer left in a clean guide", CLEAN, "not decided yet.", "not decided yet (open question 1).", "clean", (copy) => [`line ${linesWith(copy, "(open question 1)")[0]}: pointer: a pointer to an open question in a clean guide`]],
     [
@@ -731,7 +779,7 @@ describe("validate-overview: open questions, pointers, and the tail", () => {
       "2. How long may a borrower keep a kit? — No screen gives a loan period.",
       "2. How long may a borrower keep a kit?",
       "draft",
-      (copy) => [`line ${linesWith(copy, "(open question 2)")[0]}: pointer: a pointer to open question 2, which does not exist`, `line ${lineOf(copy, "2. How long may a borrower keep a kit?")}: questions: not a numbered question with a reason`],
+      (copy) => [`line ${linesWith(copy, "(open question 2)")[0]}: pointer: a pointer to an open question that does not exist`, `line ${lineOf(copy, "2. How long may a borrower keep a kit?")}: questions: not a numbered question with a reason`],
     ],
     [
       "questions numbered out of order",
@@ -739,7 +787,7 @@ describe("validate-overview: open questions, pointers, and the tail", () => {
       "2. How long may a borrower keep a kit?",
       "3. How long may a borrower keep a kit?",
       "draft",
-      (copy) => [`line ${linesWith(copy, "(open question 2)")[0]}: pointer: a pointer to open question 2, which does not exist`, `line ${linesWith(copy, "3. How long may")[0]}: questions: the questions are not numbered 1, 2, 3 in order`],
+      (copy) => [`line ${linesWith(copy, "(open question 2)")[0]}: pointer: a pointer to an open question that does not exist`, `line ${linesWith(copy, "3. How long may")[0]}: questions: the questions are not numbered 1, 2, 3 in order`],
     ],
     [
       "None. beside pointers",
@@ -747,7 +795,7 @@ describe("validate-overview: open questions, pointers, and the tail", () => {
       `1. Will the workshop ever charge for a loan? — No document or screen mentions money. ${CANARY}\n2. How long may a borrower keep a kit? — No screen gives a loan period.`,
       "None.",
       "draft",
-      (copy) => [`line ${linesWith(copy, "(open question 1)")[0]}: pointer: a pointer to open question 1, which does not exist`, `line ${linesWith(copy, "(open question 2)")[0]}: pointer: a pointer to open question 2, which does not exist`],
+      (copy) => [`line ${linesWith(copy, "(open question 1)")[0]}: pointer: a pointer to an open question that does not exist`, `line ${linesWith(copy, "(open question 2)")[0]}: pointer: a pointer to an open question that does not exist`],
     ],
     ["a draft that lost its Product documents list", DRAFT, "\nProduct documents:\n\n- `README.md` — read\n- `docs/product/intent.md` — read\n", "", "draft", (copy) => [`line ${lineOf(copy, "## Sources")}: inventory: a draft needs the Product documents list`]],
     ["a clean guide that kept its Product documents list", CLEAN, "the owner's answer — owner\n", "the owner's answer — owner\n\nProduct documents:\n\n- `README.md` — read\n", "clean", (copy) => [`line ${lineOf(copy, "Product documents:")}: phase: a clean guide omits the Product documents list`]],
@@ -835,6 +883,189 @@ flowchart LR
   steward -.->|availability| members(["Members"])
 '''`);
     expect(checkOverview(swap(DRAFT, md(WORK_DIAGRAM), work), "draft")).toEqual([]);
+  });
+});
+
+/* ── every Mermaid block, and labels in plain text ─────────────────────────── */
+
+describe("validate-overview: Mermaid blocks outside the graph chapters, and markup in labels", () => {
+  const principles = "Fair access comes first: one kit per borrower keeps the kits moving.\n";
+  const extra = (info: string): string => `${principles}\n${md(`'''${info}\nflowchart LR\n  a["Borrower"] --> b["Steward"]; click b callback\n'''`)}\n\nThe steward takes the kit back.\n`;
+  const cases: readonly (readonly [string, string, string, (copy: string) => string[]])[] = [
+    ["a Mermaid block with a command after an edge, under Product principles", principles, extra("mermaid"), (copy) => [`line ${(linesWith(copy, "click b callback")[0] ?? 0) - 2}: diagram: a Mermaid block outside "Process flow" and "Product work graph"`]],
+    ["a Mermaid block under Product principles whose info string is capitalized", principles, extra("Mermaid"), (copy) => [`line ${lineOf(copy, md("'''Mermaid"))}: diagram: a Mermaid block whose info string is not exactly mermaid`]],
+    ["a Mermaid block with a title after its info word", principles, extra("mermaid title"), (copy) => [`line ${lineOf(copy, md("'''mermaid title"))}: diagram: a Mermaid block whose info string is not exactly mermaid`]],
+    [
+      "a Mermaid block before the first chapter",
+      "## The product in one sentence\n",
+      `${md("'''mermaid\nflowchart LR\n  a --> b\n'''")}\n\n## The product in one sentence\n`,
+      (copy) => [`line ${lineOf(copy, "  a --> b") - 2}: title: text between the title and the first chapter`, `line ${lineOf(copy, "  a --> b") - 2}: diagram: a Mermaid block outside "Process flow" and "Product work graph"`],
+    ],
+    [
+      "a command after an edge in a Mermaid block under an H3 of Process flow",
+      `${PROCESS_PROSE}\n`,
+      `${PROCESS_PROSE}\n\n### Returning a kit\n\n${md("'''mermaid\nflowchart LR\n  a[\"Borrower\"] --> b[\"Steward\"]; click b callback\n'''")}\n\nThe steward takes the kit back.\n`,
+      (copy) => [`line ${lineOf(copy, "### Returning a kit") + 2}: diagram: a flowchart in "Process flow" has no directed edge`, `line ${linesWith(copy, "click b callback")[0]}: diagram-label: a diagram line holds a link, a command, or markup`],
+    ],
+    ["a work exchange labelled in bold, quoted", 'borrower["Borrower"] -->|"reservation"| queue', 'borrower["Borrower"] -->|"**Reservation**"| queue', (copy) => [`line ${linesWith(copy, "**Reservation**")[0]}: diagram-label: a diagram line holds a link, a command, or markup`]],
+    ["a work exchange labelled in bold, bare", 'borrower["Borrower"] -->|"reservation"| queue', 'borrower["Borrower"] -->|**Reservation**| queue', (copy) => [`line ${linesWith(copy, "**Reservation**")[0]}: diagram-label: a diagram line holds a link, a command, or markup`]],
+    ["a work exchange labelled in italics inside the arrow", 'steward["Steward"] -->|"kit"| borrower', 'steward["Steward"] -- _kit_ --> borrower', (copy) => [`line ${linesWith(copy, "_kit_")[0]}: diagram-label: a diagram line holds a link, a command, or markup`]],
+    ["a node labelled with emphasis", 'members["Members"]', 'members["*Members*"]', (copy) => [`line ${linesWith(copy, "*Members*")[0]}: diagram-label: a diagram line holds a link, a command, or markup`]],
+    ["a node labelled with an entity code", 'blocked["Reservation blocked until the kit comes back"]', 'blocked["Reservation blocked #quot;until#quot; the kit comes back"]', (copy) => [`line ${linesWith(copy, "#quot;")[0]}: diagram-label: a diagram line holds a link, a command, or markup`]],
+    ["a node labelled with a struck-through word", 'queue["Steward queue"]', 'queue["Steward ~~queue~~"]', (copy) => [`line ${linesWith(copy, "~~queue~~")[0]}: diagram-label: a diagram line holds a link, a command, or markup`]],
+  ];
+
+  for (const [name, from, to, expected] of cases) {
+    test(`failure: ${name} is reported`, () => {
+      const copy = swap(DRAFT, from, to);
+      expect(checkOverview(copy, "draft")).toEqual(expected(copy));
+    });
+  }
+
+  test("failure: a subgraph titled with markup is reported", () => {
+    const work = md('\'\'\'mermaid\nflowchart LR\n  subgraph desk["__Steward desk__"]\n    queue["Steward queue"]\n  end\n  borrower["Borrower"] -->|"reservation"| queue\n\'\'\'');
+    const copy = swap(DRAFT, md(WORK_DIAGRAM), work);
+    expect(checkOverview(copy, "draft")).toEqual([`line ${linesWith(copy, "__Steward desk__")[0]}: diagram-label: a diagram line holds a link, a command, or markup`]);
+  });
+
+  test("happy: plain labels with commas, colons, semicolons, and a quoted arrow pass in both graph chapters", () => {
+    const work = md('\'\'\'mermaid\nflowchart LR\n  borrower["Borrower"] -->|"Reservation, for one kit"| queue["Steward queue: Ready for pickup"]\n  queue -->|"Kit; handed over"| steward["Steward --> desk"]\n\'\'\'');
+    expect(checkOverview(swap(DRAFT, md(WORK_DIAGRAM), work), "draft")).toEqual([]);
+  });
+});
+
+/* ── pointers a reader cannot follow, and review material left after cleanup ── */
+
+describe("validate-overview: pointer credit and clean omissions", () => {
+  const q1 = (copy: string): string => `line ${linesWith(copy, "1. Will the workshop")[0]}: pointer: an open question with no pointer in a reader chapter`;
+  const q2 = (copy: string): string => `line ${linesWith(copy, "2. How long may")[0]}: pointer: an open question with no pointer in a reader chapter`;
+  const unpoint1 = (text: string): string => swap(text, "not decided yet (open question 1).", "not decided yet.");
+  const unpoint2 = (text: string): string => swap(text, " (open question 2)", "");
+  const cases: readonly (readonly [string, () => string, "draft" | "clean", (copy: string) => string[]])[] = [
+    ["a draft whose only pointer to a question sits in a document's file name", () => swap(unpoint1(DRAFT), "- `README.md` — read", "- `README (open question 1).md` — read"), "draft", (copy) => [q1(copy)]],
+    ["a draft whose only pointer to a question sits in a source group", () => swap(unpoint1(DRAFT), "- That loans are free:", "- That loans are free (open question 1):"), "draft", (copy) => [q1(copy)]],
+    ["a draft whose only pointer to a question sits in the title", () => swap(unpoint1(DRAFT), `# Kitshelf ${CANARY}`, `# Kitshelf ${CANARY} (open question 1)`), "draft", (copy) => [q1(copy)]],
+    ["a draft whose only pointer to a question sits in an H3 heading", () => swap(unpoint2(DRAFT), "### When a reservation is blocked", "### When a reservation is blocked (open question 2)"), "draft", (copy) => [q2(copy)]],
+    ["a draft whose only pointer to a question sits in another question", () => swap(unpoint1(DRAFT), "No screen gives a loan period.", "No screen gives a loan period, nor a price (open question 1)."), "draft", (copy) => [q1(copy)]],
+    ["a pointer to a question that does not exist, inside a question's reason", () => swap(DRAFT, "No screen gives a loan period.", "No screen gives a loan period (open question 99)."), "draft", (copy) => [`line ${linesWith(copy, "(open question 99)")[0]}: pointer: a pointer to an open question that does not exist`]],
+    ["a pointer to a question that does not exist, inside a source group", () => swap(DRAFT, "- That loans are free:", "- That loans are free (open question 7):"), "draft", (copy) => [`line ${linesWith(copy, "(open question 7)")[0]}: pointer: a pointer to an open question that does not exist`]],
+    ["a read entry left in a reader chapter of a draft", () => swap(DRAFT, "## Open questions\n", "- `README.md` — read\n\n## Open questions\n"), "draft", (copy) => [`line ${linesWith(copy, "- `README.md` — read")[0]}: inventory: the Product documents list belongs at the end of Sources`]],
+    ["a none found entry left in a reader chapter of a draft", () => swap(DRAFT, "## Open questions\n", "- none found\n\n## Open questions\n"), "draft", (copy) => [`line ${lineOf(copy, "- none found")}: inventory: the Product documents list belongs at the end of Sources`]],
+    ["a pointer left in the title of a clean guide", () => swap(CLEAN, `# Kitshelf ${CANARY}`, `# Kitshelf ${CANARY} (open question 1)`), "clean", (copy) => [`line ${linesWith(copy, "(open question 1)")[0]}: pointer: a pointer to an open question in a clean guide`]],
+    ["a pointer left in a source group of a clean guide", () => swap(CLEAN, "- That loans are free:", "- That loans are free (open question 1):"), "clean", (copy) => [`line ${linesWith(copy, "(open question 1)")[0]}: pointer: a pointer to an open question in a clean guide`]],
+    ["a Product documents list left under an H3 at the end of a clean guide's Sources", () => `${CLEAN}\n### Product documents:\n\n- \`README.md\` — read\n`, "clean", (copy) => [`line ${lineOf(copy, "### Product documents:")}: phase: a clean guide omits the Product documents list`]],
+    [
+      "a Product documents list left under an H3 before a clean guide's Sources",
+      () => swap(CLEAN, "## Sources\n", "### Product documents\n\n- `README.md` — read\n\n## Sources\n"),
+      "clean",
+      (copy) => [`line ${lineOf(copy, "### Product documents")}: phase: a clean guide omits the Product documents list`, `line ${lineOf(copy, "- `README.md` — read")}: phase: a clean guide omits the Product documents list`],
+    ],
+    ["a quoted Product documents list in a clean guide", () => swap(CLEAN, "## Sources\n", "> Product documents:\n\n## Sources\n"), "clean", (copy) => [`line ${lineOf(copy, "> Product documents:")}: phase: a clean guide omits the Product documents list`]],
+    ["a read entry left before a clean guide's Sources, with no list heading", () => swap(CLEAN, "## Sources\n", "- `README.md` — read\n\n## Sources\n"), "clean", (copy) => [`line ${lineOf(copy, "- `README.md` — read")}: phase: a clean guide omits the Product documents list`]],
+  ];
+
+  for (const [name, build, phase, expected] of cases) {
+    test(`failure: ${name} is reported`, () => {
+      const copy = build();
+      expect(checkOverview(copy, phase)).toEqual(expected(copy));
+    });
+  }
+
+  test("happy: a draft pointer in a list item or a quote of a reader chapter links its question", () => {
+    const listed = swap(DRAFT, "How long a loan may last is not known (open question 2).", "How long a loan may last is not known.\n\n- The loan period is not set yet (open question 2).");
+    expect(checkOverview(listed, "draft")).toEqual([]);
+    const quoted = swap(DRAFT, "How long a loan may last is not known (open question 2).", "How long a loan may last is not known.\n\n> The loan period is not set yet (open question 2).");
+    expect(checkOverview(quoted, "draft")).toEqual([]);
+  });
+});
+
+/* ── diagnostics hold no guide text ────────────────────────────────────────── */
+
+describe("validate-overview: content-free diagnostics with a line each", () => {
+  const DIGITS = "987654321012";
+
+  test("failure: a pointer to a question with a long made-up number is reported by its line, never its number", () => {
+    const guide = swap(DRAFT, "(open question 2)", `(open question ${DIGITS})`);
+    const root = productRoot(guide);
+    const result = check(["draft", "--root", root]);
+    expect(result).toEqual({
+      exit: 1,
+      stdout: `validate-overview: draft: fail (${TARGET}), 2 problems\n- line ${linesWith(guide, DIGITS)[0]}: pointer: a pointer to an open question that does not exist\n- line ${linesWith(guide, "2. How long may")[0]}: pointer: an open question with no pointer in a reader chapter\n`,
+      stderr: "",
+    });
+    expect(result.stdout).not.toContain(DIGITS);
+  });
+
+  test("failure: every problem of a guide broken in many places has a line number, and no guide text reaches the output", () => {
+    const broken = swap(swap(swap(swap(DRAFT, `# Kitshelf ${CANARY}\n\n`, ""), "## Vocabulary\n\nA kit is a set of tools lent as one item. Check in is the steward's step that ends a loan.\n\n", ""), "\n## Sources\n", `\n## Sources ${CANARY}\n`), "(open question 2)", `(open question ${DIGITS})`);
+    const root = productRoot(broken);
+    const result = check(["draft", "--root", root]);
+    expect(result.exit).toBe(1);
+    const lines = result.stdout.trimEnd().split("\n").slice(1);
+    expect(lines.length).toBeGreaterThan(3);
+    for (const line of lines) expect(line).toMatch(/^- line \d+: [a-z-]+: /);
+    expect(lines).toContain(`- ${missingLine(broken, "Vocabulary")}`);
+    expect(lines).toContain(`- ${missingLine(broken, "Sources")}`);
+    expect(missingAt(broken, "Sources")).toBe(eofOf(broken));
+    expect(result.stdout).not.toContain(DIGITS);
+  });
+
+  test("failure: a worked example's saved draft with a broken pointer fails through the CLI with lines that quote nothing from it", () => {
+    const saved = outputsOf(EXAMPLES).find((output) => output.label === "Scenario 1 draft")?.text ?? "";
+    const broken = swap(saved, "(open question 2)", `(open question ${DIGITS})`);
+    const result = check(["draft", "--root", productRoot(broken)]);
+    expect(result.exit).toBe(1);
+    const problems = result.stdout.trimEnd().split("\n").slice(1);
+    expect(problems).toEqual([`- line ${linesWith(broken, DIGITS)[0]}: pointer: a pointer to an open question that does not exist`, `- line ${linesWith(broken, "2. What happens to a reservation")[0]}: pointer: an open question with no pointer in a reader chapter`]);
+    const quoted = broken.split("\n").filter((line) => line.trim().length >= 12 && result.stdout.includes(line.trim()));
+    expect(quoted).toEqual([]);
+  });
+
+  test("failure: a guide with nothing after its frontmatter is reported at its last line", () => {
+    const empty = `${FRONTMATTER}\n\n`;
+    expect(checkOverview(empty, "clean")[0]).toBe(`line ${eofOf(empty)}: title: the guide has no product-name title`);
+  });
+});
+
+/* ── the Product documents list names only safe product paths ──────────────── */
+
+describe("validate-overview: inventory paths across platforms", () => {
+  const entry = (path: string): string => `- \`${path}\` — not read`;
+  const add = (path: string): string => swap(DRAFT, "- `docs/product/intent.md` — read\n", `- \`docs/product/intent.md\` — read\n${entry(path)}\n`);
+  // Built from parts, so this file holds no personal or Windows path a repository scan would flag.
+  const windows = ["C:", "Users", CANARY, "README.md"].join("\\");
+  const cases: readonly (readonly [string, string, string])[] = [
+    ["a home folder after ./", `./home/${CANARY}/README.md`, "a path that is not safe to name"],
+    ["a personal folder deeper in the path", ["docs", "Users", CANARY, "README.md"].join("/"), "a path that is not safe to name"],
+    ["a Windows user path", windows, "a path that is not safe to name"],
+    ["a Windows drive path with forward slashes", `C:/${CANARY}/README.md`, "a path that is not safe to name"],
+    ["a backslash path that climbs out of the product", ["docs", "..", "..", CANARY, "notes.md"].join("\\"), "a path that is not safe to name"],
+    ["an absolute path", `/srv/${CANARY}/README.md`, "a path that is not safe to name"],
+    ["the retired backup", "docs/product-overview.previous.md", "the retired backup, which a run never names"],
+    ["the retired backup after ./, in another case", "./docs/Product-Overview.previous.md", "the retired backup, which a run never names"],
+    ["the retired backup with Windows separators", ["docs", "product-overview.previous.md"].join("\\"), "the retired backup, which a run never names"],
+    ["an env example file", ".env.example", "a path the read gate keeps out"],
+    ["an env file in a folder", "docs/.env", "a path the read gate keeps out"],
+    ["a file below node_modules", `node_modules/${CANARY}/README.md`, "a path the read gate keeps out"],
+  ];
+
+  for (const [name, path, message] of cases) {
+    test(`failure: ${name} is refused through the CLI by its line, without the path`, () => {
+      const guide = add(path);
+      const root = productRoot(guide);
+      expect(check(["draft", "--root", root])).toEqual({ exit: 1, stdout: `validate-overview: draft: fail (${TARGET}), 1 problem\n- line ${lineOf(guide, entry(path))}: inventory: ${message}\n`, stderr: "" });
+    });
+  }
+
+  test("failure: the same document named twice, once after ./, is reported", () => {
+    const guide = add("./README.md");
+    expect(checkOverview(guide, "draft")).toEqual([`line ${lineOf(guide, entry("./README.md"))}: inventory: a document is listed twice`]);
+  });
+
+  test("happy: a withheld entry and folder names that only start like a personal or gated folder pass through the CLI", () => {
+    const guide = swap(DRAFT, "- `docs/product/intent.md` — read\n", "- `docs/product/intent.md` — read\n- `docs/users-guide.md` — not read\n- `docs/homepage/brief.md` — read\n- `docs/builders.md` — not read\n- withheld: a path that is not safe to name — read\n");
+    const root = productRoot(guide);
+    expect(check(["draft", "--root", root])).toEqual({ exit: 0, stdout: `validate-overview: draft: pass (${TARGET})\n`, stderr: "" });
   });
 });
 
@@ -1038,6 +1269,45 @@ function runnerDifferences(skill: string): string[] {
   return differences;
 }
 
+/** Returns one line per way the skill lets a failed check reach the owner without what failed and where: the checker's
+ * problem lines, unchanged, as the reply's last lines, relayed by a parent, and named by the fail rows' Next. */
+function failureDifferences(skill: string): string[] {
+  const differences: string[] = [];
+  if (!part(skill, "The handback block", 3).includes("When the check failed, the checker's problem lines follow the open questions, unchanged and in its order, as the reply's last lines")) differences.push("Output format: a reply after a failed check does not end with the checker's problem lines");
+  if (!part(skill, "Checking the saved guide", 3).includes("The reply carries those problem lines unchanged")) differences.push("Checking: the problem lines of a failed check do not reach the reply");
+  const fails = signOffRows(skill).filter((row) => row.Result === "fail");
+  if (fails.map((row) => row.Phase).join(" ") !== "draft clean") differences.push("Check and sign-off: no fail row for each phase");
+  for (const row of fails) {
+    if (!(row.Next ?? "").includes("each problem line below the block")) differences.push(`Check and sign-off: ${row.Phase} fail does not point the owner to the problem lines`);
+  }
+  if (!part(skill, "The pending block", 3).includes("or that reports a failed check with its problem lines, is relayed the same way")) differences.push("Output format: a parent is not told to relay a failed check's problem lines");
+  return differences;
+}
+
+describe("validate-overview: a failed check in the handback", () => {
+  test("happy: the skill sends each failed check's problem lines to the owner, directly or through the parent", () => {
+    expect(failureDifferences(SKILL)).toEqual([]);
+  });
+
+  const cases: readonly (readonly [string, string, string, string[]])[] = [
+    ["a draft fail row that only says to fix the listed rules", "ask for an update that fixes each problem line below the block, at its line; no cleanup prompt", "ask for an update that fixes the listed rules; no cleanup prompt", ["Check and sign-off: draft fail does not point the owner to the problem lines"]],
+    ["a clean fail row that only says to inspect the file", "inspect the file at each problem line below the block;", "inspect the file;", ["Check and sign-off: clean fail does not point the owner to the problem lines"]],
+    [
+      "a handback that gives only a count of problems",
+      " When the check failed, the checker's problem lines follow the open questions, unchanged and in its order, as the reply's last lines: each gives a line number and a rule, never text from the guide, and the `Check` line counts them.",
+      "",
+      ["Output format: a reply after a failed check does not end with the checker's problem lines"],
+    ],
+    ["a parent told to relay only checks and cleanup answers", ", or that reports a failed check with its problem lines, is relayed", " is relayed", ["Output format: a parent is not told to relay a failed check's problem lines"]],
+  ];
+
+  for (const [name, from, to, expected] of cases) {
+    test(`failure: ${name} is reported`, () => {
+      expect(failureDifferences(swap(SKILL, from, to))).toEqual(expected);
+    });
+  }
+});
+
 describe("validate-overview: documented checker commands", () => {
   test("happy: a run that cannot run the check replies with the waiting handback block, the command last, as Output format says", () => {
     expect(runnerDifferences(SKILL)).toEqual([]);
@@ -1171,7 +1441,9 @@ const WHEN: Record<string, readonly string[]> = {
   // Without the unanswered condition, this row sits above both answer rows and holds an answered run forever.
   "replace question": ["create-only request", "recognized, reconciled", "the run may ask", "has not yet answered the replacement question"],
   approved: ["plain yes to the replacement question", "read again unchanged"],
-  cleanup: ["fresh plain yes to the cleanup prompt", "passed the `draft` check", "every gap answered or deferred", "read again unchanged"],
+  cleanup: ["fresh plain yes to the cleanup prompt", "passed the `draft` check", "every gap answered or deferred", "read again unchanged", "this run's last confirmed write"],
+  // Without it, the row reads only the discovery, so a first run stops at its own saved draft and never cleans it up.
+  appeared: ["this run has not written one"],
 };
 
 const outcomeRows = (skill: string): Record<string, string>[] => tableOf(part(skill, "File outcomes", 3));
@@ -1243,6 +1515,8 @@ type Signals = {
   replaceAnswer?: "yes" | "other";
   cleanupAnswer?: "fresh yes" | "other";
   draftChecked?: true;
+  /** This run confirmed its own write, so the retained copy is that text, not the absence discovery found. */
+  saved?: true;
   write?: "refused" | "uncertain";
 };
 
@@ -1252,8 +1526,9 @@ const recognized = (s: Signals): boolean => s.target === "recognized";
 const file = (s: Signals): boolean => s.text !== true;
 const cleans = (s: Signals): boolean => s.request === "cleanup" && s.cleanupAnswer === "fresh yes" && s.draftChecked === true && !gap(s);
 
-/** When each row holds, written here from the plan's rules, not read from the skill. */
-const HOLDS: Record<string, (s: Signals) => boolean> = {
+/** When each row holds, written here from the plan's rules, not read from the skill. One row also reads its own When:
+ * the `appeared` row holds after the run's own write only when its When forgets that write. */
+const HOLDS: Record<string, (s: Signals, row: Record<string, string>) => boolean> = {
   conflict: (s) => s.conflict === true,
   "unsafe output": (s) => s.unsafe === true,
   text: (s) => s.text === true && !(gap(s) && mayAsk(s)),
@@ -1264,7 +1539,7 @@ const HOLDS: Record<string, (s: Signals) => boolean> = {
   unrecognized: (s) => file(s) && s.target === "unrecognized",
   "missing answer": (s) => s.blockingGap === true && !mayAsk(s),
   question: (s) => gap(s) && mayAsk(s),
-  appeared: (s) => s.target === "appeared",
+  appeared: (s, row) => s.target === "appeared" && (s.saved !== true || !(row.When ?? "").includes("this run has not written one")),
   "failed write": (s) => s.write === "refused",
   "read-back mismatch": (s) => s.write === "uncertain",
   "first run": (s) => s.target === "absent",
@@ -1280,7 +1555,7 @@ const HOLDS: Record<string, (s: Signals) => boolean> = {
 
 /** The row a run ends or pauses in: the first row, in the skill's order, whose condition holds. */
 function outcomeFor(skill: string, s: Signals): Record<string, string> | undefined {
-  return outcomeRows(skill).find((row) => HOLDS[row.Case ?? ""]?.(s) === true);
+  return outcomeRows(skill).find((row) => HOLDS[row.Case ?? ""]?.(s, row) === true);
 }
 
 /** The name of the row a run ends or pauses in, and what that row decides; throws when no row holds. */
@@ -1325,6 +1600,10 @@ const MATRIX: readonly (readonly [string, Signals, string])[] = [
   ["an unrecognized copy is not replaced on an explicit update", { context: "main", target: "unrecognized", request: "update" }, "unrecognized"],
   ["a refused write changes nothing", { context: "main", target: "absent", request: "create", write: "refused" }, "failed write"],
   ["a write that timed out is not retried", { context: "main", target: "recognized", request: "update", write: "uncertain" }, "read-back mismatch"],
+  ["a file that appeared before the run's first write is not written over", { context: "main", target: "appeared", request: "create" }, "appeared"],
+  ["a main session cleans up its own checked first draft on a fresh yes", { context: "main", target: "appeared", saved: true, request: "cleanup", cleanupAnswer: "fresh yes", draftChecked: true }, "cleanup"],
+  ["a child cleans up its own checked first draft on a relayed fresh yes", { context: "child", target: "appeared", saved: true, request: "cleanup", cleanupAnswer: "fresh yes", draftChecked: true }, "cleanup"],
+  ["the run's own first draft, changed during the pause, is not cleaned", { context: "main", target: "appeared", saved: true, changed: true, request: "cleanup", cleanupAnswer: "fresh yes", draftChecked: true }, "changed original"],
 ];
 
 describe("validate-overview: authority matrix", () => {
@@ -1367,6 +1646,26 @@ describe("validate-overview: authority matrix", () => {
       ["approved", "replacement yes", "draft", "draft"],
       ["cleanup", "cleanup yes", "clean", "clean"],
     ]);
+  });
+
+  test("happy: a first run saves its draft, waits for the runner's check, and cleans up its own unchanged draft on a fresh yes, then checks it clean", () => {
+    const signOff = (phase: string, result: string): string => signOffRows(SKILL).find((row) => row.Phase === phase && (row.Result ?? "").startsWith(result))?.Next ?? "";
+    for (const context of ["main", "child"] as const) {
+      const first = decide(SKILL, { context, target: "absent", request: "create" });
+      expect({ name: first.name, writes: first.got.writes, phase: first.got.phase, check: first.got.check, next: first.got.next }).toEqual({ name: "first run", writes: 1, phase: "draft", check: "draft", next: SIGN_OFF });
+      // The run cannot check itself: the runner checks the saved draft, and only its pass leads to the cleanup prompt.
+      expect(signOff("draft", "not run")).toBe("run the `draft` command and return its phase, exit, and lines to this run; no cleanup prompt");
+      expect(signOff("draft", "pass, every gap")).toBe("the removals and the cleanup prompt");
+      // On the owner's fresh yes the target holds the run's own draft, which discovery never saw.
+      const resumed: Signals = { context, target: "appeared", saved: true, request: "cleanup", cleanupAnswer: "fresh yes", draftChecked: true };
+      const clean = decide(SKILL, resumed);
+      expect({ name: clean.name, authority: clean.got.authority, writes: clean.got.writes, phase: clean.got.phase, check: clean.got.check }).toEqual({ name: "cleanup", authority: "cleanup yes", writes: 1, phase: "clean", check: "clean" });
+      expect(signOff("clean", "pass")).toBe("none; the run never asks to clean up again");
+      // Controls: a changed copy, another answer, or a file that was there before the run's own write.
+      expect(decide(SKILL, { ...resumed, changed: true }).name).toBe("changed original");
+      expect(decide(SKILL, { ...resumed, cleanupAnswer: "other" }).name).toBe("cleanup declined");
+      expect(decide(SKILL, { context, target: "appeared", request: "create" }).name).toBe("appeared");
+    }
   });
 
   test("happy: the cleanup prompt ends with the owner's words, word for word", () => {
@@ -1422,6 +1721,14 @@ describe("validate-overview: blocked transitions", () => {
     });
   }
 
+  test("failure: an appeared row that reads only the discovery stops a first run before it cleans its own draft", () => {
+    const copy = swap(SKILL, "| appeared | No file was at the target at discovery, this run has not written one, and a file is there", "| appeared | No file was at the target at discovery, and one is there");
+    const signals: Signals = { context: "child", target: "appeared", saved: true, request: "cleanup", cleanupAnswer: "fresh yes", draftChecked: true };
+    expect(decide(SKILL, signals).name).toBe("cleanup");
+    expect(decide(copy, signals).name).toBe("appeared");
+    expect(decisionDifferences(copy)).toEqual(["appeared: the When does not require this run has not written one"]);
+  });
+
   test("failure: a template with no model ID is reported", () => {
     expect(templateDifferences(swap(SKILL, 'updated-by-model: "<the writer\'s own model ID>"\n', ""))).toEqual(["template: the metadata keys are created-date, updated-date, version"]);
   });
@@ -1459,6 +1766,11 @@ const HANDOVER = "Steward → Kit, handed over → Borrower";
 /** The owner statements of the 0.1.0 copy in scenario 2, read by hand from its Basis lists, its owner note, and its added paragraph. */
 const LEGACY_OWNER = ["Members of one community workshop who need a tool for a single job.", "Stewards are volunteers, so the desk opens only at set hours.", "Nobody keeps a kit for more than two weeks", "We are starting with the wood shop members and will add the metal shop later."] as const;
 const EARLIER_OWNER: readonly (readonly string[])[] = [[], LEGACY_OWNER];
+/** The claims each scenario's earlier copy made on an `inferred` Basis entry that no input supports, read by hand from
+ * the 0.1.0 copy. Each is a gap: the owner settles it, and a claim the owner leaves out reaches no saved copy. */
+const LEGACY_INFERRED: readonly (readonly string[])[] = [[], ["Members want the same few kits, so without a rule a few members would hold them all."]];
+/** The results a question in a scenario's table may have. */
+const RESULTS = ["owner words", "created-date", "deferred", "left out"] as const;
 /** Which scenarios replace an earlier copy, and so must show the notice before the save. */
 const REPLACES = [false, true] as const;
 /** What the sessions of each scenario report, so what each saved copy must say, in the order the copies are saved. */
@@ -1734,7 +2046,13 @@ function kitshelfDifferences(examples: string): string[] {
     const asked = askedIn(example);
     for (const each of asked) {
       if (!example.prompt.includes(each.answer)) differences.push(`${name}: the answer to "${each.question.slice(0, 40)}" is not among the inputs`);
-      if (!["owner words", "created-date", "deferred"].includes(each.result)) differences.push(`${name}: an answer with no result`);
+      if (!(RESULTS as readonly string[]).includes(each.result)) differences.push(`${name}: an answer with no result`);
+    }
+    for (const claim of LEGACY_INFERRED[i] ?? []) {
+      if (!example.prompt.includes(claim)) differences.push(`${name}: the earlier copy does not make the claim "${excerpt(claim)}"`);
+      const settled = asked.find((each) => each.question.includes(`"${claim}"`));
+      if (settled === undefined || !["left out", "owner words"].includes(settled.result)) differences.push(`${name}: the inferred claim "${excerpt(claim)}" was settled without the owner`);
+      else if (settled.result === "left out" && outputsOf(examples).some((output) => output.label.startsWith(`${name} `) && output.text.toLowerCase().includes(claim.slice(claim.indexOf("without")).replace(/\.$/, "").toLowerCase()))) differences.push(`${name}: a saved copy keeps the inferred claim the owner left out`);
     }
     const owners = [...(EARLIER_OWNER[i] ?? []), ...asked.filter((each) => each.result === "owner words").map((each) => each.answer)];
     for (const statement of owners) if (!example.prompt.includes(statement)) differences.push(`${name}: the owner statement "${statement.slice(0, 40)}" is not in the input`);
@@ -1923,6 +2241,26 @@ describe("validate-overview: Kitshelf mutations", () => {
       "a problem chapter that drops the input's fairness rule",
       () => swapAt(EXAMPLES, "The product intent says that this is why access must be fair, and why a borrower holds at most one kit at a time.", "A borrower holds at most one kit at a time.", 0, 3),
       () => ['Scenario 1 draft: The problem does not state the input\'s "access must be fair"', "Scenario 1: a draft reply's word count differs from the guide"],
+    ],
+    [
+      "an inferred claim of the 0.1.0 copy dropped without asking the owner",
+      () => swapAt(EXAMPLES, '| The earlier overview says: "Members want the same few kits, so without a rule a few members would hold them all." No source says so. Should the new guide keep that claim? | Leave it out. Nobody has seen that happen. | left out |\n', "", 0, 1),
+      () => [
+        `Scenario 2: the inferred claim "${excerpt("Members want the same few kits, so without a rule a few members would hold them all.")}" was settled without the owner`,
+        "Scenario 2: a draft reply's question counts differ from the questions asked",
+        "Scenario 2: a cleanup reply's question counts differ from the questions asked",
+      ],
+    ],
+    [
+      "an inferred claim of the 0.1.0 copy kept after the owner left it out",
+      () => swapAt(EXAMPLES, "The workshop has far fewer kits than members who want them. The product intent says", "The workshop has far fewer kits than members who want them. Without a rule a few members would hold them all. The product intent says", 1, 3),
+      () => [
+        "Scenario 2: a saved copy keeps the inferred claim the owner left out",
+        'Scenario 2 draft: The problem states what no input or answer supports: "Without a rule a few members would hold them all."',
+        "Scenario 2: a draft reply's word count differs from the guide",
+        `Scenario 2: cleanup removed "${excerpt("The workshop has far fewer kits than members who want them. Without a rule a few members would hold them all. The product intent says that this is why access must be fair, and why a borrower holds at most one kit at a time.")}"`,
+        `Scenario 2: cleanup added "${excerpt("The workshop has far fewer kits than members who want them. The product intent says that this is why access must be fair, and why a borrower holds at most one kit at a time.")}"`,
+      ],
     ],
     ["the parent's model ID in the child's draft", () => swapAt(EXAMPLES, 'updated-by-model: "kestrel-4-1"', 'updated-by-model: "heron-3-0"', 0, 2), () => ["Scenario 2 draft: updated-by-model is heron-3-0, not kestrel-4-1"]],
     [
