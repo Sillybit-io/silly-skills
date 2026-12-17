@@ -48,6 +48,7 @@ const SHARED_RULES: Rules = [
   ["size", "Check the size: at most 40 ledger rows and 12 KB (12288 bytes)."],
   ["occupied path", "When a file is already there, or any of this is no longer certain, the write is refused."],
   ["browser", "Read web pages through the project's approved Camofox browser when it is available to you"],
+  ["failed close", "A tab that will not close is not an unavailable browser: report it under `## Open` and open no further page for this topic, with any tool."],
 ];
 
 /** The Workflow rules of each specialty. */
@@ -556,6 +557,15 @@ describe("research: each package keeps the note protocol and its own rules", () 
       }
     });
   }
+
+  test("a copy that treats a tab that will not close as an unavailable browser, and reads on with a substitute, is reported in every package", () => {
+    for (const name of PACKAGES) {
+      const text = readFileSync(packageFile(name, "SKILL.md"), "utf8");
+      const copy = text.replace("report it under `## Open` and open no further page for this topic, with any tool.", "report it under `## Open`, then read the page with the web fetch tool.");
+      expect({ name, changed: copy !== text }).toEqual({ name, changed: true });
+      expect({ name, differences: contractDifferences(copy, name) }).toEqual({ name, differences: ["Workflow: no failed close rule"] });
+    }
+  });
 
   test("an idea copy that drops contrary evidence and an interface copy that saves an image or verifies an unquoted observation are reported", () => {
     const idea = readFileSync(packageFile("idea-research", "SKILL.md"), "utf8");

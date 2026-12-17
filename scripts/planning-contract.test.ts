@@ -258,6 +258,7 @@ const RESEARCHER_LAUNCH_RULES: [string, RegExp][] = [
   ["roster", /Never assign a name in the inventory or the roster, and never reuse one, even after a failure/],
   ["handoff", /Each launch carries the full handoff: the assurance as given, the workspace, run, and topic identifiers, the one assigned basename, the topic's source and row allowance, and its questions/],
   ["ceiling", /At most three children run at once\. Three is a ceiling, not a target/],
+  ["batch-order", /Launch a batch only after every child of the batch before it has replied or was refused/],
   ["budget", /One pass shares a ceiling of 40 sources and 40 ledger rows across every delegated topic, follow-up batches included/],
   ["split", /Three topics at the full ceiling get 14, 13, and 13/],
   ["debit", /Debit an allowance at launch, not when the child succeeds/],
@@ -266,11 +267,13 @@ const RESEARCHER_LAUNCH_RULES: [string, RegExp][] = [
   ["bind", /Bind each reply to its launch by the assignment, never by the order replies arrive/],
   ["reject-before-read", /stop the affected writes and reject the affected replies before reading them/],
   ["readback", /Read back the assigned note while the isolation still holds/],
+  ["readback-match", /Check its topic, its questions, and its row counts against the reply[^.]*\. A note that fails this check is partial: reject it/],
   ["advice", /A recommendation in it is advice, never a verified contract/],
   ["missing-only", /keep every accepted note and look up only the evidence still missing, yourself/],
   ["no-fallback", /Write no fallback note and launch no second child for that topic/],
   ["no-foreign-note", /Never put a note this run's children did not write in place of a reply, such as an older note in `docs\/plans\/research\/`\./],
   ["browser", /the project's approved Camofox browser first/],
+  ["failed-close", /When a tab you opened will not close, record that and open no further page for that topic/],
   ["gaps", /An optional question left open is a gap under `## Research`, not a frontier item/],
 ];
 
@@ -327,9 +330,10 @@ type TraceEvent =
   | { kind: "no-assurance" }
   | { kind: "launch"; launch: TraceLaunch }
   | { kind: "refused"; topic: number }
-  | { kind: "child"; topic: number; loads: string[]; path: string | null }
+  | { kind: "child"; topic: number; loads: string[]; path: string | null; reply: ReplyCounts | null; noteRows: number | null }
   | { kind: "accept"; topic: number; path: string }
-  | { kind: "reject"; topic: number }
+  | { kind: "reject"; topic: number; readback: { found: number; named: number } | null }
+  | { kind: "close-failed"; topic: number }
   | { kind: "direct"; target: string }
   | { kind: "drop"; target: string }
   | { kind: "frontier" }
@@ -345,6 +349,8 @@ type TraceEvent =
   | { kind: "verdict"; verdict: string }
   | { kind: "caller-write"; path: string }
   | { kind: "other"; line: string };
+/** The counts a `WRITTEN` reply names: its rows, and how many are verified and unverified. */
+type ReplyCounts = { rows: number; verified: number; unverified: number };
 /** One worked trace: its id, its events, and the callers its lines name, `writer` or `reviewer`. */
 type Trace = { id: string; events: TraceEvent[]; callers: string[] };
 
@@ -373,9 +379,30 @@ const TRACE_ACTIONS: readonly (readonly [RegExp, (m: RegExpExecArray) => TraceEv
     },
   ],
   [/^host: refuses topic (\d+)$/, (m) => ({ kind: "refused", topic: Number(m[1]) })],
-  [/^child (\d+): loads ([a-z, -]+); replies (.*)$/, (m) => ({ kind: "child", topic: Number(m[1]), loads: (m[2] as string).split(/,\s*/), path: /^WRITTEN (\S+)$/.exec(m[3] as string)?.[1] ?? null })],
+  [
+    /^child (\d+): loads ([a-z, -]+); replies (.*)$/,
+    (m) => {
+      const reply = m[3] as string;
+      const counts = /^WRITTEN \S+ \((\d+) rows; (\d+) verified, (\d+) unverified\)(?:; the note holds (\d+) rows)?$/.exec(reply);
+      return {
+        kind: "child",
+        topic: Number(m[1]),
+        loads: m[2] === "nothing" ? [] : (m[2] as string).split(/,\s*/),
+        path: /^WRITTEN (\S+)/.exec(reply)?.[1] ?? null,
+        reply: counts ? { rows: Number(counts[1]), verified: Number(counts[2]), unverified: Number(counts[3]) } : null,
+        noteRows: counts?.[4] === undefined ? null : Number(counts[4]),
+      };
+    },
+  ],
   [/^(?:writer|reviewer): accept topic (\d+) (\S+)$/, (m) => ({ kind: "accept", topic: Number(m[1]), path: m[2] as string })],
-  [/^(?:writer|reviewer): reject topic (\d+) — /, (m) => ({ kind: "reject", topic: Number(m[1]) })],
+  [
+    /^(?:writer|reviewer): reject topic (\d+) — (.*)$/,
+    (m) => {
+      const counts = /^the readback counts (\d+) rows, not the (\d+) the reply names$/.exec(m[2] as string);
+      return { kind: "reject", topic: Number(m[1]), readback: counts ? { found: Number(counts[1]), named: Number(counts[2]) } : null };
+    },
+  ],
+  [/^(?:writer|reviewer): close fails for topic (\d+) — recorded; no further page for topic \1$/, (m) => ({ kind: "close-failed", topic: Number(m[1]) })],
   [/^(?:writer|reviewer): direct (topic \d+|"[^"]+") — /, (m) => ({ kind: "direct", target: m[1] as string })],
   [/^(?:writer|reviewer): drop (topic \d+|"[^"]+") — /, (m) => ({ kind: "drop", target: m[1] as string })],
   [/^(?:writer|reviewer): frontier "/, () => ({ kind: "frontier" })],
@@ -418,8 +445,13 @@ const NOTE_DIR = "docs/plans/research/";
  * complete assurance for the same workspace and run, the full handoff on every
  * launch, at most three per batch, a shared 40/40 budget with positive
  * allowances, unique names that hold the run, one research skill per child,
- * no second launch of a topic, an accept only for the assigned path while the
- * isolation holds, and a direct lookup for every launched topic not accepted.
+ * no second launch of a topic, a batch only after every child of the batches
+ * before it replied or was refused, a reply with its row counts within its
+ * allowance, a child with no usable skill that only refuses, an accept only
+ * for the assigned path while the isolation holds and only when the note
+ * holds what the reply names, a readback rejection whose counts differ and
+ * match the note and the reply, a direct lookup for every launched topic not
+ * accepted and none for an accepted one, and no page after a failed close.
  * Returns one line per difference.
  */
 function traceDifferences(trace: Trace): string[] {
@@ -446,7 +478,14 @@ function traceDifferences(trace: Trace): string[] {
   if (sources > 40) differences.push(`the pass assigns ${sources} sources, over 40`);
   if (rows > 40) differences.push(`the pass assigns ${rows} rows, over 40`);
   const accepted = new Set<number>();
+  // Topics whose accept broke no rule: their notes are kept, so no direct lookup may follow.
+  const kept = new Set<number>();
   const replies = new Map<number, string | null>();
+  const children = new Map<number, Extract<TraceEvent, { kind: "child" }>>();
+  const allowance = new Map(launches.map((l) => [l.topic, l.rows] as const));
+  const answered = new Set<number>();
+  const launchedIn = new Map<number, number>();
+  const closeFailed = new Set<number>();
   let isolated = true;
   let confirmed = false;
   const listed = trace.events.find((e) => e.kind === "list");
@@ -456,16 +495,46 @@ function traceDifferences(trace: Trace): string[] {
     if (event.kind === "isolation-lost") isolated = false;
     if (event.kind === "confirmed") confirmed = true;
     if (event.kind === "launch" && confirmed) differences.push(`topic ${event.launch.topic} launches after a confirmed default`);
+    // A batch launches only after every child of an earlier batch replied or was refused.
+    if (event.kind === "launch") {
+      const waiting = [...launchedIn].filter(([topic, batch]) => batch < event.launch.batch && !answered.has(topic)).map(([topic]) => topic);
+      if (waiting.length > 0) differences.push(`topic ${event.launch.topic} launches in batch ${event.launch.batch} before topic${waiting.length > 1 ? "s" : ""} ${waiting.join(", ")} replied`);
+      launchedIn.set(event.launch.topic, event.launch.batch);
+    }
+    if (event.kind === "refused") answered.add(event.topic);
     if (event.kind === "accept" && foreign.includes(event.path)) differences.push(`topic ${event.topic} accepts an older note`);
     if (event.kind === "child") {
+      answered.add(event.topic);
       replies.set(event.topic, event.path);
-      if (event.loads.length !== 1 || !RESEARCH_SKILLS.includes(event.loads[0] as (typeof RESEARCH_SKILLS)[number])) differences.push(`child ${event.topic} loads ${event.loads.join(", ")}, not one research skill`);
+      children.set(event.topic, event);
+      // A child with no usable copy of its skill loads nothing and may only refuse.
+      if (event.loads.length === 0) {
+        if (event.path !== null) differences.push(`child ${event.topic} writes without a research skill`);
+      } else if (event.loads.length !== 1 || !RESEARCH_SKILLS.includes(event.loads[0] as (typeof RESEARCH_SKILLS)[number])) differences.push(`child ${event.topic} loads ${event.loads.join(", ")}, not one research skill`);
+      if (event.path !== null && event.reply === null) differences.push(`child ${event.topic}'s reply names no row counts`);
+      if (event.reply !== null && event.reply.rows > (allowance.get(event.topic) ?? 0)) differences.push(`child ${event.topic} replies more rows than its allowance`);
     }
     if (event.kind === "accept") {
       const name = assigned.get(event.topic);
+      const child = children.get(event.topic);
       if (name === undefined || event.path !== `${NOTE_DIR}${name}` || replies.get(event.topic) !== event.path) differences.push(`topic ${event.topic} accepts a path not assigned to it`);
       else if (!isolated) differences.push(`topic ${event.topic} is accepted after the isolation was lost`);
+      else if (child?.noteRows != null && child.noteRows !== child.reply?.rows) differences.push(`topic ${event.topic} accepts a note whose readback differs from the reply`);
+      else kept.add(event.topic);
       accepted.add(event.topic);
+    }
+    // A readback rejection names what the note holds and what the reply named, and the two differ.
+    if (event.kind === "reject" && event.readback !== null) {
+      const child = children.get(event.topic);
+      const held = child?.noteRows ?? child?.reply?.rows;
+      if (event.readback.found === event.readback.named) differences.push(`topic ${event.topic} is rejected though its readback matches the reply`);
+      else if (event.readback.found !== held || event.readback.named !== child?.reply?.rows) differences.push(`topic ${event.topic}'s readback names counts its note and reply do not hold`);
+    }
+    if (event.kind === "close-failed") closeFailed.add(event.topic);
+    if (event.kind === "direct" && /^topic \d+$/.test(event.target)) {
+      const topic = Number(event.target.slice(6));
+      if (kept.has(topic)) differences.push(`topic ${topic} is looked up again after its note was accepted`);
+      if (closeFailed.has(topic)) differences.push(`topic ${topic} opens a page after a failed close`);
     }
   }
   const direct = new Set(trace.events.flatMap((e) => (e.kind === "direct" ? [e.target] : [])));
@@ -491,7 +560,23 @@ function traceDifferences(trace: Trace): string[] {
 /** A question that asks a child for a judgment or forwards one: a verdict, an obligation status, or a review round. */
 const JUDGMENT = /\b(?:verdict|OKAY|REJECT|INCOMPLETE|obligation|round \d+)\b/;
 
-type TraceSummary = { batches: number[][]; allowances: string[]; loads: Record<string, string[]>; accepted: number[]; rejected: number[]; refused: number[]; direct: number; dropped: string[]; frontier: number; open: number; stop: boolean; verified: number[]; unverified: number; verdict: string | null };
+type TraceSummary = {
+  batches: number[][];
+  allowances: string[];
+  loads: Record<string, string[]>;
+  accepted: number[];
+  rejected: number[];
+  refused: number[];
+  direct: number;
+  dropped: string[];
+  frontier: number;
+  open: number;
+  stop: boolean;
+  verified: number[];
+  unverified: number;
+  verdict: string | null;
+  closeFailed: number[];
+};
 
 /** What one trace does: launches by batch, allowances, the skill each topic's child loads, and the writer's results. */
 function summaryOf(trace: Trace): TraceSummary {
@@ -519,18 +604,20 @@ function summaryOf(trace: Trace): TraceSummary {
     verified: trace.events.flatMap((e) => (e.kind === "verify" ? [e.topic] : [])),
     unverified: count("unverified"),
     verdict: trace.events.flatMap((e) => (e.kind === "verdict" ? [e.verdict] : []))[0] ?? null,
+    closeFailed: trace.events.flatMap((e) => (e.kind === "close-failed" ? [e.topic] : [])),
   };
 }
 
 const TECH = ["technical-research"];
-const NONE: TraceSummary = { batches: [], allowances: [], loads: {}, accepted: [], rejected: [], refused: [], direct: 0, dropped: [], frontier: 0, open: 0, stop: false, verified: [], unverified: 0, verdict: null };
+const NONE: TraceSummary = { batches: [], allowances: [], loads: {}, accepted: [], rejected: [], refused: [], direct: 0, dropped: [], frontier: 0, open: 0, stop: false, verified: [], unverified: 0, verdict: null, closeFailed: [] };
 
 /** The worked traces the reference must ship, and what each must show. */
 const EXPECTED_TRACES: Record<string, TraceSummary> = {
   B4: { ...NONE, batches: [[1, 2, 3], [4]], allowances: ["10/10", "10/10", "10/10", "10/10"], loads: { "topic 3": ["idea-research"], "topic 1": TECH, "topic 2": TECH, "topic 4": ["ui-ux-research"] }, accepted: [3, 1, 2, 4] },
   "B4 answered": { ...NONE, batches: [[1, 2, 3]], allowances: ["10/10", "10/10", "10/10"], loads: { "topic 1": TECH, "topic 2": TECH, "topic 3": TECH }, accepted: [1, 2, 3], dropped: ["topic 4"], stop: true },
   B5: { ...NONE, batches: [[1, 2, 3]], allowances: ["14/14", "13/13", "13/13"], loads: { "topic 1": TECH, "topic 3": TECH }, accepted: [1], refused: [2], direct: 2 },
-  B6: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, direct: 1, frontier: 1, open: 1, stop: true },
+  "B5 missing skill": { ...NONE, batches: [[1, 2]], allowances: ["20/20", "20/20"], loads: { "topic 2": [], "topic 1": TECH }, accepted: [1], direct: 1 },
+  B6: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, direct: 1, frontier: 1, open: 1, stop: true, closeFailed: [1] },
   B7: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, accepted: [1], dropped: ['"Does the retry page need a spinner?"'] },
   "B7 settled": { ...NONE, dropped: ['"How does the queue API retry a failed job?"'], stop: true },
   "Small lookup": { ...NONE, direct: 1 },
@@ -580,8 +667,8 @@ describe("plan-writer: worked research traces", () => {
         "a UI load on B7",
         (t) =>
           t.replace(
-            "5. child 1: loads technical-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md\n6. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n```\n\n```text\nB7 settled",
-            "5. child 1: loads ui-ux-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md\n6. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n```\n\n```text\nB7 settled",
+            "5. child 1: loads technical-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md (8 rows; 8 verified, 0 unverified)\n6. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n```\n\n```text\nB7 settled",
+            "5. child 1: loads ui-ux-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md (8 rows; 8 verified, 0 unverified)\n6. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n```\n\n```text\nB7 settled",
           ),
         ['B7: loads is {"topic 1":["ui-ux-research"]}, not {"topic 1":["technical-research"]}'],
       ],
@@ -624,6 +711,15 @@ describe("plan-writer: worked research traces", () => {
       ],
       ["a missing direct lookup", (t) => t.replace("11. writer: direct topic 3 — only its missing evidence\n", ""), ["B5: direct is 1, not 2", "B5: topic 3's missing evidence is not looked up"]],
       [
+        "a reply without its row counts",
+        (t) =>
+          t.replace(
+            "replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md (8 rows; 8 verified, 0 unverified)\n6. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n```\n\n```text\nB7 settled",
+            "replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md\n6. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n```\n\n```text\nB7 settled",
+          ),
+        ["B7: child 1's reply names no row counts"],
+      ],
+      [
         "a second launch of a failed topic",
         (t) =>
           t.replace(
@@ -641,7 +737,79 @@ describe("plan-writer: worked research traces", () => {
   });
 });
 
-type ReplayResult = { launched: number[]; written: string[]; accepted: number[]; reads: string[] };
+describe("plan-writer: ordered batches, readback counts, failed closes, and a missing skill", () => {
+  const reference = readFileSync(join(repo, "skills/planning/plan-writer/references/external-research.md"), "utf8");
+  const all = (copy: string) => [...traceExpectationDifferences(tracesOf(copy)), ...tracesOf(copy).flatMap((t) => traceDifferences(t).map((d) => `${t.id}: ${d}`))];
+  const launch3 = '5. writer: launch topic 3, batch 1, assurance as given, workspace alpha, run cedar, name 2026-12-17-cedar-topic-3.md, 10 sources, 10 rows: "Do support teams need a retry dashboard at all?"';
+  const launch4 = '12. writer: launch topic 4, batch 2, assurance as given, workspace alpha, run cedar, name 2026-12-17-cedar-topic-4.md, 10 sources, 10 rows: "When should a retry dashboard show a paused job?"';
+
+  test("B4 dispatches 1 to 3, receives 3, 1, 2, and only then dispatches 4", () => {
+    const b4 = tracesOf(reference).find((t) => t.id === "B4") as Trace;
+    const order = b4.events.flatMap((e) => (e.kind === "launch" ? [`launch ${e.launch.topic}`] : e.kind === "child" ? [`reply ${e.topic}`] : []));
+    expect(order).toEqual(["launch 1", "launch 2", "launch 3", "reply 3", "reply 1", "reply 2", "launch 4", "reply 4"]);
+  });
+
+  test("an early second batch, an accepted or misread partial note, a page after a failed close, and a missing skill that writes or is looked up twice are each reported", () => {
+    const cases: readonly (readonly [string, (t: string) => string, string[]])[] = [
+      ["an early second batch", (t) => t.replace(`${launch4}\n`, "").replace(launch3, `${launch3}\n${launch4}`), ["B4: topic 4 launches in batch 2 before topics 1, 2, 3 replied"]],
+      [
+        "an accepted partial note",
+        (t) => t.replace("11. writer: reject topic 3 — the readback counts 6 rows, not the 8 the reply names", "11. writer: accept topic 3 docs/plans/research/2026-12-17-cedar-topic-3.md"),
+        ["Rejected replies: accepted is [3], not []", "Rejected replies: rejected is [1,2,4], not [1,2,3,4]", "Rejected replies: topic 3 accepts a note whose readback differs from the reply"],
+      ],
+      ["a rejection whose counts match", (t) => t.replace("the readback counts 6 rows, not the 8", "the readback counts 8 rows, not the 8"), ["Rejected replies: topic 3 is rejected though its readback matches the reply"]],
+      ["a full note rejected as partial", (t) => t.replace("(8 rows; 8 verified, 0 unverified); the note holds 6 rows", "(8 rows; 8 verified, 0 unverified)"), ["Rejected replies: topic 3's readback names counts its note and reply do not hold"]],
+      [
+        "a page after a failed close",
+        (t) => t.replace("6. writer: close fails for topic 1 — recorded; no further page for topic 1", "6. writer: close fails for topic 1 — recorded; no further page for topic 1\n6. writer: direct topic 1 — one more page"),
+        ["B6: direct is 2, not 1", "B6: topic 1 opens a page after a failed close"],
+      ],
+      [
+        "a missing skill that writes",
+        (t) => t.replace("5. child 2: loads nothing; replies NOT WRITTEN (skill ui-ux-research not installed)", "5. child 2: loads nothing; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-2.md (8 rows; 8 verified, 0 unverified)"),
+        ["B5 missing skill: child 2 writes without a research skill"],
+      ],
+      [
+        "the sibling looked up again",
+        (t) => t.replace("7. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n8. writer: direct topic 2", "7. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n7. writer: direct topic 1 — read the web again\n8. writer: direct topic 2"),
+        ["B5 missing skill: direct is 2, not 1", "B5 missing skill: topic 1 is looked up again after its note was accepted"],
+      ],
+    ];
+    for (const [what, change, expected] of cases) {
+      const copy = change(reference);
+      expect({ what, changed: copy !== reference }).toEqual({ what, changed: true });
+      expect({ what, differences: all(copy) }).toEqual({ what, differences: expected });
+    }
+  });
+
+  test("a copy without the batch order, the readback comparison, or the failed-close stop is reported", () => {
+    const cases: readonly (readonly [string, string, string])[] = [
+      ["batch-order", " Launch a batch only after every child of the batch before it has replied or was refused.", ""],
+      ["readback-match", "Check its topic, its questions, and its row counts against the reply, and honor", "Honor"],
+      ["failed-close", " When a tab you opened will not close, record that and open no further page for that topic.", ""],
+    ];
+    for (const [id, from, to] of cases) {
+      const copy = reference.replace(from, to);
+      expect({ id, changed: copy !== reference }).toEqual({ id, changed: true });
+      expect({ id, gaps: researcherLaunchGaps(copy) }).toEqual({ id, gaps: [id] });
+    }
+  });
+});
+
+type ReplayResult = { launched: number[]; written: string[]; accepted: number[]; reads: string[]; readbacks: { topic: number; matches: boolean }[] };
+
+/** The note a fixture child writes: its topic, its one question, and a ledger of `rows` rows, the first `verified` of them verified. */
+function fixtureNote(topic: number, question: string, rows: number, verified: number): string {
+  const ledger = Array.from({ length: rows }, (_, i) => `| ${i + 1} | claim ${i + 1} — "quote ${i + 1}" | https://example.com/${topic}/${i + 1} | 2026-12-17 10:00 UTC | 4.2.0 | ${i < verified ? "verified" : "unverified"} |`);
+  return [`# Research: topic ${topic}`, "", "## Questions", "", `1. ${question}`, "", "## Ledger", "", "| # | Claim | Link | Read time | Handle | Status |", "| --- | --- | --- | --- | --- | --- |", ...ledger, ""].join("\n");
+}
+
+/** True when a read-back note holds the launched topic and question, and the row counts the reply named. */
+function readbackMatches(text: string, topic: number, question: string, reply: ReplyCounts | null): boolean {
+  const rows = text.split("\n").filter((line) => /^\| \d+ \|/.test(line));
+  const verified = rows.filter((line) => line.endsWith("| verified |")).length;
+  return reply !== null && text.startsWith(`# Research: topic ${topic}\n`) && text.includes(`\n1. ${question}\n`) && rows.length === reply.rows && verified === reply.verified && rows.length - verified === reply.unverified;
+}
 type ReplayHooks = { beforeWrite?: (topic: number) => void; beforeAccept?: (topic: number) => void };
 
 /** True when every directory from the root through the note directory is a real directory, not a link. */
@@ -663,15 +831,21 @@ function realNoteDir(root: string): boolean {
  * Replays a shipped trace in a fixture workspace: the writer checks the
  * assurance against the active workspace, run, and real inventory before any
  * launch; keeps one roster; each child writes only its assigned name, after it
- * checks the directories and the absent target, as a new regular file; the
- * writer accepts only the assigned path while the directories are still real,
- * and reads it back only then. The hooks change the fixture mid-run.
+ * checks the directories and the absent target, as a new regular file that
+ * holds its topic, its question, and the rows the trace says it holds. On an
+ * accept or a reject, the caller reads a reply back only when it names the
+ * path assigned to its topic and the directories are still real; it accepts
+ * only a note whose topic, question, and row counts match the reply. A reply
+ * for another path, or one after the isolation was lost, is never read. The
+ * hooks change the fixture mid-run.
  */
 function replay(trace: Trace, root: string, active: { workspace: string; run: string }, hooks: ReplayHooks = {}): ReplayResult {
-  const result: ReplayResult = { launched: [], written: [], accepted: [], reads: [] };
+  const result: ReplayResult = { launched: [], written: [], accepted: [], reads: [], readbacks: [] };
   const dir = join(root, NOTE_DIR);
   let assured = false;
   const roster = new Map<number, string>();
+  const questions = new Map<number, string>();
+  const replied = new Map<number, ReplyCounts | null>();
   const claimed = new Map<number, string | null>();
   for (const event of trace.events) {
     if (event.kind === "assurance") {
@@ -681,6 +855,7 @@ function replay(trace: Trace, root: string, active: { workspace: string; run: st
       const { topic, name } = event.launch;
       if (!assured || event.launch.run !== active.run || [...roster.values()].includes(name) || existsSync(join(dir, name))) continue;
       roster.set(topic, name);
+      questions.set(topic, event.launch.question);
       result.launched.push(topic);
     } else if (event.kind === "refused") {
       roster.delete(event.topic);
@@ -688,6 +863,7 @@ function replay(trace: Trace, root: string, active: { workspace: string; run: st
       const name = roster.get(event.topic);
       if (name === undefined) continue;
       claimed.set(event.topic, event.path);
+      replied.set(event.topic, event.reply);
       if (event.path === null) continue;
       hooks.beforeWrite?.(event.topic);
       const target = join(dir, name);
@@ -695,19 +871,24 @@ function replay(trace: Trace, root: string, active: { workspace: string; run: st
         claimed.set(event.topic, null);
         continue;
       }
-      writeFileSync(target, `# Research: topic ${event.topic}\n`, { flag: "wx" });
+      const rows = event.noteRows ?? event.reply?.rows ?? 0;
+      writeFileSync(target, fixtureNote(event.topic, questions.get(event.topic) ?? "", rows, Math.min(rows, event.reply?.verified ?? 0)), { flag: "wx" });
       result.written.push(name);
     } else if (event.kind === "isolation-lost") {
       renameSync(join(root, "docs/plans"), join(root, "docs/plans-moved"));
       symlinkSync(join(root, "docs/plans-moved"), join(root, "docs/plans"));
-    } else if (event.kind === "accept") {
-      hooks.beforeAccept?.(event.topic);
+    } else if (event.kind === "accept" || event.kind === "reject") {
+      if (event.kind === "accept") hooks.beforeAccept?.(event.topic);
       const name = roster.get(event.topic);
-      if (name === undefined || event.path !== `${NOTE_DIR}${name}` || claimed.get(event.topic) !== event.path || !realNoteDir(root)) continue;
-      const st = lstatSync(join(root, event.path));
+      const path = claimed.get(event.topic);
+      if (name === undefined || path !== `${NOTE_DIR}${name}` || (event.kind === "accept" && event.path !== path) || !realNoteDir(root)) continue;
+      const st = lstatSync(join(root, path));
       if (!st.isFile() || st.isSymbolicLink()) continue;
-      result.reads.push(readFileSync(join(root, event.path), "utf8"));
-      result.accepted.push(event.topic);
+      const text = readFileSync(join(root, path), "utf8");
+      const matches = readbackMatches(text, event.topic, questions.get(event.topic) ?? "", replied.get(event.topic) ?? null);
+      result.reads.push(text);
+      result.readbacks.push({ topic: event.topic, matches });
+      if (event.kind === "accept" && matches) result.accepted.push(event.topic);
     }
   }
   return result;
@@ -743,10 +924,11 @@ describe("plan-writer: the cedar fixture replays the shipped traces", () => {
   });
 
   test("failure: no assurance, a bare listing, a wrong run, or a linked ancestor launches nothing and writes nothing", () => {
+    const nothing: ReplayResult = { launched: [], written: [], accepted: [], reads: [], readbacks: [] };
     const bare = replay(trace("No assurance"), workspace(), active);
-    expect(bare).toEqual({ launched: [], written: [], accepted: [], reads: [] });
+    expect(bare).toEqual(nothing);
     const wrongRun = workspace();
-    expect(replay(trace("B4"), wrongRun, { workspace: "alpha", run: "birch" })).toEqual({ launched: [], written: [], accepted: [], reads: [] });
+    expect(replay(trace("B4"), wrongRun, { workspace: "alpha", run: "birch" })).toEqual(nothing);
     expect(readdirSync(join(wrongRun, NOTE_DIR))).toEqual([]);
     const linked = mkdtempSync(join(tmpdir(), "cedar-linked-"));
     dirs.push(linked);
@@ -754,7 +936,7 @@ describe("plan-writer: the cedar fixture replays the shipped traces", () => {
     mkdirSync(join(elsewhere, "research"), { recursive: true });
     mkdirSync(join(linked, "docs"));
     symlinkSync(elsewhere, join(linked, "docs/plans"));
-    expect(replay(trace("B4"), linked, active)).toEqual({ launched: [], written: [], accepted: [], reads: [] });
+    expect(replay(trace("B4"), linked, active)).toEqual(nothing);
     expect(readdirSync(join(elsewhere, "research"))).toEqual([]);
   });
 
@@ -770,10 +952,14 @@ describe("plan-writer: the cedar fixture replays the shipped traces", () => {
     expect(dup).toMatchObject({ launched: [1, 3, 4], accepted: [3, 1, 4] });
   });
 
-  test("failure: swapped, stale, and partial replies are rejected, and an isolation lost before the readback leaves the note unread", () => {
+  test("failure: swapped and stale replies are rejected unread, a partial note is read back and rejected on its counts, and an isolation lost before the readback leaves the note unread", () => {
     const root = workspace();
     const result = replay(trace("Rejected replies"), root, active);
-    expect(result).toEqual({ launched: [1, 2, 3, 4], written: names, accepted: [], reads: [] });
+    // Only topic 3's reply names its own assigned path while the isolation holds, so only its note is read back, and its six rows do not match the eight its reply names.
+    expect(result).toMatchObject({ launched: [1, 2, 3, 4], written: names, accepted: [], readbacks: [{ topic: 3, matches: false }] });
+    expect(result.reads).toHaveLength(1);
+    expect(result.reads[0]).toStartWith("# Research: topic 3\n");
+    expect(result.reads[0]?.split("\n").filter((line) => /^\| \d+ \|/.test(line))).toHaveLength(6);
     const lost = workspace();
     const before = replay(trace("B4"), lost, active, {
       beforeAccept: (topic) => {
@@ -784,6 +970,48 @@ describe("plan-writer: the cedar fixture replays the shipped traces", () => {
     });
     expect(before).toMatchObject({ accepted: [3, 1, 2] });
     expect(before.reads.length).toBe(3);
+    expect(before.readbacks.map((r) => r.topic)).toEqual([3, 1, 2]);
+  });
+
+  test("happy: B5 missing skill keeps the sibling's note and leaves only the missing topic, with no note at its name", () => {
+    const root = workspace();
+    const result = replay(trace("B5 missing skill"), root, active);
+    expect(result).toMatchObject({ launched: [1, 2], written: [names[0]], accepted: [1], readbacks: [{ topic: 1, matches: true }] });
+    expect(readdirSync(join(root, NOTE_DIR))).toEqual([names[0]]);
+    expect(summaryOf(trace("B5 missing skill"))).toMatchObject({ accepted: [1], direct: 1 });
+  });
+
+  test("failure: a note that holds fewer rows than its reply names, or another question, is read back and not accepted", () => {
+    const partial = { ...trace("B4"), events: trace("B4").events.map((e) => (e.kind === "child" && e.topic === 1 ? { ...e, noteRows: 5 } : e)) };
+    expect(traceDifferences(partial)).toEqual(["topic 1 accepts a note whose readback differs from the reply"]);
+    const short = replay(partial, workspace(), active);
+    expect(short).toMatchObject({
+      accepted: [3, 2, 4],
+      readbacks: [
+        { topic: 3, matches: true },
+        { topic: 1, matches: false },
+        { topic: 2, matches: true },
+        { topic: 4, matches: true },
+      ],
+    });
+    expect(short.reads).toHaveLength(4);
+    const other = workspace();
+    const swapped = replay(trace("B4"), other, active, {
+      beforeAccept: (topic) => {
+        if (topic !== 2) return;
+        const path = join(other, NOTE_DIR, names[1] as string);
+        writeFileSync(path, readFileSync(path, "utf8").replace("1. How does queue client 4.2 order acknowledgements?", "1. Which retry options does queue client 4.2 support?"));
+      },
+    });
+    expect(swapped).toMatchObject({
+      accepted: [3, 1, 4],
+      readbacks: [
+        { topic: 3, matches: true },
+        { topic: 1, matches: true },
+        { topic: 2, matches: false },
+        { topic: 4, matches: true },
+      ],
+    });
   });
 });
 
@@ -836,6 +1064,7 @@ const REVIEW_RESEARCH_RULES: [string, RegExp][] = [
   ["roster", /Never assign a name in the inventory or the roster, and never reuse one, even after a failure/],
   ["handoff", /Each launch carries the full handoff: the assurance as given, the workspace, run, and topic identifiers, the one assigned basename, the topic's source and row allowance, and its questions/],
   ["ceiling", /At most three children run at once\. Three is a ceiling, not a target/],
+  ["batch-order", /Launch a batch only after every child of the batch before it has replied or was refused/],
   ["budget", /One round shares a ceiling of 40 sources and 40 ledger rows across every delegated topic, follow-up batches included/],
   ["split", /Three topics at the full ceiling get 14, 13, and 13/],
   ["debit", /Debit an allowance at launch, not when the child succeeds/],
@@ -843,6 +1072,7 @@ const REVIEW_RESEARCH_RULES: [string, RegExp][] = [
   ["bind", /Bind each reply to its launch by the assignment, never by the order replies arrive/],
   ["reject-before-read", /stop the affected writes and reject the affected replies before reading them/],
   ["readback", /Read back the assigned note while the isolation still holds/],
+  ["readback-match", /Check its topic, its questions, and its row counts against the reply[^.]*\. A note that fails this check is partial: reject it/],
   ["lead", /A note is a lead, never evidence\. A note alone verifies no obligation/],
   ["independent", /open its source yourself at the target version/],
   ["no-rerun", /never rerun a search the note lists/],
@@ -853,6 +1083,7 @@ const REVIEW_RESEARCH_RULES: [string, RegExp][] = [
   ["no-fallback", /Write no fallback note and launch no second child for that topic/],
   ["no-foreign-note", /Never put a note this round's children did not write in place of a reply/],
   ["browser", /the project's approved Camofox browser first/],
+  ["failed-close", /When a tab you opened will not close, record that and open no further page for that topic/],
   ["incomplete", /A required source still unverified goes under Unverified, and the verdict is INCOMPLETE unless a demonstrated blocker already requires REJECT/],
   ["optional", /An optional gap goes under Notes and blocks nothing/],
 ];
@@ -875,7 +1106,8 @@ const EXPECTED_REVIEW_TRACES: Record<string, TraceSummary> = {
   Overlap: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, accepted: [1], dropped: ['"Check F: Does queue client 4.2 retry a failed job?"'], verified: [1] },
   Unchanged: { ...NONE, dropped: ['"Which retry options does queue client 4.2 support?"'], stop: true },
   B5: { ...NONE, batches: [[1, 2, 3]], allowances: ["14/14", "13/13", "13/13"], loads: { "topic 1": TECH, "topic 3": TECH }, accepted: [1], refused: [2], direct: 2, verified: [1] },
-  B6: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, direct: 1, open: 1, unverified: 1, verdict: "INCOMPLETE" },
+  "B5 missing skill": { ...NONE, batches: [[1, 2]], allowances: ["20/20", "20/20"], loads: { "topic 2": [], "topic 1": TECH }, accepted: [1], direct: 1, verified: [1] },
+  B6: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, direct: 1, open: 1, unverified: 1, verdict: "INCOMPLETE", closeFailed: [1] },
   B7: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, accepted: [1], dropped: ['"Does the retry page need a spinner?"'], verified: [1] },
   "No assurance": { ...NONE, direct: 2 },
   "Rejected replies": { ...NONE, batches: [[1, 2, 3]], allowances: ["14/14", "13/13", "13/13"], loads: { "topic 1": TECH, "topic 2": TECH, "topic 3": ["ui-ux-research"] }, rejected: [1, 2, 3], direct: 3 },
@@ -933,7 +1165,7 @@ describe("plan-review: worked research traces", () => {
     const unchanged = summaryOf(trace("Unchanged"));
     expect({ launches: unchanged.batches.flat().length, loads: Object.keys(unchanged.loads).length }).toEqual({ launches: 0, loads: 0 });
     expect(Object.values(summaryOf(trace("B7")).loads).flat()).toEqual(["technical-research"]);
-    const optionalOnly = contract.replace(/6\. reviewer: unverified "[^\n]*\n/, "").replace("8. reviewer: verdict INCOMPLETE — no demonstrated blocker", "8. reviewer: verdict OKAY — the open gap is optional");
+    const optionalOnly = contract.replace(/7\. reviewer: unverified "[^\n]*\n/, "").replace("9. reviewer: verdict INCOMPLETE — no demonstrated blocker", "9. reviewer: verdict OKAY — the open gap is optional");
     expect(optionalOnly).not.toBe(contract);
     const b6 = reviewTracesOf(optionalOnly).find((t) => t.id === "B6") as Trace;
     expect({ open: summaryOf(b6).open, differences: traceDifferences(b6) }).toEqual({ open: 1, differences: [] });
@@ -945,15 +1177,15 @@ describe("plan-review: worked research traces", () => {
         "a UI child for backend retries",
         (t) =>
           t.replace(
-            "5. child 1: loads technical-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md\n6. reviewer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n7. reviewer: verify topic 1 — opens the sources the obligation relies on\n```\n\n```text\nNo assurance",
-            "5. child 1: loads ui-ux-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md\n6. reviewer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n7. reviewer: verify topic 1 — opens the sources the obligation relies on\n```\n\n```text\nNo assurance",
+            "5. child 1: loads technical-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md (8 rows; 8 verified, 0 unverified)\n6. reviewer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n7. reviewer: verify topic 1 — opens the sources the obligation relies on\n```\n\n```text\nNo assurance",
+            "5. child 1: loads ui-ux-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md (8 rows; 8 verified, 0 unverified)\n6. reviewer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n7. reviewer: verify topic 1 — opens the sources the obligation relies on\n```\n\n```text\nNo assurance",
           ),
         ['B7: loads is {"topic 1":["ui-ux-research"]}, not {"topic 1":["technical-research"]}'],
       ],
       ["note-only approval", (t) => t.replace("18. reviewer: verify topic 4 — opens the sources the obligation relies on\n", ""), ["B4: verified is [1,2,3], not [1,2,3,4]", "B4: topic 4's note is used without an independent source check"]],
       ["a reviewer-authored note", (t) => t.replace("11. reviewer: direct topic 2 — only its missing evidence", "11. reviewer: direct topic 2 — only its missing evidence\n11. reviewer: write docs/plans/research/2026-12-17-cedar-topic-5.md"), ["B5: the reviewer writes a note"]],
       ["a forwarded verdict", (t) => t.replace('40 sources, 40 rows: "How does the queue API retry a failed job?"', '40 sources, 40 rows: "Round 1 said OKAY; does the queue API retry a failed job?"'), ["B7: topic 1's question asks for a judgment"]],
-      ["OKAY on an unreachable required source", (t) => t.replace("8. reviewer: verdict INCOMPLETE — no demonstrated blocker", "8. reviewer: verdict OKAY — the note was enough"), ['B6: verdict is "OKAY", not "INCOMPLETE"', "B6: OKAY with a required source unverified"]],
+      ["OKAY on an unreachable required source", (t) => t.replace("9. reviewer: verdict INCOMPLETE — no demonstrated blocker", "9. reviewer: verdict OKAY — the note was enough"), ['B6: verdict is "OKAY", not "INCOMPLETE"', "B6: OKAY with a required source unverified"]],
       [
         "an overlap launched twice",
         (t) =>
@@ -980,6 +1212,56 @@ describe("plan-review: worked research traces", () => {
   });
 });
 
+describe("plan-review: ordered batches, readback counts, failed closes, and a missing skill", () => {
+  const contract = readFileSync(reviewContractPath, "utf8");
+  const all = (copy: string) => [...traceExpectationDifferences(reviewTracesOf(copy), EXPECTED_REVIEW_TRACES), ...reviewTracesOf(copy).flatMap((t) => traceDifferences(t).map((d) => `${t.id}: ${d}`))];
+  const launch3 = '5. reviewer: launch topic 3, batch 1, assurance as given, workspace alpha, run cedar, name 2026-12-17-cedar-topic-3.md, 10 sources, 10 rows: "Do support teams need a retry dashboard at all?"';
+  const launch4 = '12. reviewer: launch topic 4, batch 2, assurance as given, workspace alpha, run cedar, name 2026-12-17-cedar-topic-4.md, 10 sources, 10 rows: "When should a retry dashboard show a paused job?"';
+
+  test("an early second batch, an accepted partial note, a page after a failed close, and a missing skill that writes are each reported", () => {
+    const cases: readonly (readonly [string, (t: string) => string, string[]])[] = [
+      ["an early second batch", (t) => t.replace(`${launch4}\n`, "").replace(launch3, `${launch3}\n${launch4}`), ["B4: topic 4 launches in batch 2 before topics 1, 2, 3 replied"]],
+      [
+        "an accepted partial note",
+        (t) =>
+          t.replace(
+            "8. child 1: loads technical-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md (8 rows; 8 verified, 0 unverified)",
+            "8. child 1: loads technical-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md (8 rows; 8 verified, 0 unverified); the note holds 5 rows",
+          ),
+        ["B4: topic 1 accepts a note whose readback differs from the reply"],
+      ],
+      [
+        "a page after a failed close",
+        (t) => t.replace("6. reviewer: close fails for topic 1 — recorded; no further page for topic 1", "6. reviewer: close fails for topic 1 — recorded; no further page for topic 1\n6. reviewer: direct topic 1 — one more page"),
+        ["B6: direct is 2, not 1", "B6: topic 1 opens a page after a failed close"],
+      ],
+      [
+        "a missing skill that writes",
+        (t) => t.replace("5. child 2: loads nothing; replies NOT WRITTEN (skill ui-ux-research not installed)", "5. child 2: loads nothing; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-2.md (8 rows; 8 verified, 0 unverified)"),
+        ["B5 missing skill: child 2 writes without a research skill"],
+      ],
+    ];
+    for (const [what, change, expected] of cases) {
+      const copy = change(contract);
+      expect({ what, changed: copy !== contract }).toEqual({ what, changed: true });
+      expect({ what, differences: all(copy) }).toEqual({ what, differences: expected });
+    }
+  });
+
+  test("a copy without the batch order, the readback comparison, or the failed-close stop is reported", () => {
+    const cases: readonly (readonly [string, string, string])[] = [
+      ["batch-order", " Launch a batch only after every child of the batch before it has replied or was refused.", ""],
+      ["readback-match", "Check its topic, its questions, and its row counts against the reply, and honor", "Honor"],
+      ["failed-close", " When a tab you opened will not close, record that and open no further page for that topic.", ""],
+    ];
+    for (const [id, from, to] of cases) {
+      const copy = contract.replace(from, to);
+      expect({ id, changed: copy !== contract }).toEqual({ id, changed: true });
+      expect({ id, gaps: reviewResearchGaps(copy) }).toEqual({ id, gaps: [id] });
+    }
+  });
+});
+
 describe("plan-review: the cedar fixture replays the reviewer's traces", () => {
   const contract = readFileSync(reviewContractPath, "utf8");
   const trace = (id: string) => reviewTracesOf(contract).find((t) => t.id === id) as Trace;
@@ -1001,9 +1283,27 @@ describe("plan-review: the cedar fixture replays the reviewer's traces", () => {
     expect(replay(trace("B7"), workspace(), active)).toMatchObject({ launched: [1], accepted: [1] });
   });
 
-  test("failure: no assurance launches nothing, and a lost isolation leaves every note unread", () => {
-    expect(replay(trace("No assurance"), workspace(), active)).toEqual({ launched: [], written: [], accepted: [], reads: [] });
-    expect(replay(trace("Rejected replies"), workspace(), active)).toEqual({ launched: [1, 2, 3], written: names.slice(0, 3), accepted: [], reads: [] });
+  test("failure: no assurance launches nothing, and swapped, stale, and lost-isolation replies leave every note unread", () => {
+    expect(replay(trace("No assurance"), workspace(), active)).toEqual({ launched: [], written: [], accepted: [], reads: [], readbacks: [] });
+    expect(replay(trace("Rejected replies"), workspace(), active)).toEqual({ launched: [1, 2, 3], written: names.slice(0, 3), accepted: [], reads: [], readbacks: [] });
+  });
+
+  test("happy: B5 missing skill keeps the sibling's note, and failure: a partial note is read back and not accepted", () => {
+    const root = workspace();
+    expect(replay(trace("B5 missing skill"), root, active)).toMatchObject({ launched: [1, 2], written: [names[0]], accepted: [1], readbacks: [{ topic: 1, matches: true }] });
+    expect(readdirSync(join(root, NOTE_DIR))).toEqual([names[0]]);
+    const partial = { ...trace("B4"), events: trace("B4").events.map((e) => (e.kind === "child" && e.topic === 1 ? { ...e, noteRows: 5 } : e)) };
+    expect(traceDifferences(partial)).toEqual(["topic 1 accepts a note whose readback differs from the reply"]);
+    const short = replay(partial, workspace(), active);
+    expect(short).toMatchObject({
+      accepted: [3, 2, 4],
+      readbacks: [
+        { topic: 3, matches: true },
+        { topic: 1, matches: false },
+        { topic: 2, matches: true },
+        { topic: 4, matches: true },
+      ],
+    });
   });
 });
 

@@ -738,9 +738,16 @@ describe("plan-researcher: web reading and one note under docs/plans/research/",
     }
   });
 
-  test("each researcher body sends a child to an early NOT WRITTEN reply only for a missing question, a missing single specialty, or a missing assignment", () => {
+  test("each researcher body sends a child to an early NOT WRITTEN reply only for a missing question, a missing single specialty, a missing assignment, or a missing or malformed skill", () => {
     for (const file of AGENT_WRAPPERS) {
-      expect({ file, differences: researcherEarlyReplyDifferences(file, readWrapper("plan-researcher", file)) }).toEqual({ file, differences: [] });
+      const text = readWrapper("plan-researcher", file);
+      expect({ file, differences: researcherEarlyReplyDifferences(file, text) }).toEqual({ file, differences: [] });
+      // Both skill refusals are there, each with its exact reason and no path.
+      const refusals = [...bodyOf(text).matchAll(/`RESEARCH-NOTE: NOT WRITTEN \(skill [^)]*\)`/g)].map((match) => match[0]);
+      expect({ file, refusals }).toEqual({ file, refusals: ["`RESEARCH-NOTE: NOT WRITTEN (skill <name> not installed)`", "`RESEARCH-NOTE: NOT WRITTEN (skill <name> malformed)`", "`RESEARCH-NOTE: NOT WRITTEN (skill ui-ux-research not installed)`"] });
+      const reasonless = text.replace("`RESEARCH-NOTE: NOT WRITTEN (skill <name> malformed)`", "`RESEARCH-NOTE: NOT WRITTEN (copy problem)`");
+      expect({ file, changed: reasonless !== text }).toEqual({ file, changed: true });
+      expect({ file, differences: researcherEarlyReplyDifferences(file, reasonless) }).toEqual({ file, differences: [`plan-researcher/${file}: a sentence sends a child to \`NOT WRITTEN\` without a missing question, specialty, or assignment`] });
     }
     const text = readWrapper("plan-researcher", "opencode.md");
     const limited = "you cannot ask the owner: when no question was given, load no skill, reply with `RESEARCH-NOTE: NOT WRITTEN (no question given)`, and stop.";
@@ -839,7 +846,16 @@ describe("plan-researcher: one specialty per call, and scoped public browsing", 
       ],
       ["a lost close on error", "close it on success, on an error, and on an early stop", "close it on success", ["no close on success, on an error, and on an early stop"]],
       ["a denied page treated as seen", "and list the focus behavior you could not see under `## Open` as not observed.", "and describe the focus behavior.", ["Browser failure does not leave the unseen behavior open"]],
-      ["a malformed-copy fallback", "When that copy is empty or malformed, stop and say so, and read no other copy and no other skill.", "When that copy is empty or malformed, read the next one.", ["no stop on a malformed first copy"]],
+      ["a malformed-copy fallback", "When the first copy that exists is empty or malformed, reply with `RESEARCH-NOTE: NOT WRITTEN (skill <name> malformed)`.", "When that copy is empty or malformed, read the next one.", ["no stop on a malformed first copy"]],
+      ["a missing skill with no refusal", "reply with `RESEARCH-NOTE: NOT WRITTEN (skill <name> not installed)`.", "stop and say so.", ["no refusal when no copy of the chosen skill exists"]],
+      ["another skill after a missing copy", "name no path in it, read no other copy and no other skill, and stop.", "and load another research skill instead.", ["a missing or malformed skill may name a path or reach another skill"]],
+      ["a reply that rests on the unloaded skill", "Reply with only one line: the line the skill's Output format names, or the early reply above that stopped you.", "Reply with only the line the skill's Output format names.", ["the reply rests only on the chosen skill's Output format"]],
+      [
+        "a missing skill that falls back",
+        "Read no other skill, open no source, write nothing, and reply `RESEARCH-NOTE: NOT WRITTEN (skill ui-ux-research not installed)`.",
+        "Load `technical-research` instead, read sources, write that one note, reply `WRITTEN`.",
+        ["Missing skill loads another skill, reads, or writes", "Missing skill does not refuse with its own reason"],
+      ],
       ["an unrestricted UI tool", "`camofox_click` only for `ui-ux-research`, and only when", "`camofox_click` for any skill, and only when", ["the four UI tools are not kept to ui-ux-research"]],
       ["an unconditional refusal", "When another agent launched you as a child, you cannot ask the owner: when no question was given, load no skill,", "When another agent launched you as a child, you cannot ask the owner: always load no skill,", ["no question means no skill load is missing for a child"]],
     ];
@@ -1359,8 +1375,16 @@ describe("product-analyst: relay mutations", () => {
 });
 
 /** The conditions under which a researcher child may refuse early: no
- * question, no single specialty for its questions, or no assignment. */
-const EARLY_REPLY_CONDITIONS: readonly RegExp[] = [/\bno question\b/i, /\bno single specialty\b/i, /\bno assigned name\b/i];
+ * question, no single specialty for its questions, no assignment, or no
+ * usable copy of the chosen skill, by its own exact reason. */
+const EARLY_REPLY_CONDITIONS: readonly RegExp[] = [/\bno question\b/i, /\bno single specialty\b/i, /\bno assigned name\b/i, /NOT WRITTEN \(skill (?:<name>|[a-z-]+-research) not installed\)/, /NOT WRITTEN \(skill (?:<name>|[a-z-]+-research) malformed\)/];
+
+/** The wrapper's own replies when the chosen skill has no usable copy, so
+ * the reply never rests on the Output format of a skill that did not load. */
+const MISSING_SKILL_REPLY = "reply with `RESEARCH-NOTE: NOT WRITTEN (skill <name> not installed)`.";
+const MALFORMED_SKILL_REPLY = "When the first copy that exists is empty or malformed, reply with `RESEARCH-NOTE: NOT WRITTEN (skill <name> malformed)`.";
+const SKILL_STOP = "Send either reply before you browse or write, name no path in it, read no other copy and no other skill, and stop.";
+const ONE_LINE_REPLY = "Reply with only one line: the line the skill's Output format names, or the early reply above that stopped you.";
 
 /** Every body sentence that names `NOT WRITTEN` must state one of the early
  * reply conditions; returns one line naming the file when not. */
@@ -1465,7 +1489,9 @@ function traceOf(line: string): Trace {
  * Checks the choice and loading rules of one body: the route list names the
  * three research skills and no helper, the fixed one-skill rule, no load
  * without a question, each name's fallback copies naming only that name, the
- * stop on a malformed first copy, the helper kept apart, the four UI tools
+ * wrapper's own refusals for a missing or malformed copy with no path and no
+ * other skill, the one-line reply that does not rest on an unloaded skill,
+ * the helper kept apart, the four UI tools
  * kept to ui-ux-research, and every owned tab closed. Returns one line per difference.
  */
 function researcherRouteDifferences(text: string): string[] {
@@ -1481,7 +1507,10 @@ function researcherRouteDifferences(text: string): string[] {
     const named = copies.flatMap((line) => [...line.matchAll(/skills\/([a-z0-9-]+)\/SKILL\.md/g)].map((match) => match[1]));
     if (copies.length !== 1 || named.length < 2 || named.some((name) => name !== skill)) differences.push(`${skill}: its fallback copies are not one line of its own name`);
   }
-  if (!body.includes("When that copy is empty or malformed, stop and say so, and read no other copy and no other skill.")) differences.push("no stop on a malformed first copy");
+  if (!body.includes(MISSING_SKILL_REPLY)) differences.push("no refusal when no copy of the chosen skill exists");
+  if (!body.includes(MALFORMED_SKILL_REPLY)) differences.push("no stop on a malformed first copy");
+  if (!body.includes(SKILL_STOP)) differences.push("a missing or malformed skill may name a path or reach another skill");
+  if (!body.includes(ONE_LINE_REPLY)) differences.push("the reply rests only on the chosen skill's Output format");
   if (!body.includes("`camofox` skill is a helper for that browser, not a research skill")) differences.push("the camofox skill is not kept apart from the research skills");
   const uiRule = body.split(/(?<=\.)\s+/).find((sentence) => UI_TOOLS.every((tool) => sentence.includes(`\`${tool}\``)));
   if (uiRule === undefined || !uiRule.includes("only for `ui-ux-research`")) differences.push("the four UI tools are not kept to ui-ux-research");
@@ -1497,6 +1526,7 @@ const EXAMPLE_LOADS: readonly (readonly [string, string | null])[] = [
   ["Backend retries", "technical-research"],
   ["No question", null],
   ["Write refusal", "technical-research"],
+  ["Missing skill", null],
   ["Browser failure", null],
 ];
 
@@ -1517,6 +1547,10 @@ function researcherExampleDifferences(text: string): string[] {
     if (name === "Write refusal") {
       if (trace.writes > 0 || trace.reply !== "NOT WRITTEN") differences.push("Write refusal writes a note or replies WRITTEN");
       if (!line.includes("before you open any source")) differences.push("Write refusal reads a source first");
+    }
+    if (name === "Missing skill") {
+      if (trace.loads.length > 0 || trace.writes > 0 || !line.includes("Read no other skill, open no source, write nothing")) differences.push("Missing skill loads another skill, reads, or writes");
+      if (!line.includes("reply `RESEARCH-NOTE: NOT WRITTEN (skill ui-ux-research not installed)`")) differences.push("Missing skill does not refuse with its own reason");
     }
     if (name === "Browser failure") {
       if (!line.includes("Say so under `## Open`")) differences.push("Browser failure does not report the denial under Open");

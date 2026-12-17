@@ -54,7 +54,7 @@ function writeWrapper(agentsDir: string, persona: string, tools: Tool[]): void {
 
 const RESEARCH_SKILLS = ["idea-research", "technical-research", "ui-ux-research"] as const;
 
-/** One route line per research skill with its three paths in order, no other path, and the malformed-copy stop. */
+/** One route line per research skill with its three paths in order, no other path, and the refusals for no copy and a malformed first copy. */
 function researcherGrokDifferences(body: string): string[] {
   const differences: string[] = [];
   const triple = (skill: string) => [".agents", ".cursor", ".grok"].map((dir) => `\`${dir}/skills/${skill}/SKILL.md\``);
@@ -65,7 +65,9 @@ function researcherGrokDifferences(body: string): string[] {
   }
   const named = [...body.matchAll(/`[^`\s]*skills\/[a-z0-9-]+\/SKILL\.md`/g)].map((m) => m[0]);
   if (named.join(" ") !== RESEARCH_SKILLS.flatMap(triple).join(" ")) differences.push("the named paths differ from the three triples");
-  if (!body.includes("When that copy is empty or malformed, stop and say so, and read no other copy and no other skill.")) differences.push("no stop on a malformed first copy");
+  if (!body.includes("When none of its three paths exists, reply with `RESEARCH-NOTE: NOT WRITTEN (skill <name> not installed)`.")) differences.push("no refusal when none of the three paths exists");
+  if (!body.includes("When the first copy that exists is empty or malformed, reply with `RESEARCH-NOTE: NOT WRITTEN (skill <name> malformed)`.")) differences.push("no stop on a malformed first copy");
+  if (!body.includes("Send either reply before you browse or write, name no path in it, read no other copy and no other skill, and stop.")) differences.push("a missing or malformed copy may name a path or reach another skill");
   return differences;
 }
 
@@ -502,7 +504,9 @@ describe("agent-install.sh grok-build and the deprecated cursor name", () => {
       ],
       ["a missing location", ", `.cursor/skills/idea-research/SKILL.md`, then", ", then", ["idea-research: the route line does not list its three paths in order", "the named paths differ from the three triples"]],
       ["a caller path", "`.grok/skills/technical-research/SKILL.md`.", "`.grok/skills/technical-research/SKILL.md`, or the path the caller gives.", ["technical-research: the route line does not list its three paths in order"]],
-      ["a fallback after a malformed copy", "When that copy is empty or malformed, stop and say so, and read no other copy and no other skill.", "When that copy is empty or malformed, read the next one.", ["no stop on a malformed first copy"]],
+      ["a fallback after a malformed copy", "When the first copy that exists is empty or malformed, reply with `RESEARCH-NOTE: NOT WRITTEN (skill <name> malformed)`.", "When that copy is empty or malformed, read the next one.", ["no stop on a malformed first copy"]],
+      ["no refusal when every path is missing", "When none of its three paths exists, reply with `RESEARCH-NOTE: NOT WRITTEN (skill <name> not installed)`.", "When none of its three paths exists, read another research skill.", ["no refusal when none of the three paths exists"]],
+      ["a path in the refusal", "name no path in it, read no other copy", "name the paths you tried, read no other copy", ["a missing or malformed copy may name a path or reach another skill"]],
     ];
     for (const [what, from, to, expected] of cases) {
       const copy = body.replace(from, to);
