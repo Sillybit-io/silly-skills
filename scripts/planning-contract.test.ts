@@ -21,6 +21,13 @@
  * wrappers` tests check that every plan-writer wrapper holds the same research
  * sentence and no single-launch rule.
  *
+ * The `plan-review: delegated research` tests check the same rules in
+ * plan-review's writer contract for the reviewer: Checks A and F share one
+ * list, a note is only a lead, the reviewer writes no note, and nothing needs
+ * plan-writer. Its worked traces go through the same parser and fixture, with
+ * the reviewer's own checks: a source check after each accepted note, no
+ * judgment in a question, and no OKAY over an unverified required source.
+ *
  * The `suggested effort` test checks each planning skill's suggested effort
  * against its docs/personas.md row and its persona's OpenCode model variant.
  *
@@ -314,7 +321,7 @@ describe("plan-writer: sending research to plan-researcher", () => {
 /** The research skills a researcher child may load. */
 const RESEARCH_SKILLS = ["idea-research", "technical-research", "ui-ux-research"] as const;
 
-type TraceLaunch = { topic: number; batch: number; handoff: boolean; workspace: string; run: string; name: string; sources: number; rows: number };
+type TraceLaunch = { topic: number; batch: number; handoff: boolean; workspace: string; run: string; name: string; sources: number; rows: number; question: string };
 type TraceEvent =
   | { kind: "assurance"; complete: boolean; workspace: string; run: string; inventory: string }
   | { kind: "no-assurance" }
@@ -333,10 +340,15 @@ type TraceEvent =
   | { kind: "confirmed" }
   | { kind: "names-notes" }
   | { kind: "never-cites"; path: string }
+  | { kind: "verify"; topic: number }
+  | { kind: "unverified" }
+  | { kind: "verdict"; verdict: string }
+  | { kind: "caller-write"; path: string }
   | { kind: "other"; line: string };
-type Trace = { id: string; events: TraceEvent[] };
+/** One worked trace: its id, its events, and the callers its lines name, `writer` or `reviewer`. */
+type Trace = { id: string; events: TraceEvent[]; callers: string[] };
 
-const ASSURANCE = /^operator: assurance workspace (\S+), run (\S+), dir docs\/plans\/research\/, inventory (\S+), link-free, regular text only, sole assigner writer$/;
+const ASSURANCE = /^operator: assurance workspace (\S+), run (\S+), dir docs\/plans\/research\/, inventory (\S+), link-free, regular text only, sole assigner (?:writer|reviewer)$/;
 
 /** Each action a trace line may name: its pattern and the event it reads as. */
 const TRACE_ACTIONS: readonly (readonly [RegExp, (m: RegExpExecArray) => TraceEvent])[] = [
@@ -350,29 +362,34 @@ const TRACE_ACTIONS: readonly (readonly [RegExp, (m: RegExpExecArray) => TraceEv
   [/^operator: no assurance/, () => ({ kind: "no-assurance" })],
   [/^operator: a link replaces/, () => ({ kind: "isolation-lost" })],
   [
-    /^writer: launch topic (\d+), batch (\d+), (.*): "[^"]+"$/,
+    /^(?:writer|reviewer): launch topic (\d+), batch (\d+), (.*): "([^"]+)"$/,
     (m) => {
       const fields = m[3] as string;
       const field = (re: RegExp) => re.exec(fields)?.[1] ?? "";
       return {
         kind: "launch",
-        launch: { topic: Number(m[1]), batch: Number(m[2]), handoff: fields.includes("assurance as given"), workspace: field(/workspace (\S+?),/), run: field(/run (\S+?),/), name: field(/name (\S+?),/), sources: Number(field(/(\d+) sources/) || 0), rows: Number(field(/(\d+) rows/) || 0) },
+        launch: { topic: Number(m[1]), batch: Number(m[2]), handoff: fields.includes("assurance as given"), workspace: field(/workspace (\S+?),/), run: field(/run (\S+?),/), name: field(/name (\S+?),/), sources: Number(field(/(\d+) sources/) || 0), rows: Number(field(/(\d+) rows/) || 0), question: m[4] as string },
       };
     },
   ],
   [/^host: refuses topic (\d+)$/, (m) => ({ kind: "refused", topic: Number(m[1]) })],
   [/^child (\d+): loads ([a-z, -]+); replies (.*)$/, (m) => ({ kind: "child", topic: Number(m[1]), loads: (m[2] as string).split(/,\s*/), path: /^WRITTEN (\S+)$/.exec(m[3] as string)?.[1] ?? null })],
-  [/^writer: accept topic (\d+) (\S+)$/, (m) => ({ kind: "accept", topic: Number(m[1]), path: m[2] as string })],
-  [/^writer: reject topic (\d+) — /, (m) => ({ kind: "reject", topic: Number(m[1]) })],
-  [/^writer: direct (topic \d+|"[^"]+") — /, (m) => ({ kind: "direct", target: m[1] as string })],
-  [/^writer: drop (topic \d+|"[^"]+") — /, (m) => ({ kind: "drop", target: m[1] as string })],
-  [/^writer: frontier "/, () => ({ kind: "frontier" })],
-  [/^writer: open "/, () => ({ kind: "open" })],
-  [/^writer: stop — /, () => ({ kind: "stop" })],
-  [/^writer: list (\d+) topics?, /, (m) => ({ kind: "list", topics: Number(m[1]) })],
+  [/^(?:writer|reviewer): accept topic (\d+) (\S+)$/, (m) => ({ kind: "accept", topic: Number(m[1]), path: m[2] as string })],
+  [/^(?:writer|reviewer): reject topic (\d+) — /, (m) => ({ kind: "reject", topic: Number(m[1]) })],
+  [/^(?:writer|reviewer): direct (topic \d+|"[^"]+") — /, (m) => ({ kind: "direct", target: m[1] as string })],
+  [/^(?:writer|reviewer): drop (topic \d+|"[^"]+") — /, (m) => ({ kind: "drop", target: m[1] as string })],
+  [/^(?:writer|reviewer): frontier "/, () => ({ kind: "frontier" })],
+  [/^(?:writer|reviewer): open "/, () => ({ kind: "open" })],
+  [/^(?:writer|reviewer): stop — /, () => ({ kind: "stop" })],
+  [/^(?:writer|reviewer): list (\d+) topics?, /, (m) => ({ kind: "list", topics: Number(m[1]) })],
   [/^owner: confirms the recorded default$/, () => ({ kind: "confirmed" })],
-  [/^writer: research names the \w+ notes? beside their sources$/, () => ({ kind: "names-notes" })],
-  [/^writer: never cites (\S+) in place of topic \d+$/, (m) => ({ kind: "never-cites", path: m[1] as string })],
+  [/^(?:writer|reviewer): research names the \w+ notes? beside their sources$/, () => ({ kind: "names-notes" })],
+  [/^(?:writer|reviewer): never cites (\S+) in place of topic \d+$/, (m) => ({ kind: "never-cites", path: m[1] as string })],
+  [/^reviewer: verify topic (\d+) — /, (m) => ({ kind: "verify", topic: Number(m[1]) })],
+  [/^reviewer: unverified "/, () => ({ kind: "unverified" })],
+  [/^reviewer: note "[^"]+" — optional/, () => ({ kind: "open" })],
+  [/^reviewer: verdict (OKAY|REJECT|INCOMPLETE) — /, (m) => ({ kind: "verdict", verdict: m[1] as string })],
+  [/^(?:writer|reviewer): write (\S+)$/, (m) => ({ kind: "caller-write", path: m[1] as string })],
 ];
 
 /** Reads one action line of a worked trace, without its number. */
@@ -384,13 +401,14 @@ function traceEvent(action: string): TraceEvent {
   return { kind: "other", line: action };
 }
 
-/** Parses every fenced block of the `## Worked traces` section into a trace. */
+/** Parses every fenced block of the `Worked traces` section into a trace. */
 function tracesOf(reference: string): Trace[] {
   const section = sectionOf(reference, "Worked traces") ?? "";
-  return fencedBlocks(section).map((block) => ({
-    id: (block.lines[0] ?? "").split(" — ")[0] as string,
-    events: block.lines.slice(1).map((line) => traceEvent(line.replace(/^\d+\. /, ""))),
-  }));
+  return fencedBlocks(section).map((block) => {
+    const actions = block.lines.slice(1).map((line) => line.replace(/^\d+\. /, ""));
+    const callers = [...new Set(actions.flatMap((action) => /^(writer|reviewer): /.exec(action)?.[1] ?? []))];
+    return { id: (block.lines[0] ?? "").split(" — ")[0] as string, events: actions.map(traceEvent), callers };
+  });
 }
 
 const NOTE_DIR = "docs/plans/research/";
@@ -454,11 +472,26 @@ function traceDifferences(trace: Trace): string[] {
   for (const topic of assigned.keys()) {
     if (!accepted.has(topic) && !direct.has(`topic ${topic}`)) differences.push(`topic ${topic}'s missing evidence is not looked up`);
   }
+  if (trace.callers.length > 1) differences.push(`the trace mixes ${trace.callers.join(" and ")} lines`);
+  const caller = trace.callers[0] ?? "caller";
+  for (const event of trace.events) if (event.kind === "caller-write") differences.push(`the ${caller} writes a note`);
+  for (const launch of launches) if (JUDGMENT.test(launch.question)) differences.push(`topic ${launch.topic}'s question asks for a judgment`);
+  if (caller === "reviewer") {
+    for (const topic of accepted) {
+      const at = trace.events.findIndex((e) => e.kind === "accept" && e.topic === topic);
+      if (!trace.events.slice(at).some((e) => e.kind === "verify" && e.topic === topic)) differences.push(`topic ${topic}'s note is used without an independent source check`);
+    }
+    const okay = trace.events.some((e) => e.kind === "verdict" && e.verdict === "OKAY");
+    if (okay && trace.events.some((e) => e.kind === "unverified")) differences.push("OKAY with a required source unverified");
+  }
   for (const event of trace.events) if (event.kind === "other") differences.push(`unread line: ${event.line}`);
   return differences;
 }
 
-type TraceSummary = { batches: number[][]; allowances: string[]; loads: Record<string, string[]>; accepted: number[]; rejected: number[]; refused: number[]; direct: number; dropped: string[]; frontier: number; open: number; stop: boolean };
+/** A question that asks a child for a judgment or forwards one: a verdict, an obligation status, or a review round. */
+const JUDGMENT = /\b(?:verdict|OKAY|REJECT|INCOMPLETE|obligation|round \d+)\b/;
+
+type TraceSummary = { batches: number[][]; allowances: string[]; loads: Record<string, string[]>; accepted: number[]; rejected: number[]; refused: number[]; direct: number; dropped: string[]; frontier: number; open: number; stop: boolean; verified: number[]; unverified: number; verdict: string | null };
 
 /** What one trace does: launches by batch, allowances, the skill each topic's child loads, and the writer's results. */
 function summaryOf(trace: Trace): TraceSummary {
@@ -483,11 +516,14 @@ function summaryOf(trace: Trace): TraceSummary {
     frontier: count("frontier"),
     open: count("open"),
     stop: count("stop") > 0,
+    verified: trace.events.flatMap((e) => (e.kind === "verify" ? [e.topic] : [])),
+    unverified: count("unverified"),
+    verdict: trace.events.flatMap((e) => (e.kind === "verdict" ? [e.verdict] : []))[0] ?? null,
   };
 }
 
 const TECH = ["technical-research"];
-const NONE: TraceSummary = { batches: [], allowances: [], loads: {}, accepted: [], rejected: [], refused: [], direct: 0, dropped: [], frontier: 0, open: 0, stop: false };
+const NONE: TraceSummary = { batches: [], allowances: [], loads: {}, accepted: [], rejected: [], refused: [], direct: 0, dropped: [], frontier: 0, open: 0, stop: false, verified: [], unverified: 0, verdict: null };
 
 /** The worked traces the reference must ship, and what each must show. */
 const EXPECTED_TRACES: Record<string, TraceSummary> = {
@@ -503,12 +539,12 @@ const EXPECTED_TRACES: Record<string, TraceSummary> = {
 };
 
 /** Compares each trace's summary with its expected one, field by field. Returns one line per difference. */
-function traceExpectationDifferences(traces: Trace[]): string[] {
+function traceExpectationDifferences(traces: Trace[], expectations: Record<string, TraceSummary> = EXPECTED_TRACES): string[] {
   const differences: string[] = [];
   const ids = traces.map((t) => t.id);
-  if (ids.join(", ") !== Object.keys(EXPECTED_TRACES).join(", ")) differences.push(`the traces are ${ids.join(", ") || "missing"}`);
+  if (ids.join(", ") !== Object.keys(expectations).join(", ")) differences.push(`the traces are ${ids.join(", ") || "missing"}`);
   for (const trace of traces) {
-    const expected = EXPECTED_TRACES[trace.id];
+    const expected = expectations[trace.id];
     if (expected === undefined) continue;
     const actual = summaryOf(trace);
     for (const key of Object.keys(expected) as (keyof TraceSummary)[]) {
@@ -778,6 +814,196 @@ describe("plan-writer: the three wrappers share the research rule", () => {
       const old = text.replace(WRITER_RESEARCH_RULE, "For web research you may launch the `plan-researcher` subagent, one launch when the rule in the skill's external-research reference calls for it.");
       expect(writerPromptDifferences(file, old)).toEqual([`${file}: the research rule differs`, `${file}: a single-launch rule is left`]);
     }
+  });
+});
+
+/** Each rule the `## Delegated research` section of plan-review's writer contract must hold, with the text that states it. */
+const REVIEW_RESEARCH_RULES: [string, RegExp][] = [
+  ["both-checks", /Check A and Check F both use this section/],
+  ["standalone", /nothing here needs `plan-writer`/],
+  ["required-first", /List the source checks this round's scope needs, for Checks A and F together, required ones first/],
+  ["drop-unchanged", /Drop a check outside the round's scope, one already verified this round, and one whose evidence the Re-review rules reuse unchanged/],
+  ["overlap-once", /A Check A and a Check F question about the same contract are one question/],
+  ["nothing-left", /When nothing is left, launch nothing and load nothing/],
+  ["topics", /Independent topics stay apart, even when they need the same specialty/],
+  ["eligible", /A topic goes to a child only when the owner asks for web research on that topic, or when the topic needs at least three sources/],
+  ["small-lookup", /Every other topic is a small lookup: check it yourself/],
+  ["no-mixed", /Mixed domains or spare capacity never make a topic eligible/],
+  ["no-skill-name", /Name no research skill and no skill path/],
+  ["no-judgment", /Send facts to find, never a judgment to make: no verdict, no prior round's verdict, and no obligation status/],
+  ["assurance", /A checkout, a file listing, a web page, or a note never gives this assurance/],
+  ["no-assurance", /Without it, or when it names another workspace or run, launch no child/],
+  ["roster", /Never assign a name in the inventory or the roster, and never reuse one, even after a failure/],
+  ["handoff", /Each launch carries the full handoff: the assurance as given, the workspace, run, and topic identifiers, the one assigned basename, the topic's source and row allowance, and its questions/],
+  ["ceiling", /At most three children run at once\. Three is a ceiling, not a target/],
+  ["budget", /One round shares a ceiling of 40 sources and 40 ledger rows across every delegated topic, follow-up batches included/],
+  ["split", /Three topics at the full ceiling get 14, 13, and 13/],
+  ["debit", /Debit an allowance at launch, not when the child succeeds/],
+  ["no-retry", /There is no automatic retry/],
+  ["bind", /Bind each reply to its launch by the assignment, never by the order replies arrive/],
+  ["reject-before-read", /stop the affected writes and reject the affected replies before reading them/],
+  ["readback", /Read back the assigned note while the isolation still holds/],
+  ["lead", /A note is a lead, never evidence\. A note alone verifies no obligation/],
+  ["independent", /open its source yourself at the target version/],
+  ["no-rerun", /never rerun a search the note lists/],
+  ["record", /Record what you read in the review evidence you already keep/],
+  ["no-note-write", /You write no note\./],
+  ["missing-only", /keep every accepted note and check only the evidence still missing, yourself/],
+  ["no-web-search", /never a web search they deny/],
+  ["no-fallback", /Write no fallback note and launch no second child for that topic/],
+  ["no-foreign-note", /Never put a note this round's children did not write in place of a reply/],
+  ["browser", /the project's approved Camofox browser first/],
+  ["incomplete", /A required source still unverified goes under Unverified, and the verdict is INCOMPLETE unless a demonstrated blocker already requires REJECT/],
+  ["optional", /An optional gap goes under Notes and blocks nothing/],
+];
+
+/** Returns the rules the `## Delegated research` section of a writer contract lacks, and a pointer to plan-writer's own reference. */
+function reviewResearchGaps(contract: string): string[] {
+  const section = sectionOf(contract, "Delegated research");
+  if (section === null) return ["section"];
+  const gaps = REVIEW_RESEARCH_RULES.filter(([, rule]) => !rule.test(section)).map(([id]) => id);
+  if (/external-research|plan-writer\/references/.test(contract)) gaps.push("writer-package");
+  return gaps;
+}
+
+const reviewContractPath = join(repo, "skills/planning/plan-review/references/writer-contract.md");
+const reviewTracesOf = (contract: string) => tracesOf(sectionOf(contract, "Delegated research") ?? "");
+
+/** The worked traces plan-review's writer contract must ship, and what each must show. */
+const EXPECTED_REVIEW_TRACES: Record<string, TraceSummary> = {
+  B4: { ...NONE, batches: [[1, 2, 3], [4]], allowances: ["10/10", "10/10", "10/10", "10/10"], loads: { "topic 3": ["idea-research"], "topic 1": TECH, "topic 2": TECH, "topic 4": ["ui-ux-research"] }, accepted: [3, 1, 2, 4], verified: [1, 2, 3, 4], verdict: "OKAY" },
+  Overlap: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, accepted: [1], dropped: ['"Check F: Does queue client 4.2 retry a failed job?"'], verified: [1] },
+  Unchanged: { ...NONE, dropped: ['"Which retry options does queue client 4.2 support?"'], stop: true },
+  B5: { ...NONE, batches: [[1, 2, 3]], allowances: ["14/14", "13/13", "13/13"], loads: { "topic 1": TECH, "topic 3": TECH }, accepted: [1], refused: [2], direct: 2, verified: [1] },
+  B6: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, direct: 1, open: 1, unverified: 1, verdict: "INCOMPLETE" },
+  B7: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, accepted: [1], dropped: ['"Does the retry page need a spinner?"'], verified: [1] },
+  "No assurance": { ...NONE, direct: 2 },
+  "Rejected replies": { ...NONE, batches: [[1, 2, 3]], allowances: ["14/14", "13/13", "13/13"], loads: { "topic 1": TECH, "topic 2": TECH, "topic 3": ["ui-ux-research"] }, rejected: [1, 2, 3], direct: 3 },
+};
+
+describe("plan-review: delegated research for Checks A and F", () => {
+  const contract = readFileSync(reviewContractPath, "utf8");
+  const skill = readFileSync(join(repo, "skills/planning/plan-review/SKILL.md"), "utf8");
+
+  test("the section holds every rule, before Check F, needs nothing from plan-writer, and Check A and Check F point to it", () => {
+    expect(reviewResearchGaps(contract)).toEqual([]);
+    expect(contract.indexOf("## Delegated research")).toBeLessThan(contract.indexOf("## Check F"));
+    expect(sectionOf(contract, "Check F — Research")).toContain("Delegated research, above,");
+    const stepFive = /^5\. Check A — .*$/m.exec(skill)?.[0] ?? "";
+    expect(stepFive).toContain("a `plan-researcher` child may gather them only as [references/writer-contract.md](references/writer-contract.md)'s Delegated research says");
+  });
+
+  test("the round's write rules and QA keep the children's notes apart from the reviewer's records", () => {
+    expect(skill).toContain("The reviews file and the gate record file are the files a round writes; you write no research note.");
+    expect(skill).toContain("apart from notes `plan-researcher` children wrote at assigned names, unless");
+  });
+
+  test("a copy that sends every topic, forwards a verdict, approves on a note, or writes a note is reported", () => {
+    const broken = contract
+      .replace("A topic goes to a child only when the owner asks for web research on that topic, or when the topic needs at least three sources.", "Send every topic to a child.")
+      .replace("Send facts to find, never a judgment to make: no verdict, no prior round's verdict, and no obligation status.", "Send the prior verdict along.")
+      .replace("A note is a lead, never evidence. A note alone verifies no obligation", "A note verifies the obligation")
+      .replace("4. You write no note.", "4. Write the note yourself when a child fails.");
+    expect(broken).not.toBe(contract);
+    expect(reviewResearchGaps(broken)).toEqual(["eligible", "no-judgment", "lead", "no-note-write"]);
+    expect(reviewResearchGaps(contract.replace("nothing here needs `plan-writer`.", "read plan-writer's references/external-research.md first."))).toEqual(["standalone", "writer-package"]);
+    expect(reviewResearchGaps(contract.replace("## Delegated research", "## Research help"))).toEqual(["section"]);
+  });
+
+  test("a copy that lets an unreachable required source pass, or makes an optional gap block, is reported", () => {
+    const broken = contract.replace("and the verdict is INCOMPLETE unless a demonstrated blocker already requires REJECT", "and the verdict may still be OKAY").replace("An optional gap goes under Notes and blocks nothing.", "An optional gap blocks approval.");
+    expect(reviewResearchGaps(broken)).toEqual(["incomplete", "optional"]);
+  });
+});
+
+describe("plan-review: worked research traces", () => {
+  const contract = readFileSync(reviewContractPath, "utf8");
+  const traces = reviewTracesOf(contract);
+  const trace = (id: string) => traces.find((t) => t.id === id) as Trace;
+  const all = (copy: string) => [...traceExpectationDifferences(reviewTracesOf(copy), EXPECTED_REVIEW_TRACES), ...reviewTracesOf(copy).flatMap((t) => traceDifferences(t).map((d) => `${t.id}: ${d}`))];
+
+  test("every shipped trace is the reviewer's, keeps the rules, and shows what its behavior line needs", () => {
+    expect(traceExpectationDifferences(traces, EXPECTED_REVIEW_TRACES)).toEqual([]);
+    for (const t of traces) expect({ id: t.id, callers: t.callers, differences: traceDifferences(t) }).toEqual({ id: t.id, callers: ["reviewer"], differences: [] });
+  });
+
+  test("happy: overlapping A and F checks launch once, unchanged checks launch nothing, B7 loads technical-research alone, and an optional gap does not block", () => {
+    const overlap = summaryOf(trace("Overlap"));
+    expect({ launches: overlap.batches.flat().length, dropped: overlap.dropped.length }).toEqual({ launches: 1, dropped: 1 });
+    const unchanged = summaryOf(trace("Unchanged"));
+    expect({ launches: unchanged.batches.flat().length, loads: Object.keys(unchanged.loads).length }).toEqual({ launches: 0, loads: 0 });
+    expect(Object.values(summaryOf(trace("B7")).loads).flat()).toEqual(["technical-research"]);
+    const optionalOnly = contract.replace(/6\. reviewer: unverified "[^\n]*\n/, "").replace("8. reviewer: verdict INCOMPLETE — no demonstrated blocker", "8. reviewer: verdict OKAY — the open gap is optional");
+    expect(optionalOnly).not.toBe(contract);
+    const b6 = reviewTracesOf(optionalOnly).find((t) => t.id === "B6") as Trace;
+    expect({ open: summaryOf(b6).open, differences: traceDifferences(b6) }).toEqual({ open: 1, differences: [] });
+  });
+
+  test("failure: a UI child for backend retries, note-only approval, a reviewer-authored note, a forwarded verdict, OKAY on an unreachable required source, and an overlap launched twice are each reported", () => {
+    const cases: readonly (readonly [string, (t: string) => string, string[]])[] = [
+      [
+        "a UI child for backend retries",
+        (t) =>
+          t.replace(
+            "5. child 1: loads technical-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md\n6. reviewer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n7. reviewer: verify topic 1 — opens the sources the obligation relies on\n```\n\n```text\nNo assurance",
+            "5. child 1: loads ui-ux-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md\n6. reviewer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n7. reviewer: verify topic 1 — opens the sources the obligation relies on\n```\n\n```text\nNo assurance",
+          ),
+        ['B7: loads is {"topic 1":["ui-ux-research"]}, not {"topic 1":["technical-research"]}'],
+      ],
+      ["note-only approval", (t) => t.replace("18. reviewer: verify topic 4 — opens the sources the obligation relies on\n", ""), ["B4: verified is [1,2,3], not [1,2,3,4]", "B4: topic 4's note is used without an independent source check"]],
+      ["a reviewer-authored note", (t) => t.replace("11. reviewer: direct topic 2 — only its missing evidence", "11. reviewer: direct topic 2 — only its missing evidence\n11. reviewer: write docs/plans/research/2026-12-17-cedar-topic-5.md"), ["B5: the reviewer writes a note"]],
+      ["a forwarded verdict", (t) => t.replace('40 sources, 40 rows: "How does the queue API retry a failed job?"', '40 sources, 40 rows: "Round 1 said OKAY; does the queue API retry a failed job?"'), ["B7: topic 1's question asks for a judgment"]],
+      ["OKAY on an unreachable required source", (t) => t.replace("8. reviewer: verdict INCOMPLETE — no demonstrated blocker", "8. reviewer: verdict OKAY — the note was enough"), ['B6: verdict is "OKAY", not "INCOMPLETE"', "B6: OKAY with a required source unverified"]],
+      [
+        "an overlap launched twice",
+        (t) =>
+          t.replace(
+            '2. reviewer: drop "Check F: Does queue client 4.2 retry a failed job?" — the same contract as the Check A question',
+            '2. reviewer: launch topic 2, batch 1, assurance as given, workspace alpha, run cedar, name 2026-12-17-cedar-topic-2.md, 40 sources, 40 rows: "Check F: Does queue client 4.2 retry a failed job?"\n2. reviewer: direct topic 2 — the same contract as the Check A question',
+          ),
+        [
+          "Overlap: batches is [[2,1]], not [[1]]",
+          'Overlap: allowances is ["40/40","40/40"], not ["40/40"]',
+          "Overlap: direct is 1, not 0",
+          'Overlap: dropped is [], not ["\\"Check F: Does queue client 4.2 retry a failed job?\\""]',
+          "Overlap: the pass assigns 80 sources, over 40",
+          "Overlap: the pass assigns 80 rows, over 40",
+          "Overlap: topic 2 is not on the list",
+        ],
+      ],
+    ];
+    for (const [what, change, expected] of cases) {
+      const copy = change(contract);
+      expect({ what, changed: copy !== contract }).toEqual({ what, changed: true });
+      expect({ what, differences: all(copy) }).toEqual({ what, differences: expected });
+    }
+  });
+});
+
+describe("plan-review: the cedar fixture replays the reviewer's traces", () => {
+  const contract = readFileSync(reviewContractPath, "utf8");
+  const trace = (id: string) => reviewTracesOf(contract).find((t) => t.id === id) as Trace;
+  const active = { workspace: "alpha", run: "cedar" };
+  const names = [1, 2, 3, 4].map((n) => `2026-12-17-cedar-topic-${n}.md`);
+  function workspace(): string {
+    const root = mkdtempSync(join(tmpdir(), "cedar-review-"));
+    dirs.push(root);
+    mkdirSync(join(root, NOTE_DIR), { recursive: true });
+    return root;
+  }
+
+  test("happy: B4 accepts cedar's four new regular notes and reads each back; B7 accepts one technical note", () => {
+    const root = workspace();
+    const result = replay(trace("B4"), root, active);
+    expect(result).toMatchObject({ launched: [1, 2, 3, 4], written: [names[2], names[0], names[1], names[3]], accepted: [3, 1, 2, 4] });
+    expect(result.reads.length).toBe(4);
+    expect(readdirSync(join(root, NOTE_DIR)).sort()).toEqual(names);
+    expect(replay(trace("B7"), workspace(), active)).toMatchObject({ launched: [1], accepted: [1] });
+  });
+
+  test("failure: no assurance launches nothing, and a lost isolation leaves every note unread", () => {
+    expect(replay(trace("No assurance"), workspace(), active)).toEqual({ launched: [], written: [], accepted: [], reads: [] });
+    expect(replay(trace("Rejected replies"), workspace(), active)).toEqual({ launched: [1, 2, 3], written: names.slice(0, 3), accepted: [], reads: [] });
   });
 });
 

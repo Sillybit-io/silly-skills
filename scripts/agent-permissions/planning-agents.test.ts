@@ -37,7 +37,7 @@ const EXPECTED_MODE: Record<Persona, string> = {
 
 const EXPECTED_DELEGATES: Record<Persona, readonly string[]> = {
   "plan-writer": ["plan-scout", "plan-researcher"],
-  "plan-reviewer": ["plan-scout"],
+  "plan-reviewer": ["plan-scout", "plan-researcher"],
   "plan-scout": [],
   "plan-builder": ["plan-builder", "plan-result-reviewer", "plan-writer", "plan-reviewer"],
   "plan-loop": ["plan-writer", "plan-reviewer"],
@@ -48,8 +48,8 @@ const EXPECTED_DELEGATES: Record<Persona, readonly string[]> = {
 // the exact set of agents it may launch. The six planning rows are the
 // fixtures above; bugfix-loop launches only bug-fixer and bug-fix-reviewer;
 // bug-fixer, bug-fix-reviewer, quality-engineer, tech-writer, ui-engineer,
-// plan-researcher, and product-analyst launch no agent, and only
-// plan-writer's row launches plan-researcher.
+// plan-researcher, and product-analyst launch no agent, and only the
+// plan-writer and plan-reviewer rows launch plan-researcher.
 type LaunchRow = { mode: string; launches: readonly string[] };
 
 const LAUNCH_TABLE: ReadonlyMap<string, LaunchRow> = new Map<string, LaunchRow>([
@@ -710,21 +710,29 @@ describe("plan-researcher: web reading and one note under docs/plans/research/",
     }
   });
 
-  test("plan-writer may launch plan-researcher, and a copy where plan-reviewer may is reported by the launch table check", () => {
-    expect(launchTableDifferences(agentsRoot, "plan-writer", "launch")).toEqual([]);
-    expect(launchTableDifferences(agentsRoot, "plan-reviewer", "launch")).toEqual([]);
+  test("plan-writer and plan-reviewer may launch plan-researcher, and a copy where plan-reviewer may not, or plan-result-reviewer may, is reported by the launch table check", () => {
+    for (const persona of ["plan-writer", "plan-reviewer", "plan-result-reviewer"]) {
+      expect({ persona, differences: launchTableDifferences(agentsRoot, persona, "launch") }).toEqual({ persona, differences: [] });
+    }
     const root = mkdtempSync(join(tmpdir(), "planning-agents-researcher-"));
     try {
       for (const persona of listAgentDirs(agentsRoot)) {
         cpSync(join(agentsRoot, persona), join(root, persona), { recursive: true });
       }
-      const path = join(root, "plan-reviewer", "opencode.md");
-      const text = readFileSync(path, "utf8");
+      const researcherRule = '  - action: subagent\n    resource: "plan-researcher"\n    effect: allow\n';
       const scoutRule = '  - action: subagent\n    resource: "plan-scout"\n    effect: allow\n';
-      const changed = text.replace(scoutRule, `${scoutRule}  - action: subagent\n    resource: "plan-researcher"\n    effect: allow\n`);
-      expect(changed).not.toBe(text);
-      writeFileSync(path, changed);
-      expect(launchTableDifferences(root, "plan-reviewer", "launch")).toEqual(["plan-reviewer: subagent plan-researcher is allow, not deny"]);
+      const reviewer = join(root, "plan-reviewer", "opencode.md");
+      const reviewerText = readFileSync(reviewer, "utf8");
+      const withoutResearcher = reviewerText.replace(researcherRule, "");
+      expect(withoutResearcher).not.toBe(reviewerText);
+      writeFileSync(reviewer, withoutResearcher);
+      expect(launchTableDifferences(root, "plan-reviewer", "launch")).toEqual(["plan-reviewer: subagent plan-researcher is deny, not allow"]);
+      const result = join(root, "plan-result-reviewer", "opencode.md");
+      const resultText = readFileSync(result, "utf8");
+      const withResearcher = resultText.replace(scoutRule, `${scoutRule}${researcherRule}`);
+      expect(withResearcher).not.toBe(resultText);
+      writeFileSync(result, withResearcher);
+      expect(launchTableDifferences(root, "plan-result-reviewer", "launch")).toEqual(["plan-result-reviewer: subagent plan-researcher is allow, not deny"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -857,6 +865,88 @@ describe("plan-researcher: one specialty per call, and scoped public browsing", 
     const claude = readWrapper("plan-researcher", "claude-code.md");
     expect(claude).toContain("`mcp__camofox__camofox_create_tab`");
     expect(claude).toContain("Never add the whole server, a cookie or script tool, or Bash.");
+  });
+});
+
+/** The shell commands plan-reviewer's OpenCode rules allow without asking, in order. */
+const REVIEWER_SHELL_ALLOWS = ["git status*", "git diff*", "git log*", "git branch*", "git rev-parse*", "git ls-files*", "shasum -a 256 *", "bun */validate-plan.ts *", "bun */stamp-evidence.ts *"];
+
+/**
+ * Checks that plan-reviewer's OpenCode rules add only the researcher launch:
+ * both launches allowed, its two skills and nothing else, no web search, no
+ * browser tool or Code Mode grant of its own, edits under docs/plans/ alone, and the same
+ * read-only shell allows. Returns one line per difference.
+ */
+function reviewerGrantDifferences(rules: readonly Rule[]): string[] {
+  const differences: string[] = [];
+  const expectEffect = (action: string, resource: string, wanted: string) => {
+    const actual = effect(rules, action, resource);
+    if (actual !== wanted) differences.push(`${action} ${resource} is ${actual}, not ${wanted}`);
+  };
+  for (const agent of ["plan-scout", "plan-researcher"]) expectEffect("subagent", agent, "allow");
+  for (const skill of ["plan-review", "plan-writer"]) expectEffect("skill", skill, "allow");
+  for (const skill of [...RESEARCH_SKILLS, BROWSER_HELPER, "plan-builder"]) expectEffect("skill", skill, "deny");
+  expectEffect("websearch", "*", "deny");
+  // The reviewer keeps the base policy for other tools, so the check is that
+  // its own rules grant no browser tool and no Code Mode.
+  for (const rule of rules) {
+    if (rule.effect !== "deny" && (patternMatches(rule.action, "execute") || QUALIFIED_TOOLS.some((tool) => patternMatches(rule.action, tool)))) differences.push(`a rule grants ${rule.action} ${rule.resource}`);
+  }
+  const edits = rules.filter((rule) => rule.effect !== "deny" && patternMatches(rule.action, "edit")).map((rule) => `${rule.action} ${rule.resource} ${rule.effect}`);
+  if (edits.join("; ") !== "edit docs/plans/* allow") differences.push(`edit grants are ${edits.join("; ") || "none"}, not edit docs/plans/* allow`);
+  const shells = rules.filter((rule) => rule.action === "shell" && rule.effect === "allow").map((rule) => rule.resource);
+  if (shells.join(", ") !== REVIEWER_SHELL_ALLOWS.join(", ")) differences.push(`shell allows are ${shells.join(", ")}`);
+  return differences;
+}
+
+/** The research sentence every plan-reviewer wrapper holds word for word. */
+const REVIEWER_RESEARCH_RULE =
+  "For source checks you may launch the `plan-researcher` subagent only as the skill's writer-contract reference says: one outstanding topic per launch, at most three at once, only with the operator's trusted workspace assurance and a note name you assigned, and never for a settled, unchanged, or small check. Send it questions, never a verdict or a judgment. Accept only the note at the name you assigned to that topic, then open every source an obligation relies on yourself: a note alone verifies nothing. You write no research note. When a launch is refused or a note is not accepted, keep the accepted notes and check only the missing evidence yourself.";
+
+describe("plan-reviewer: one research launch and no other new grant", () => {
+  test("the OpenCode rules allow the researcher after the scout and add no skill, web search, browser tool, edit, or shell grant", () => {
+    const fm = frontmatterOf("plan-reviewer", "opencode.md");
+    expect(reviewerGrantDifferences(fm.permissions)).toEqual([]);
+    const order = fm.permissions.filter((r) => r.action === "subagent").map((r) => `${r.resource} ${r.effect}`);
+    expect(order).toEqual(["* deny", "plan-scout allow", "plan-researcher allow"]);
+  });
+
+  test("failure: a missing launch and each excessive grant are reported", () => {
+    const text = readWrapper("plan-reviewer", "opencode.md");
+    const grant = (action: string, resource = "*") => `  - action: ${action}\n    resource: "${resource}"\n    effect: allow\n`;
+    const researcherRule = grant("subagent", "plan-researcher");
+    const append = (extra: string) => (t: string) => t.replace(researcherRule, `${researcherRule}${extra}`);
+    const cases: readonly (readonly [string, (t: string) => string, string[]])[] = [
+      ["a missing researcher launch", (t) => t.replace(researcherRule, ""), ["subagent plan-researcher is deny, not allow"]],
+      ["a web search grant", append(grant("websearch")), ["websearch * is allow, not deny"]],
+      ["a research skill grant", append(grant("skill", "technical-research")), ["skill technical-research is allow, not deny"]],
+      ["a browser tool grant", append(grant("camofox_camofox_create_tab")), ["a rule grants camofox_camofox_create_tab *"]],
+      ["a Code Mode grant", append(grant("execute")), ["a rule grants execute *"]],
+      ["a wider edit grant", append(grant("edit", "docs/research/*")), ["edit grants are edit docs/plans/* allow; edit docs/research/* allow, not edit docs/plans/* allow"]],
+      ["a new shell allow", append(grant("shell", "curl *")), ["shell allows are git status*, git diff*, git log*, git branch*, git rev-parse*, git ls-files*, shasum -a 256 *, bun */validate-plan.ts *, bun */stamp-evidence.ts *, curl *"]],
+    ];
+    for (const [what, change, expected] of cases) {
+      const copy = change(text);
+      expect({ what, changed: copy !== text }).toEqual({ what, changed: true });
+      expect({ what, differences: reviewerGrantDifferences(rulesFromText(copy)) }).toEqual({ what, differences: expected });
+    }
+  });
+
+  test("every wrapper holds the same research rule; Claude Code names the launch and has no web search, and Grok Build checks sources itself at the depth limit", () => {
+    for (const file of AGENT_WRAPPERS) {
+      const text = readWrapper("plan-reviewer", file);
+      expect({ file, holds: text.includes(REVIEWER_RESEARCH_RULE) }).toEqual({ file, holds: true });
+      for (const cut of ["You write no research note. ", "a note alone verifies nothing", "never a verdict or a judgment", "at most three at once, "]) {
+        expect({ file, cut, holds: text.replace(cut, "").includes(REVIEWER_RESEARCH_RULE) }).toEqual({ file, cut, holds: false });
+      }
+    }
+    const claude = readWrapper("plan-reviewer", "claude-code.md");
+    expect(claude).toContain("and the `plan-researcher` subagent for source checks, and nothing else.");
+    expect(frontmatterOf("plan-reviewer", "claude-code.md").top.tools).toBe("Read, Grep, Glob, Edit, Write, WebFetch, Bash, Skill, Agent");
+    expect(readWrapper("plan-reviewer", "grok-build.md")).toContain("when you are already a child's child, search and check sources yourself.");
+    for (const file of AGENT_WRAPPERS) {
+      expect({ file, delegates: readWrapper("plan-result-reviewer", file).includes("`plan-researcher`") }).toEqual({ file, delegates: false });
+    }
   });
 });
 

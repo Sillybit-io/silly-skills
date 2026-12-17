@@ -59,7 +59,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | set up quality gates in a project | quality-engineer | the main session with the quality-gates skill, so it can ask about the table |
 | write or update a product overview | product-analyst | the main session with the extract-product-overview skill, or the product-analyst subagent, which asks its questions through the main session |
 
-The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. The main session that loads the `fix-bug` skill, or the `bugfix-loop` agent in OpenCode, launches `bug-fixer` and `bug-fix-reviewer`. You start `quality-engineer`, `product-analyst`, `tech-writer`, and `ui-engineer` yourself, as the install table above shows. `plan-writer` may start `plan-researcher` for a plan's web research, as [Planning flow](planning.md) says, and you can start it yourself when you want a research note; no other planning agent launches it. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
+The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. The main session that loads the `fix-bug` skill, or the `bugfix-loop` agent in OpenCode, launches `bug-fixer` and `bug-fix-reviewer`. You start `quality-engineer`, `product-analyst`, `tech-writer`, and `ui-engineer` yourself, as the install table above shows. `plan-writer` may start `plan-researcher` for a plan's web research, and `plan-reviewer` may start it to gather sources for a review's checks, as [Planning flow](planning.md) says. You can start it yourself when you want a research note. No other agent launches it: `plan-result-reviewer` never does. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
 
 "In the picker" means the OpenCode mode is `primary` or `all`. Claude Code and Grok Build have no mode field: a persona there runs as a subagent. Claude Code can also start one as the main session with `claude --agent <persona>`.
 
@@ -68,7 +68,7 @@ The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agen
 | plan-builder | all | yes | plan-builder, plan-result-reviewer, plan-writer, plan-reviewer |
 | plan-loop | primary | yes | plan-writer, plan-reviewer |
 | plan-writer | all | yes | plan-scout, plan-researcher |
-| plan-reviewer | all | yes | plan-scout |
+| plan-reviewer | all | yes | plan-scout, plan-researcher |
 | plan-result-reviewer | subagent | no | plan-scout |
 | plan-scout | subagent | no | none |
 | bug-fixer | subagent | no | none |
