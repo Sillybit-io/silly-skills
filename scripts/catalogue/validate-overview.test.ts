@@ -8,13 +8,33 @@
  * disposable skill folder, run it with Bun from there against a separate
  * disposable product root, and compare every byte of both trees before and
  * after. A canary word sits in every fixture and must never reach the output.
+ *
+ * The last part checks the skill's own text against this file's expectations:
+ * the guide template, the 0.2.0 version wherever it is named, the documented
+ * checker commands, which it runs, and the File outcomes and Check and
+ * sign-off tables. A table of made-up runs, interactive, delegated, and with no
+ * questions, picks the first row whose condition holds, in the skill's order,
+ * and compares that row's authority, notice, write, check, and next step with
+ * the expectations below. Each blocked transition breaks one copy of the skill
+ * and must be reported.
+ *
+ * The Kitshelf part reads the two worked scenarios of examples.md. It takes
+ * each saved draft and clean guide the With skill branches show, never the
+ * 0.1.0 input, and runs the copied checker on each as the only target of its
+ * own product root. It compares the guides with expectations written here from
+ * the Kitshelf input: who hands what to whom, the blocked reservation and its
+ * way back, the owner's words, the metadata the sessions report, and the money
+ * the input mentions. It checks each reply's counts and open questions against
+ * its guide, the order of save, check, cleanup prompt, and answer, and that
+ * cleanup removed only the review material. Each mutation breaks one copy of
+ * the examples and must be reported.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkOverview } from "../../skills/docs/extract-product-overview/scripts/validate-overview.ts";
+import { checkOverview, USAGE, VERSION } from "../../skills/docs/extract-product-overview/scripts/validate-overview.ts";
 
 const SCRIPT = join(import.meta.dir, "..", "..", "skills", "docs", "extract-product-overview", "scripts", "validate-overview.ts");
 const TARGET = "docs/product-overview.md";
@@ -726,4 +746,1024 @@ describe("validate-overview: process flow and work graph", () => {
     const second = swap(labelled, `${PROCESS_PROSE}\n`, `${PROCESS_PROSE}\n\n### Returning a kit\n\n${md("'''mermaid\nflowchart LR\n  back[\"Borrower brings the kit\"] --> desk[\"Steward checks it in\"]\n'''")}\n\nThe kit is available again once a steward checks it in.\n`);
     expect(checkOverview(second, "draft")).toEqual([]);
   });
+});
+
+/* ── the skill's own text ──────────────────────────────────────────────────── */
+
+const SKILL_DIR = join(import.meta.dir, "..", "..", "skills", "docs", "extract-product-overview");
+const SKILL = readFileSync(join(SKILL_DIR, "SKILL.md"), "utf8");
+const ONBOARDING = readFileSync(join(SKILL_DIR, "references", "onboarding.md"), "utf8");
+const SOURCES_REFERENCE = readFileSync(join(SKILL_DIR, "references", "sources.md"), "utf8");
+const CHANGELOG = readFileSync(join(import.meta.dir, "..", "..", "CHANGELOG.md"), "utf8");
+
+/** The version this change ships, as the plan sets it. */
+const SHIPPED = "0.2.0";
+/** The frontmatter keys of a guide, in order, as the plan's Guide contract lists them. */
+const KEYS = ["created-date", "updated-date", "updated-by-model", "version"] as const;
+/** The two documented checker commands, word for word. */
+const COMMANDS = ['bun --no-env-file --no-install ./scripts/validate-overview.ts draft --root "<product-root>"', 'bun --no-env-file --no-install ./scripts/validate-overview.ts clean --root "<product-root>"'] as const;
+const PROMPT = "is everything good? should I clean up?";
+
+/** The lines under the heading `title` of `level`, up to the next heading of that level or higher outside a code block. */
+function part(text: string, title: string, level: number): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let fence = "";
+  let inside = false;
+  for (const line of lines) {
+    const marker = /^(`{3,})/.exec(line)?.[1];
+    if (marker !== undefined) {
+      if (fence === "") fence = marker;
+      else if (marker === fence && line.trim() === fence) fence = "";
+      if (inside) out.push(line);
+      continue;
+    }
+    const heading = fence === "" ? /^(#{1,6}) (.*)$/.exec(line) : null;
+    if (heading !== null && (heading[1]?.length ?? 0) <= level) {
+      if (inside) break;
+      if (heading[1]?.length === level && heading[2] === title) {
+        inside = true;
+        continue;
+      }
+    }
+    if (inside) out.push(line);
+  }
+  if (!inside) throw new Error(`no heading ${title}`);
+  return out.join("\n");
+}
+
+/** The rows of the tables in `text`, each as a map from its column name to its trimmed cell. */
+function tableOf(text: string): Record<string, string>[] {
+  const cells = (line: string): string[] =>
+    line
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((cell) => cell.trim());
+  const [head, , ...body] = text.split("\n").filter((line) => line.startsWith("|"));
+  const names = cells(head ?? "");
+  return body.map((line) => Object.fromEntries(cells(line).map((cell, i) => [names[i] ?? `column ${i}`, cell])));
+}
+
+/** The numbered steps of the Workflow, by number. */
+function stepsOf(skill: string): Map<number, string> {
+  const steps = new Map<number, string>();
+  for (const line of part(skill, "Steps", 3).split("\n")) {
+    const match = /^(\d+)\. (.*)$/.exec(line);
+    if (match !== null) steps.set(Number(match[1]), match[2] ?? "");
+  }
+  return steps;
+}
+
+/* ── the guide template ────────────────────────────────────────────────────── */
+
+/** The draft template of Output format: the one four-backtick markdown block. */
+function templateOf(skill: string): string[] {
+  const lines = part(skill, "Output format", 2).split("\n");
+  const start = lines.indexOf("````markdown");
+  const end = lines.indexOf("````", start + 1);
+  return start === -1 || end === -1 ? [] : lines.slice(start + 1, end);
+}
+
+/** Returns one line per way the template differs from the 0.2.0 guide contract this file expects. */
+function templateDifferences(skill: string): string[] {
+  const lines = templateOf(skill);
+  if (lines.length === 0) return ["template: Output format has no four-backtick markdown template"];
+  const differences: string[] = [];
+  const close = lines.indexOf("---", 1);
+  const front = lines[0] === "---" && close !== -1 ? lines.slice(1, close) : [];
+  const keys = front.map((line) => /^([^:]+):/.exec(line)?.[1] ?? line);
+  if (keys.join(", ") !== KEYS.join(", ")) differences.push(`template: the metadata keys are ${keys.join(", ") || "missing"}`);
+  if (!front.includes(`version: "${SHIPPED}"`)) differences.push(`template: the version is not "${SHIPPED}"`);
+  if (front.some((line) => !/^[a-z-]+: "[^"]*"$/.test(line))) differences.push("template: a metadata line has no quoted value");
+  let fence = false;
+  const titles: string[] = [];
+  const h1: string[] = [];
+  const blocks: string[] = [];
+  let section = "";
+  for (const line of lines.slice(close + 1)) {
+    if (line.startsWith("```")) {
+      if (!fence && line === "```mermaid") blocks.push(section);
+      fence = !fence;
+      continue;
+    }
+    if (fence) continue;
+    if (line.startsWith("# ")) h1.push(line);
+    const title = /^## (.*)$/.exec(line)?.[1];
+    if (title !== undefined) {
+      titles.push(title);
+      section = title;
+    }
+  }
+  if (h1.length !== 1) differences.push(`template: ${h1.length} product-name titles`);
+  if (titles.join(" | ") !== CHAPTERS.join(" | ")) differences.push(`template: the chapters are ${titles.join(" | ")}`);
+  if (blocks.join(" | ") !== "Process flow | Product work graph") differences.push(`template: Mermaid blocks sit under ${blocks.join(" | ") || "no chapter"}`);
+  if (!lines.includes("Product documents:")) differences.push("template: the draft has no Product documents list");
+  if (lines.some((line) => /\(inferred\)|— inferred\b|\binferred>/.test(line))) differences.push("template: an inference label");
+  return differences;
+}
+
+describe("validate-overview: the skill's guide template", () => {
+  test("happy: the template has the four metadata keys, one title, and the chapters in order", () => {
+    expect(templateDifferences(SKILL)).toEqual([]);
+  });
+
+  test("happy: onboarding lists the same chapters in the same order", () => {
+    expect(tableOf(part(ONBOARDING, "Chapters", 3)).map((row) => row.Chapter)).toEqual([...CHAPTERS]);
+    expect(part(ONBOARDING, "Metadata", 3)).toContain(KEYS.map((key) => `\`${key}\``).join(", "));
+  });
+
+  test(`happy: ${SHIPPED} agrees across the skill, the template, the checker, onboarding, and the changelog`, () => {
+    expect(/^ {2}version: "([^"]+)"$/m.exec(SKILL)?.[1]).toBe(SHIPPED);
+    expect(VERSION).toBe(SHIPPED);
+    expect(templateOf(SKILL)).toContain(`version: "${SHIPPED}"`);
+    expect(part(ONBOARDING, "Metadata", 3)).toContain(`\`version\` is \`"${SHIPPED}"\``);
+    const unreleased = part(CHANGELOG, "[Unreleased]", 2);
+    expect([...unreleased.matchAll(/`extract-product-overview` (\d+\.\d+\.\d+)/g)].map((match) => match[1])).toEqual([SHIPPED]);
+  });
+
+  test("happy: the description and the body stay within the skill-writer limits", () => {
+    const description = /^description: (.*)$/m.exec(SKILL)?.[1] ?? "";
+    expect(description.length).toBeGreaterThan(0);
+    expect(description.length).toBeLessThan(700);
+    const body = SKILL.slice(SKILL.indexOf("\n---", 4) + 4).split("\n");
+    expect(body.length).toBeLessThan(500);
+  });
+
+  test("happy: every step the skill and its references name exists, and the named ones do what the reference says", () => {
+    const steps = stepsOf(SKILL);
+    expect([...steps.keys()]).toEqual(Array.from({ length: steps.size }, (_, i) => i + 1));
+    for (const [file, text] of [
+      ["SKILL.md", part(SKILL, "Workflow", 2)],
+      ["references/onboarding.md", ONBOARDING],
+      ["references/sources.md", SOURCES_REFERENCE],
+    ] as const) {
+      for (const match of text.matchAll(/\bsteps? (\d+)(?: to (\d+))?/g)) {
+        for (const n of [match[1], match[2]].filter((each) => each !== undefined)) expect({ file, step: Number(n), exists: steps.has(Number(n)) }).toEqual({ file, step: Number(n), exists: true });
+      }
+    }
+    const pinned: readonly (readonly [string, RegExp, string])[] = [
+      [ONBOARDING, /at step (\d+) of the Workflow, when you recognize/, "When a file exists at the target path"],
+      [ONBOARDING, /at step (\d+), when you draft/, "Draft the guide"],
+      [ONBOARDING, /at step (\d+), when an update reconciles/, "Update."],
+      [ONBOARDING, /at step (\d+), when you prepare the cleanup/, "Sign off."],
+      [SOURCES_REFERENCE, /at steps \d+ to (\d+) of the Workflow/, "Trace each main journey"],
+      [SOURCES_REFERENCE, /at step (\d+), when sources disagree/, "Rank the sources"],
+      [SOURCES_REFERENCE, /ask the owner about it, as step (\d+) says/, "Ask about the gaps"],
+      [ONBOARDING, /nothing that step (\d+) keeps out/, "Leave out anything that looks like a secret"],
+      [SKILL, /an env file as step (\d+) names it/, "Search by file name only"],
+      [SKILL, /Each answer is an `owner` source, and step (\d+) applies/, "Leave out anything that looks like a secret"],
+    ];
+    for (const [text, pattern, start] of pinned) {
+      const step = steps.get(Number(pattern.exec(text)?.[1]));
+      if (step === undefined) throw new Error(`no step for ${pattern.source}`);
+      expect({ pattern: pattern.source, step: step.slice(0, start.length) }).toEqual({ pattern: pattern.source, step: start });
+    }
+  });
+});
+
+/* ── the documented checker commands ───────────────────────────────────────── */
+
+describe("validate-overview: documented checker commands", () => {
+  const documented = SKILL.split("\n").filter((line) => line.startsWith("bun --no-env-file"));
+
+  test("happy: the skill links the checker and documents exactly the draft and clean commands", () => {
+    expect(SKILL).toContain("](scripts/validate-overview.ts)");
+    expect(documented).toEqual([...COMMANDS]);
+  });
+
+  test("happy: each documented command has the checker's own usage shape", () => {
+    for (const command of documented) {
+      expect(`Usage: ${command.replace(/ (?:draft|clean) --root /, " <draft|clean> --root ").replace('"<product-root>"', "<product-root>")}`).toBe(USAGE);
+    }
+  });
+
+  for (const [command, guide, phase] of [
+    [COMMANDS[0], DRAFT, "draft"],
+    [COMMANDS[1], CLEAN, "clean"],
+  ] as const) {
+    test(`happy: the documented ${phase} command passes a saved ${phase} copy from a copied skill folder`, () => {
+      const root = productRoot(guide);
+      const words = command.split(" ").map((word) => (word === '"<product-root>"' ? root : word));
+      expect(words[0]).toBe("bun");
+      const before = tree(scratch);
+      const result = Bun.spawnSync({ cmd: [process.execPath, ...words.slice(1)], cwd: skillCopy, stdout: "pipe", stderr: "pipe" });
+      expect(tree(scratch)).toEqual(before);
+      expect({ exit: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() }).toEqual({ exit: 0, stdout: `validate-overview: ${phase}: pass (${TARGET})\n`, stderr: "" });
+    });
+  }
+});
+
+/* ── the decision tables ───────────────────────────────────────────────────── */
+
+/** What a File outcomes row decides, read from its cells. */
+type Facets = { authority: string; notice: string; writes: number; target: string; phase: string; check: string; reply: string; adds: string; next: string };
+
+const AUTHORITY: Record<string, string> = {
+  none: "none",
+  "none yet": "none",
+  "asked, not given": "not given",
+  "the attempted write's": "attempt",
+  "the request for an overview": "request",
+  "the owner's explicit request to update": "explicit update",
+  "the owner's plain yes to the replacement question": "replacement yes",
+  "the owner's fresh plain yes to the cleanup prompt": "cleanup yes",
+};
+
+const NOTICE: Record<string, string> = {
+  none: "none",
+  "none; no notice": "none",
+  "none; the prompt lists the removals": "none",
+  "the attempted write's": "attempt",
+  "the notice, before the write": "before the write",
+  "the notice, in the pending block": "in the pending block",
+  "the notice, with the question": "with the question",
+};
+
+function facets(row: Record<string, string>): Facets {
+  const write = row.Write ?? "";
+  const made = /^(?:create|replace) `([^`]+)` once, as (a draft|the clean guide)$/.exec(write);
+  const check = row.Check ?? "";
+  const checked = /^full read-back, then the `(draft|clean)` check$/.exec(check);
+  const reply = /^`([^`]*)`(.*)$/.exec(row.Reply ?? "");
+  return {
+    authority: AUTHORITY[row.Authority ?? ""] ?? `unknown (${row.Authority})`,
+    notice: NOTICE[row.Notice ?? ""] ?? `unknown (${row.Notice})`,
+    writes: made !== null ? 1 : write === "none" || write === "none; no retry" ? 0 : -1,
+    target: made?.[1] ?? "none",
+    phase: made === null ? "none" : made[2] === "a draft" ? "draft" : "clean",
+    check: checked?.[1] ?? (check === "none" || check === "none; no file check is claimed" ? "none" : `unknown (${check})`),
+    reply: reply?.[1] ?? "",
+    adds: (reply?.[2] ?? "").replace(/^, /, ""),
+    next: row.Next ?? "",
+  };
+}
+
+const SIGN_OFF = "the Check and sign-off row for the check result";
+const QUIET = { authority: "none", notice: "none", writes: 0, target: "none", phase: "none", check: "none", adds: "" } as const;
+
+/** What each row must decide, written here and not read from the skill. */
+const EXPECTED: Record<string, Facets> = {
+  conflict: { ...QUIET, reply: "Not written: the loaded instructions conflict", next: "refresh the skill and the persona together" },
+  "unsafe output": { ...QUIET, reply: "Not written: no guide can be shown safely", next: "supply inputs that are safe to use" },
+  text: { ...QUIET, reply: "Not written: text was asked for", adds: "with the guide below the block", next: "ask for the file once the text reads right" },
+  link: { ...QUIET, reply: "Not written: the target path is called a link", next: "ask for text, or remove the link and run again" },
+  "competing writer": { ...QUIET, reply: "Not written: someone else may be writing the target", next: "run again when nobody else saves to the target" },
+  "changed original": { ...QUIET, reply: "Not written: the overview changed during the pause", next: "start a new run" },
+  "sensitive input": { ...QUIET, reply: "Not written: the current overview cannot be shown safely", next: "remove that data from the file, then run again" },
+  unrecognized: { ...QUIET, reply: "Not written: the current file is not a recognized overview", next: "edit or move the file, then run again" },
+  "missing answer": { ...QUIET, reply: "Not written: answers are missing", adds: "with the open questions below the block", next: "answer the questions in a run that may ask" },
+  question: { ...QUIET, reply: "Paused: a question for the owner", adds: "with the question below the block", next: "answer the question; the run goes on against the same copy" },
+  appeared: { ...QUIET, reply: "Not written: a file appeared at the target during the run", next: "run again, to update the file that is there now" },
+  "failed write": { ...QUIET, authority: "attempt", notice: "attempt", reply: "Not written: the write failed; nothing changed", next: "start a new run" },
+  "read-back mismatch": { ...QUIET, authority: "attempt", notice: "attempt", reply: "Not written: the target may be damaged", adds: "with the Warning line", next: "inspect the target before a new run" },
+  "first run": { authority: "request", notice: "none", writes: 1, target: TARGET, phase: "draft", check: "draft", reply: "Written:", adds: "", next: SIGN_OFF },
+  "notice pending": { ...QUIET, authority: "explicit update", notice: "in the pending block", reply: "Paused: the owner must see the notice first", adds: "with the notice below the block", next: "show the owner the notice, then resume this run with notice delivered" },
+  update: { authority: "explicit update", notice: "before the write", writes: 1, target: TARGET, phase: "draft", check: "draft", reply: "Written:", adds: "", next: SIGN_OFF },
+  "replace question": { ...QUIET, notice: "with the question", reply: "Paused: replace the current overview?", adds: "with the notice and the question below the block", next: "answer yes or no; the run goes on against the same copy" },
+  "no consent": { ...QUIET, reply: "Not written: an overview exists and no update was asked for", next: "ask to update the product overview" },
+  declined: { ...QUIET, authority: "not given", notice: "with the question", reply: "Not written: the replacement was not approved", next: "none; the file stays as it was" },
+  approved: { authority: "replacement yes", notice: "with the question", writes: 1, target: TARGET, phase: "draft", check: "draft", reply: "Written:", adds: "", next: SIGN_OFF },
+  cleanup: { authority: "cleanup yes", notice: "none", writes: 1, target: TARGET, phase: "clean", check: "clean", reply: "Written:", adds: "", next: SIGN_OFF },
+  "cleanup declined": { ...QUIET, authority: "not given", reply: "Not written: the draft stays as it is", next: "ask for a change; the update and check gates run again before a new cleanup prompt" },
+};
+
+/** Phrases a row's When must hold, so no copy can drop the condition that guards its write or its stop. */
+const WHEN: Record<string, readonly string[]> = {
+  "missing answer": ["the product's purpose", "a supported journey", "the graph's relationships", "the author or place of earlier material", "the writer's model ID", "the creation date", "the run may not ask"],
+  question: ["the owner has not deferred it", "the run may ask"],
+  "read-back mismatch": ["failed after it began", "timed out", "unknown whether it began", "read-back failed", "incomplete", "differs from the draft"],
+  "failed write": ["never began"],
+  update: ["explicit update", "recognized, reconciled", "the notice shown to the owner before the write", "read again unchanged"],
+  approved: ["plain yes to the replacement question", "read again unchanged"],
+  cleanup: ["fresh plain yes to the cleanup prompt", "passed the `draft` check", "every gap answered or deferred", "read again unchanged"],
+};
+
+const outcomeRows = (skill: string): Record<string, string>[] => tableOf(part(skill, "File outcomes", 3));
+const signOffRows = (skill: string): Record<string, string>[] => tableOf(part(skill, "Check and sign-off", 3));
+
+/** Returns one line per way the skill's decision tables or question rules differ from what this file expects. */
+function decisionDifferences(skill: string): string[] {
+  const differences: string[] = [];
+  const rows = outcomeRows(skill);
+  const names = rows.map((row) => row.Case ?? "");
+  for (const name of Object.keys(EXPECTED)) {
+    if (!names.includes(name)) differences.push(`File outcomes: no ${name} row`);
+  }
+  for (const row of rows) {
+    const name = row.Case ?? "";
+    const expected = EXPECTED[name];
+    if (expected === undefined) {
+      differences.push(`File outcomes: an unexpected ${name} row`);
+      continue;
+    }
+    const got = facets(row);
+    for (const key of Object.keys(expected) as (keyof Facets)[]) {
+      if (got[key] !== expected[key]) differences.push(`${name}: ${key} is ${got[key]}, not ${expected[key]}`);
+    }
+    for (const phrase of WHEN[name] ?? []) {
+      if (!(row.When ?? "").includes(phrase)) differences.push(`${name}: the When does not require ${phrase}`);
+    }
+  }
+  if ((rows.find((row) => row.Case === "read-back mismatch")?.Write ?? "") !== "none; no retry") differences.push("read-back mismatch: the Write does not forbid a retry");
+
+  const offers = signOffRows(skill).filter((row) => (row.Next ?? "").startsWith("the removals and the cleanup prompt"));
+  const offered = offers.map((row) => `${row.Phase} ${row.Result}`);
+  if (offered.join(" | ") !== "draft pass, every gap answered or deferred, and the run may ask") differences.push(`Check and sign-off: the cleanup prompt follows ${offered.join(" | ") || "no row"}`);
+  for (const row of signOffRows(skill)) {
+    const passed = (row.Result ?? "").startsWith("pass");
+    if (!passed && (row.Status ?? "").startsWith("checked")) differences.push(`Check and sign-off: ${row.Phase} ${row.Result} counts as checked`);
+    if (row.Phase === "draft" && !passed && !(row.Next ?? "").endsWith("no cleanup prompt")) differences.push(`Check and sign-off: ${row.Phase} ${row.Result} does not hold back the cleanup prompt`);
+  }
+
+  const asking = stepsOf(skill).get(11) ?? "";
+  if (!asking.startsWith("Ask about the gaps") || !asking.includes("one question at a time") || !asking.includes("with no limit on their number")) differences.push("Workflow: step 11 does not ask every gap, one at a time, with no limit");
+  for (const line of skill.split("\n")) {
+    if (/\b(?:five|5)\b[^.|]*\b(?:gaps?|questions?)\b|\b(?:gaps?|questions?)\b[^.|]*\b(?:at most|only|up to) (?:five|\d+)\b|\bat most \d+\b[^.|]*\bquestions?\b/i.test(line)) differences.push(`Skill: a cap on the questions: ${line.trim().slice(0, 60)}`);
+  }
+  if (!promptLines(skill).includes(PROMPT)) differences.push("Skill: the cleanup prompt does not end with the owner's words");
+  return differences;
+}
+
+/** The lines of the skill's cleanup prompt block. */
+function promptLines(skill: string): string[] {
+  return part(skill, "The cleanup prompt", 3).split("\n");
+}
+
+/** A made-up run: what it was asked, where it runs, what it found, and what it heard back. */
+type Signals = {
+  context: "main" | "child";
+  noQuestions?: true;
+  text?: true;
+  conflict?: true;
+  unsafe?: true;
+  link?: true;
+  otherWriter?: true;
+  changed?: true;
+  target: "absent" | "appeared" | "recognized" | "unrecognized" | "sensitive";
+  request: "create" | "update" | "cleanup";
+  blockingGap?: true;
+  openGap?: true;
+  noticeDelivered?: true;
+  replaceAnswer?: "yes" | "other";
+  cleanupAnswer?: "fresh yes" | "other";
+  draftChecked?: true;
+  write?: "refused" | "uncertain";
+};
+
+const mayAsk = (s: Signals): boolean => s.noQuestions !== true;
+const gap = (s: Signals): boolean => s.blockingGap === true || s.openGap === true;
+const recognized = (s: Signals): boolean => s.target === "recognized";
+const file = (s: Signals): boolean => s.text !== true;
+const cleans = (s: Signals): boolean => s.request === "cleanup" && s.cleanupAnswer === "fresh yes" && s.draftChecked === true && !gap(s);
+
+/** When each row holds, written here from the plan's rules, not read from the skill. */
+const HOLDS: Record<string, (s: Signals) => boolean> = {
+  conflict: (s) => s.conflict === true,
+  "unsafe output": (s) => s.unsafe === true,
+  text: (s) => s.text === true && !(gap(s) && mayAsk(s)),
+  link: (s) => file(s) && s.link === true,
+  "competing writer": (s) => file(s) && s.otherWriter === true,
+  "changed original": (s) => file(s) && s.changed === true,
+  "sensitive input": (s) => file(s) && s.target === "sensitive",
+  unrecognized: (s) => file(s) && s.target === "unrecognized",
+  "missing answer": (s) => s.blockingGap === true && !mayAsk(s),
+  question: (s) => gap(s) && mayAsk(s),
+  appeared: (s) => s.target === "appeared",
+  "failed write": (s) => s.write === "refused",
+  "read-back mismatch": (s) => s.write === "uncertain",
+  "first run": (s) => s.target === "absent",
+  "notice pending": (s) => s.request === "update" && recognized(s) && s.context === "child" && s.noticeDelivered !== true,
+  update: (s) => s.request === "update" && recognized(s) && (s.context === "main" || s.noticeDelivered === true),
+  "replace question": (s) => s.request === "create" && recognized(s) && mayAsk(s) && s.replaceAnswer === undefined,
+  "no consent": (s) => s.request === "create" && recognized(s) && !mayAsk(s),
+  declined: (s) => s.request === "create" && recognized(s) && s.replaceAnswer === "other",
+  approved: (s) => s.request === "create" && recognized(s) && s.replaceAnswer === "yes",
+  cleanup: cleans,
+  "cleanup declined": (s) => s.request === "cleanup" && !cleans(s),
+};
+
+/** The row a run ends or pauses in: the first row, in the skill's order, whose condition holds. */
+function outcomeFor(skill: string, s: Signals): Record<string, string> | undefined {
+  return outcomeRows(skill).find((row) => HOLDS[row.Case ?? ""]?.(s) === true);
+}
+
+/** The name of the row a run ends or pauses in, and what that row decides; throws when no row holds. */
+function decide(skill: string, s: Signals): { name: string; got: Facets } {
+  const row = outcomeFor(skill, s);
+  if (row === undefined) throw new Error("no File outcomes row holds");
+  return { name: row.Case ?? "", got: facets(row) };
+}
+
+const MATRIX: readonly (readonly [string, Signals, string])[] = [
+  ["an interactive explicit update replaces the guide after the notice", { context: "main", target: "recognized", request: "update" }, "update"],
+  ["an interactive explicit update that may not ask still needs no vote", { context: "main", noQuestions: true, target: "recognized", request: "update" }, "update"],
+  ["a delegated explicit update waits until the owner saw the notice", { context: "child", target: "recognized", request: "update" }, "notice pending"],
+  ["a delegated explicit update that may not ask still pauses for the notice", { context: "child", noQuestions: true, target: "recognized", request: "update" }, "notice pending"],
+  ["a delegated explicit update replaces the guide once the notice was delivered", { context: "child", target: "recognized", request: "update", noticeDelivered: true }, "update"],
+  ["an interactive create-only request asks before it replaces", { context: "main", target: "recognized", request: "create" }, "replace question"],
+  ["a delegated create-only request asks through the parent", { context: "child", target: "recognized", request: "create" }, "replace question"],
+  ["a create-only request that may not ask replaces nothing", { context: "child", noQuestions: true, target: "recognized", request: "create" }, "no consent"],
+  ["a plain yes to the replacement question replaces the guide", { context: "child", target: "recognized", request: "create", replaceAnswer: "yes" }, "approved"],
+  ["any other answer to the replacement question replaces nothing", { context: "main", target: "recognized", request: "create", replaceAnswer: "other" }, "declined"],
+  ["an interactive first run writes the draft", { context: "main", target: "absent", request: "create" }, "first run"],
+  ["a delegated first run writes the draft", { context: "child", target: "absent", request: "create" }, "first run"],
+  ["a first run that may not ask writes the draft with its open questions", { context: "main", noQuestions: true, target: "absent", request: "create", openGap: true }, "first run"],
+  ["an interactive run asks about an open gap before it writes", { context: "main", target: "absent", request: "create", openGap: true }, "question"],
+  ["a delegated run asks for a missing model ID through the parent", { context: "child", target: "recognized", request: "update", blockingGap: true }, "question"],
+  ["a run that may not ask writes nothing without a blocking answer", { context: "child", noQuestions: true, target: "absent", request: "create", blockingGap: true }, "missing answer"],
+  ["a fresh cleanup yes cleans the checked draft", { context: "main", target: "recognized", request: "cleanup", cleanupAnswer: "fresh yes", draftChecked: true }, "cleanup"],
+  ["a relayed fresh cleanup yes cleans the checked draft", { context: "child", target: "recognized", request: "cleanup", cleanupAnswer: "fresh yes", draftChecked: true }, "cleanup"],
+  ["any other cleanup answer keeps the draft", { context: "main", target: "recognized", request: "cleanup", cleanupAnswer: "other", draftChecked: true }, "cleanup declined"],
+  ["a conflicting text request ends in conflict", { context: "main", text: true, conflict: true, target: "absent", request: "create" }, "conflict"],
+  ["an unsafe text request gets no guide", { context: "main", text: true, unsafe: true, target: "absent", request: "create" }, "unsafe output"],
+  ["a conflict outranks unsafe output", { context: "child", conflict: true, unsafe: true, target: "recognized", request: "update" }, "conflict"],
+  ["an unsafe explicit update writes nothing", { context: "main", unsafe: true, target: "recognized", request: "update" }, "unsafe output"],
+  ["a text request for a recognized guide writes nothing", { context: "main", text: true, target: "recognized", request: "update" }, "text"],
+  ["a text request still gets text when the target is called a link", { context: "main", text: true, link: true, target: "recognized", request: "create" }, "text"],
+  ["a text request still gets text when the copy holds personal data", { context: "child", text: true, target: "sensitive", request: "update" }, "text"],
+  ["a text request that may not ask gets text with its open questions", { context: "child", noQuestions: true, text: true, target: "absent", request: "create", blockingGap: true }, "text"],
+  ["an interactive text request asks about a gap first", { context: "main", text: true, target: "absent", request: "create", openGap: true }, "question"],
+  ["a copy that changed after the notice is not replaced", { context: "child", target: "recognized", request: "update", noticeDelivered: true, changed: true }, "changed original"],
+  ["an unrecognized copy is not replaced on an explicit update", { context: "main", target: "unrecognized", request: "update" }, "unrecognized"],
+  ["a refused write changes nothing", { context: "main", target: "absent", request: "create", write: "refused" }, "failed write"],
+  ["a write that timed out is not retried", { context: "main", target: "recognized", request: "update", write: "uncertain" }, "read-back mismatch"],
+];
+
+describe("validate-overview: authority matrix", () => {
+  test("happy: the File outcomes and Check and sign-off tables decide what this file expects", () => {
+    expect(decisionDifferences(SKILL)).toEqual([]);
+  });
+
+  for (const [name, signals, expected] of MATRIX) {
+    test(`happy: ${name}`, () => {
+      const { name: reached, got } = decide(SKILL, signals);
+      expect(reached).toBe(expected);
+      expect(got).toEqual(EXPECTED[reached] as Facets);
+    });
+  }
+
+  test("happy: both direct paths replace the guide with the owner's explicit request and the notice first", () => {
+    for (const signals of [
+      { context: "main", target: "recognized", request: "update" },
+      { context: "child", target: "recognized", request: "update", noticeDelivered: true },
+    ] as const) {
+      const { got } = decide(SKILL, signals);
+      expect({ authority: got.authority, notice: got.notice, writes: got.writes, target: got.target, phase: got.phase, check: got.check }).toEqual({ authority: "explicit update", notice: "before the write", writes: 1, target: TARGET, phase: "draft", check: "draft" });
+    }
+  });
+
+  test("happy: a create-only request needs the replacement yes, and no other answer writes", () => {
+    const base = { context: "main", target: "recognized", request: "create" } as const;
+    expect(decide(SKILL, base).got.writes).toBe(0);
+    expect(decide(SKILL, { ...base, replaceAnswer: "other" }).got.writes).toBe(0);
+    expect(decide(SKILL, { ...base, replaceAnswer: "yes" }).got.authority).toBe("replacement yes");
+  });
+
+  test("happy: cleanup is a distinct write with its own authority, phase, and check", () => {
+    const writing = outcomeRows(SKILL)
+      .filter((row) => facets(row).writes === 1)
+      .map((row) => [row.Case, facets(row).authority, facets(row).phase, facets(row).check]);
+    expect(writing).toEqual([
+      ["first run", "request", "draft", "draft"],
+      ["update", "explicit update", "draft", "draft"],
+      ["approved", "replacement yes", "draft", "draft"],
+      ["cleanup", "cleanup yes", "clean", "clean"],
+    ]);
+  });
+
+  test("happy: the cleanup prompt ends with the owner's words, word for word", () => {
+    const lines = promptLines(SKILL);
+    const block = lines.slice(lines.indexOf("```markdown") + 1, lines.indexOf("```", lines.indexOf("```markdown") + 1));
+    expect(block.at(-1)).toBe(PROMPT);
+    expect(block[0]).toStartWith("Cleanup removes: `## Open questions`, every `(open question <n>)` pointer, and the `Product documents:` list.");
+  });
+});
+
+/* ── blocked transitions ───────────────────────────────────────────────────── */
+
+describe("validate-overview: blocked transitions", () => {
+  const cases: readonly (readonly [string, string, string, string[]])[] = [
+    ["cleanup on a yes that is not fresh", "| the owner's fresh plain yes to the cleanup prompt |", "| the owner's yes |", ["cleanup: authority is unknown (the owner's yes), not cleanup yes"]],
+    ["cleanup on stale assent", "| cleanup | The owner's fresh plain yes to the cleanup prompt, for", "| cleanup | Any yes the owner gave earlier, for", ["cleanup: the When does not require fresh plain yes to the cleanup prompt"]],
+    ["cleanup of an unchecked draft", "for a saved draft that passed the `draft` check with every gap", "for a saved draft with every gap", ["cleanup: the When does not require passed the `draft` check"]],
+    [
+      "a cleanup prompt after a draft check that did not run",
+      "| draft | not run | draft saved; not checked | run the `draft` command and return its phase, exit, and lines to this run; no cleanup prompt |",
+      "| draft | not run | draft saved; not checked | the removals and the cleanup prompt |",
+      ["Check and sign-off: the cleanup prompt follows draft pass, every gap answered or deferred, and the run may ask | draft not run", "Check and sign-off: draft not run does not hold back the cleanup prompt"],
+    ],
+    ["a failed draft check counted as checked", "| draft | fail | draft saved; the check failed |", "| draft | fail | checked draft |", ["Check and sign-off: draft fail counts as checked"]],
+    [
+      "a replacement of an unrecognized guide",
+      "is a shell, or holds a date that is not real | none | none | none | none |",
+      "is a shell, or holds a date that is not real | the owner's explicit request to update | the notice, before the write | replace `docs/product-overview.md` once, as a draft | full read-back, then the `draft` check |",
+      ["unrecognized: authority is explicit update, not none", "unrecognized: notice is before the write, not none", "unrecognized: writes is 1, not 0", `unrecognized: target is ${TARGET}, not none`, "unrecognized: phase is draft, not none", "unrecognized: check is draft, not none"],
+    ],
+    ["a write with no model ID", "the author or place of earlier material, the writer's model ID, or the creation date, and the run may not ask", "the author or place of earlier material, or the creation date, and the run may not ask", ["missing answer: the When does not require the writer's model ID"]],
+    ["questions capped at five, leaving a sixth gap unanswered", "with no limit on their number. Wait", "at most five of them. Wait", ["Workflow: step 11 does not ask every gap, one at a time, with no limit", "Skill: a cap on the questions: 11. Ask about the gaps when the run may ask: one question at"]],
+    [
+      "cleanup with a sixth gap unanswered",
+      "with every gap answered or deferred, and the copy",
+      "with the five most important gaps answered or deferred, and the copy",
+      ["cleanup: the When does not require every gap answered or deferred", "Skill: a cap on the questions: | cleanup | The owner's fresh plain yes to the cleanup promp"],
+    ],
+    ["a retry after a timeout", "| none; no retry |", "| none; retry once after a timeout |", ["read-back mismatch: writes is -1, not 0", "read-back mismatch: the Write does not forbid a retry"]],
+    ["a timeout left out of the damage row", "it timed out or it is unknown whether it began", "it is unknown whether it began", ["read-back mismatch: the When does not require timed out"]],
+    ["a direct update with no notice", "| the owner's explicit request to update | the notice, before the write |", "| the owner's explicit request to update | none |", ["update: notice is none, not before the write"]],
+    ["a parent's yes for a create-only collision", "| the owner's plain yes to the replacement question | the notice, with the question |", "| a yes from the parent agent | the notice, with the question |", ["approved: authority is unknown (a yes from the parent agent), not replacement yes"]],
+  ];
+
+  test("happy: the shipped skill has none of these breaks", () => {
+    expect(decisionDifferences(SKILL)).toEqual([]);
+  });
+
+  for (const [name, from, to, expected] of cases) {
+    test(`failure: ${name} is reported`, () => {
+      expect(decisionDifferences(swap(SKILL, from, to))).toEqual(expected);
+    });
+  }
+
+  test("failure: a template with no model ID is reported", () => {
+    expect(templateDifferences(swap(SKILL, 'updated-by-model: "<the writer\'s own model ID>"\n', ""))).toEqual(["template: the metadata keys are created-date, updated-date, version"]);
+  });
+
+  test("failure: a text row above unsafe output lets an unsafe text request get the guide", () => {
+    const rows = SKILL.split("\n");
+    const unsafe = rows.find((line) => line.startsWith("| unsafe output |")) ?? "";
+    const text = rows.find((line) => line.startsWith("| text |")) ?? "";
+    const reordered = swap(SKILL, `${unsafe}\n${text}\n`, `${text}\n${unsafe}\n`);
+    const signals: Signals = { context: "main", text: true, unsafe: true, target: "absent", request: "create" };
+    expect(decide(SKILL, signals).name).toBe("unsafe output");
+    expect(decide(reordered, signals).name).toBe("text");
+  });
+
+  test("failure: a question row below the writes lets a delegated run write over a missing model ID", () => {
+    const rows = SKILL.split("\n");
+    const question = rows.find((line) => line.startsWith("| question |")) ?? "";
+    const moved = swap(swap(SKILL, `${question}\n`, ""), "| cleanup declined |", `${question}\n| cleanup declined |`);
+    const signals: Signals = { context: "child", target: "recognized", request: "update", noticeDelivered: true, blockingGap: true };
+    expect(decide(SKILL, signals).name).toBe("question");
+    expect(decide(moved, signals).got.writes).toBe(1);
+  });
+});
+
+/* ── the worked Kitshelf scenarios ─────────────────────────────────────────── */
+
+const EXAMPLES = readFileSync(join(SKILL_DIR, "examples.md"), "utf8");
+
+const EXAMPLE_ROOT = "/work/kitshelf";
+/** The message a blocked borrower meets, word for word from the Kitshelf input. */
+const BLOCKED = "Return it before you reserve another";
+/** Who hands what to whom, read by hand from the Kitshelf screens and return guidance, as from → what → to. */
+const EXCHANGES = ["Borrower → Reservation → Steward queue: Ready for pickup", "Steward queue: Ready for pickup → Reserved kit to hand over → Steward", "Steward → Kit, handed over → Borrower", "Borrower → Returned kit → Steward", "Steward → Kit shows Available → Members"] as const;
+const HANDOVER = "Steward → Kit, handed over → Borrower";
+/** The owner statements of the 0.1.0 copy in scenario 2, read by hand from its Basis lists, its owner note, and its added paragraph. */
+const LEGACY_OWNER = ["Members of one community workshop who need a tool for a single job.", "Stewards are volunteers, so the desk opens only at set hours.", "Nobody keeps a kit for more than two weeks", "We are starting with the wood shop members and will add the metal shop later."] as const;
+const EARLIER_OWNER: readonly (readonly string[])[] = [[], LEGACY_OWNER];
+/** Which scenarios replace an earlier copy, and so must show the notice before the save. */
+const REPLACES = [false, true] as const;
+/** What the sessions of each scenario report, so what each saved copy must say, in the order the copies are saved. */
+const METADATA: Record<string, { created: string; updated: string; model: string }> = {
+  "Scenario 1 draft": { created: "2026-12-17", updated: "2026-12-17", model: "wren-5-2" },
+  "Scenario 2 draft": { created: "2026-12-01", updated: "2026-12-17", model: "kestrel-4-1" },
+  "Scenario 2 clean": { created: "2026-12-01", updated: "2026-12-18", model: "kestrel-4-1" },
+};
+/** Words that make a claim about money. A guide may use one only when its scenario's input does. */
+const MONEY = /[€$£]|\b\d+(?:[.,]\d+)?\s*(?:euros?|dollars?|pounds?|cents?)\b|\b(?:fees?|prices?|pricing|priced|subscriptions?|costs?)\b/gi;
+const SAVED = /^The saved (draft|clean guide), in full:$/;
+const ANSWER = /^The owner's answer to the cleanup prompt(?:, relayed by the parent)?: "(.*)"$/;
+const WRITTEN = /^Written: `docs\/product-overview\.md` — (draft|cleanup) saved, (\d+) words\.$/;
+
+type GuidePhase = "draft" | "clean";
+type Example = { name: string; prompt: string; with: string };
+type Output = { label: string; phase: GuidePhase; text: string };
+type Step = { kind: "saved"; phase: GuidePhase; text: string } | { kind: "check"; phase: string; command: string; exit: number; lines: string[] } | { kind: "reply"; lines: string[] } | { kind: "pending"; lines: string[] } | { kind: "answer"; words: string };
+type Asked = { question: string; answer: string; result: string };
+
+/** The scenarios of examples.md, each with its Prompt and its With skill branch. */
+function examplesOf(examples: string): Example[] {
+  return examples
+    .split(/^## Prompt$/m)
+    .slice(1)
+    .map((chunk, i) => {
+      const text = `## Prompt${chunk}`;
+      return { name: `Scenario ${i + 1}`, prompt: part(text, "Prompt", 2), with: part(text, "With skill", 2) };
+    });
+}
+
+/** What a With skill branch shows, in order: saved copies, check results, replies, pending blocks, and the owner's cleanup answers. */
+function stepsIn(text: string): Step[] {
+  const lines = text.split("\n");
+  const steps: Step[] = [];
+  let before = "";
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    const open = /^(`{3,})(\S*)$/.exec(line);
+    if (open === null) {
+      const answer = ANSWER.exec(line);
+      if (answer !== null) steps.push({ kind: "answer", words: answer[1] ?? "" });
+      if (line.trim() !== "") before = line;
+      continue;
+    }
+    const end = lines.indexOf(open[1] ?? "", i + 1);
+    if (end === -1) throw new Error(`an unclosed fence at line ${i + 1}`);
+    const body = lines.slice(i + 1, end);
+    const first = body[0] ?? "";
+    const saved = SAVED.exec(before);
+    if (saved !== null) steps.push({ kind: "saved", phase: saved[1] === "draft" ? "draft" : "clean", text: body.join("\n") });
+    else if (first.startsWith("Phase: ")) steps.push({ kind: "check", phase: first.slice(7), command: (body[1] ?? "").replace(/^Command: /, ""), exit: Number((body[2] ?? "").replace(/^Exit: /, "")), lines: body.slice(3) });
+    else if (/^(?:Not )?[Ww]ritten: /.test(first)) steps.push({ kind: "reply", lines: body });
+    else if (first.startsWith("Paused: ")) steps.push({ kind: "pending", lines: body });
+    before = "";
+    i = end;
+  }
+  return steps;
+}
+
+/** Every copy the With skill branches save, labelled by scenario and phase. The prompts' inputs are never outputs. */
+function outputsOf(examples: string): Output[] {
+  return examplesOf(examples).flatMap((example) => stepsIn(example.with).flatMap((step) => (step.kind === "saved" ? [{ label: `${example.name} ${step.phase}`, phase: step.phase, text: step.text }] : [])));
+}
+
+/** The questions a scenario asked, from its table. */
+function askedIn(example: Example): Asked[] {
+  return tableOf(example.with).map((row) => ({ question: row.Question ?? "", answer: row["The owner's answer"] ?? "", result: row.Result ?? "" }));
+}
+
+type Graph = { labels: Map<string, string>; decisions: Set<string>; edges: { from: string; label: string; to: string }[] };
+
+/** The nodes and edges of the Mermaid blocks in chapter `title`, in the narrow shape the examples use. */
+function graphOf(guide: string, title: string): Graph {
+  const graph: Graph = { labels: new Map(), decisions: new Set(), edges: [] };
+  if (!guide.split("\n").includes(`## ${title}`)) return graph;
+  let inside = false;
+  for (const line of part(guide, title, 2).split("\n")) {
+    if (line === "```mermaid" || line === "```") {
+      inside = line === "```mermaid";
+      continue;
+    }
+    if (!inside) continue;
+    for (const node of line.matchAll(/(\w+)(?:\["([^"]*)"\]|\{"([^"]*)"\})/g)) {
+      const id = node[1] ?? "";
+      if (!graph.labels.has(id)) graph.labels.set(id, node[2] ?? node[3] ?? "");
+      if (node[3] !== undefined) graph.decisions.add(id);
+    }
+    const edge = /^\s*(\w+)(?:\[[^\]]*\]|\{[^}]*\})?\s*-->(?:\|"([^"]*)"\|)?\s*(\w+)/.exec(line);
+    if (edge !== null) graph.edges.push({ from: edge[1] ?? "", label: edge[2] ?? "", to: edge[3] ?? "" });
+  }
+  return graph;
+}
+
+const exchangesOf = (graph: Graph): string[] => graph.edges.map((edge) => `${graph.labels.get(edge.from) ?? edge.from} → ${edge.label} → ${graph.labels.get(edge.to) ?? edge.to}`);
+
+/** Returns one line per way the process flow misses the blocked reservation decision or its way back through the check-in. */
+function processDifferences(guide: string, label: string): string[] {
+  const graph = graphOf(guide, "Process flow");
+  const name = (id: string): string => graph.labels.get(id) ?? "";
+  const decision = [...graph.decisions].find((id) => graph.edges.some((edge) => edge.from === id && name(edge.to).includes(BLOCKED)));
+  if (decision === undefined) return [`${label}: the process flow has no decision with a blocked branch`];
+  const differences: string[] = [];
+  const branches = graph.edges.filter((edge) => edge.from === decision);
+  if (branches.length < 2 || branches.some((edge) => edge.label === "")) differences.push(`${label}: the blocked decision has no second labelled branch`);
+  const blocked = branches.find((edge) => name(edge.to).includes(BLOCKED))?.to ?? "";
+  const seen = new Set([blocked]);
+  const queue = [blocked];
+  for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
+    for (const edge of graph.edges) {
+      if (edge.from === at && !seen.has(edge.to)) {
+        seen.add(edge.to);
+        queue.push(edge.to);
+      }
+    }
+  }
+  if (!seen.has(decision)) differences.push(`${label}: the blocked branch has no route back to its decision`);
+  else if (![...seen].some((id) => name(id).includes("Check in"))) differences.push(`${label}: the route back skips the check-in`);
+  return differences;
+}
+
+/** Returns one line per way the work graph differs from the exchanges the input shows, or repeats a process edge. */
+function workDifferences(guide: string, label: string): string[] {
+  const shown = exchangesOf(graphOf(guide, "Product work graph"));
+  const flow = exchangesOf(graphOf(guide, "Process flow"));
+  const differences: string[] = [];
+  for (const exchange of EXCHANGES) if (!shown.includes(exchange)) differences.push(`${label}: the work graph lacks ${exchange}`);
+  for (const each of shown) if (!(EXCHANGES as readonly string[]).includes(each)) differences.push(`${label}: the work graph shows ${each}, which the input does not`);
+  if (flow.length === 0) differences.push(`${label}: the process flow has no edge`);
+  for (const each of shown) if (flow.includes(each)) differences.push(`${label}: the work graph repeats the process edge ${each}`);
+  return differences;
+}
+
+const ownerLines = (guide: string): string[] => guide.split("\n").flatMap((line) => (line.startsWith("Owner: ") ? [line.slice(7)] : []));
+const wordsOf = (text: string): number => text.split(/\s+/).filter(Boolean).length;
+const metadataValue = (guide: string, key: string): string => new RegExp(`^${key}: "([^"]*)"$`, "m").exec(guide)?.[1] ?? "";
+
+/** The numbered lines under Open questions; none in a clean guide. */
+function openQuestions(guide: string): string[] {
+  const lines = guide.split("\n");
+  const start = lines.indexOf("## Open questions");
+  if (start === -1) return [];
+  const end = lines.findIndex((line, i) => i > start && line.startsWith("## "));
+  return lines.slice(start + 1, end === -1 ? lines.length : end).filter((line) => /^\d+\. /.test(line));
+}
+
+/** The entries of the draft's Product documents list. */
+function documentsOf(guide: string): string[] {
+  const lines = guide.split("\n");
+  const start = lines.indexOf("Product documents:");
+  return start === -1 ? [] : lines.slice(start + 1).filter((line) => line.startsWith("- "));
+}
+
+const excerpt = (line: string): string => (line.length <= 60 ? line : `${line.slice(0, 28)}…${line.slice(-28)}`);
+
+/** Returns one line per way `clean` differs from `draft` beyond what cleanup may remove or refresh. */
+function cleanupDifferences(draft: string, clean: string, name: string): string[] {
+  const refreshed = (line: string): boolean => /^updated-(?:date|by-model): /.test(line);
+  const trim = (lines: string[]): string[] => {
+    const copy = [...lines];
+    while (copy.at(-1)?.trim() === "") copy.pop();
+    return copy;
+  };
+  const expected: string[] = [];
+  let questions = false;
+  for (const line of draft.split("\n")) {
+    if (line === "Product documents:") break;
+    if (line === "## Open questions") questions = true;
+    else if (questions && line.startsWith("## ")) questions = false;
+    if (!questions && !refreshed(line)) expected.push(line.replace(/ \(open question \d+\)/g, ""));
+  }
+  const want = trim(expected);
+  const got = trim(clean.split("\n").filter((line) => !refreshed(line)));
+  const left = [...got];
+  const removed: string[] = [];
+  for (const line of want) {
+    const at = left.indexOf(line);
+    if (at === -1) removed.push(line);
+    else left.splice(at, 1);
+  }
+  const differences = [...removed.filter((line) => line.trim() !== "").map((line) => `${name}: cleanup removed "${excerpt(line)}"`), ...left.filter((line) => line.trim() !== "").map((line) => `${name}: cleanup added "${excerpt(line)}"`)];
+  if (differences.length === 0 && want.join("\n") !== got.join("\n")) differences.push(`${name}: cleanup moved or dropped blank lines`);
+  return differences;
+}
+
+/** Returns one line per way a saved copy breaks the checker, the graphs, the owner's words, the money in the input, or the session's metadata. */
+function outputDifferences(output: Output, example: Example, owners: readonly string[], deferred: readonly string[]): string[] {
+  const { label, text, phase } = output;
+  const differences = checkOverview(text, phase).map((problem) => `${label}: ${problem}`);
+  if (example.prompt.includes(text)) differences.push(`${label}: the copy is taken from the input`);
+  differences.push(...processDifferences(text, label), ...workDifferences(text, label));
+  const said = ownerLines(text);
+  for (const statement of owners) if (!said.includes(statement)) differences.push(`${label}: no Owner: paragraph holds "${statement.slice(0, 40)}"`);
+  if (said.length !== owners.length) differences.push(`${label}: ${said.length} Owner: paragraphs; expected ${owners.length}`);
+  const input = example.prompt.toLowerCase();
+  const money = new Set([...text.matchAll(MONEY)].map((match) => match[0].toLowerCase()).filter((term) => !input.includes(term)));
+  for (const term of money) differences.push(`${label}: a money claim no input supports: ${term}`);
+  const meta = METADATA[label];
+  if (meta === undefined) differences.push(`${label}: an unexpected saved copy`);
+  else {
+    for (const [key, want] of [
+      ["created-date", meta.created],
+      ["updated-date", meta.updated],
+      ["updated-by-model", meta.model],
+    ] as const) {
+      const got = metadataValue(text, key);
+      if (got !== want) differences.push(`${label}: ${key} is ${got}, not ${want}`);
+    }
+  }
+  if (phase === "draft") {
+    const asked = openQuestions(text).map((line) => /^\d+\. (.*\?) — /.exec(line)?.[1] ?? line);
+    if (asked.join("\n") !== deferred.join("\n")) differences.push(`${label}: the open questions are not the deferred questions`);
+  }
+  return differences;
+}
+
+/** Returns one line per way a reply disagrees with the copy it reports or with the questions asked. */
+function replyDifferences(reply: string[], output: Output, draft: string, asked: readonly Asked[], name: string): string[] {
+  const kind = output.phase === "draft" ? "draft" : "cleanup";
+  const line = (prefix: string): string => reply.find((each) => each.startsWith(prefix)) ?? "";
+  const differences: string[] = [];
+  if (Number(WRITTEN.exec(reply[0] ?? "")?.[2]) !== wordsOf(output.text)) differences.push(`${name}: a ${kind} reply's word count differs from the guide`);
+  const owners = /^- Owner statements: (?:none|(\d+) kept)/.exec(line("- Owner statements:"));
+  if (owners === null || Number(owners[1] ?? 0) !== ownerLines(output.text).length) differences.push(`${name}: a ${kind} reply's owner count differs from the guide`);
+  const conflicts = /^- Conflicts: (?:none found|(\d+), marked in the guide)$/.exec(line("- Conflicts:"));
+  if (conflicts === null || Number(conflicts[1] ?? 0) !== output.text.split("\n").filter((each) => each.startsWith("Conflict: ")).length) differences.push(`${name}: a ${kind} reply's conflict count differs from the guide`);
+  const questions = openQuestions(output.text);
+  const header = questions.length === 0 ? "- Open questions: none" : `- Open questions: ${questions.length}, each on its own numbered line below`;
+  if (line("- Open questions:") !== header || reply.filter((each) => /^\d+\. /.test(each)).join("\n") !== questions.join("\n")) differences.push(`${name}: a ${kind} reply's open questions differ from the guide`);
+  const deferred = asked.filter((each) => each.result === "deferred").length;
+  if (line("- Asked:") !== `- Asked: ${asked.length} questions, ${asked.length - deferred} answered, ${deferred} deferred`) differences.push(`${name}: a ${kind} reply's question counts differ from the questions asked`);
+  const documents = documentsOf(draft).filter((each) => each !== "- none found");
+  const read = documents.filter((each) => each.endsWith("— read")).length;
+  if (!line("- Product documents:").startsWith(`- Product documents: ${read} checked of ${documents.length} found;`)) differences.push(`${name}: a ${kind} reply's document counts differ from the draft's list`);
+  return differences;
+}
+
+/** The documented command for `phase`, with the examples' product root in place. */
+const commandFor = (phase: string): string => (phase === "draft" ? COMMANDS[0] : COMMANDS[1]).replace("<product-root>", EXAMPLE_ROOT);
+
+/** Returns one line per way the worked scenarios break what this file expects of them. */
+function kitshelfDifferences(examples: string): string[] {
+  const differences: string[] = [];
+  const all = examplesOf(examples);
+  if (all.length !== 2) differences.push(`Examples: ${all.length} scenarios; expected 2`);
+  const outputs = outputsOf(examples);
+  if (!outputs.some((output) => output.phase === "draft")) differences.push("Examples: no saved draft");
+  if (!outputs.some((output) => output.phase === "clean")) differences.push("Examples: no saved clean guide");
+  all.forEach((example, i) => {
+    const { name } = example;
+    const asked = askedIn(example);
+    for (const each of asked) {
+      if (!example.prompt.includes(each.answer)) differences.push(`${name}: the answer to "${each.question.slice(0, 40)}" is not among the inputs`);
+      if (!["owner words", "created-date", "deferred"].includes(each.result)) differences.push(`${name}: an answer with no result`);
+    }
+    const owners = [...(EARLIER_OWNER[i] ?? []), ...asked.filter((each) => each.result === "owner words").map((each) => each.answer)];
+    for (const statement of owners) if (!example.prompt.includes(statement)) differences.push(`${name}: the owner statement "${statement.slice(0, 40)}" is not in the input`);
+    const deferred = asked.filter((each) => each.result === "deferred").map((each) => each.question);
+    const steps = stepsIn(example.with);
+    let saved: Output | null = null;
+    let draft = "";
+    let passed = false;
+    let prompted = false;
+    let yes = false;
+    let noticed = false;
+    for (const step of steps) {
+      if (step.kind === "saved") {
+        const output: Output = { label: `${name} ${step.phase}`, phase: step.phase, text: step.text };
+        differences.push(...outputDifferences(output, example, owners, deferred));
+        if (step.phase === "draft" && REPLACES[i] === true && !noticed) differences.push(`${name}: the draft replaced the earlier copy before the owner saw the notice`);
+        if (step.phase === "clean") {
+          if (!(prompted && yes)) differences.push(`${name}: the cleanup ran without a fresh yes to the cleanup prompt`);
+          differences.push(...cleanupDifferences(draft, step.text, name));
+        } else draft = step.text;
+        saved = output;
+        passed = false;
+        prompted = false;
+        yes = false;
+      } else if (step.kind === "check") {
+        if (step.command !== commandFor(step.phase)) differences.push(`${name}: a ${step.phase} check ran another command than the documented one`);
+        if (saved?.phase === step.phase && step.exit === 0 && step.lines.includes(`validate-overview: ${step.phase}: pass (${TARGET})`)) passed = true;
+      } else if (step.kind === "pending") {
+        if (step.lines.some((line) => line.startsWith("Notice: this run replaces"))) noticed = true;
+      } else if (step.kind === "answer") {
+        if (!prompted) differences.push(`${name}: an answer to a cleanup prompt nobody asked`);
+        if (!example.prompt.includes(`To the cleanup prompt: ${step.words}`)) differences.push(`${name}: the cleanup answer is not among the inputs`);
+        yes = /^yes\.?$/i.test(step.words);
+      } else {
+        const written = WRITTEN.exec(step.lines[0] ?? "");
+        if (written !== null) {
+          if (saved === null || (written[1] === "draft") !== (saved.phase === "draft")) differences.push(`${name}: a reply reports a copy that was not saved`);
+          else differences.push(...replyDifferences(step.lines, saved, draft, asked, name));
+          const check = /^- Check: (draft|clean) (pass|not run)/.exec(step.lines.find((line) => line.startsWith("- Check:")) ?? "");
+          if (check?.[2] === "pass" && !passed) differences.push(`${name}: a reply reports a ${check[1]} pass before the check ran`);
+          if (check?.[2] === "not run" && step.lines.at(-1) !== commandFor(check[1] ?? "")) differences.push(`${name}: a reply that waits for a ${check[1]} check does not end with its command`);
+        }
+        if (step.lines.at(-1) === PROMPT) {
+          if (!(saved?.phase === "draft" && passed)) differences.push(`${name}: the cleanup prompt comes before the draft check passed`);
+          prompted = true;
+          yes = false;
+        }
+      }
+    }
+    if (saved !== null && !passed) differences.push(`${name}: the last saved copy was never checked`);
+  });
+  return [...new Set(differences)];
+}
+
+/** Replaces occurrence `nth`, counted from 0, of `from`; throws unless the text holds exactly `count` of them, so each case edits the copy it names. */
+function swapAt(text: string, from: string, to: string, nth: number, count: number): string {
+  const at: number[] = [];
+  for (let i = text.indexOf(from); i !== -1; i = text.indexOf(from, i + 1)) at.push(i);
+  const start = at[nth];
+  if (at.length !== count || start === undefined) throw new Error(`${at.length} occurrences, not ${count}: ${from.slice(0, 60)}`);
+  return text.slice(0, start) + to + text.slice(start + from.length);
+}
+
+describe("validate-overview: Kitshelf outputs", () => {
+  const outputs = outputsOf(EXAMPLES);
+  const steps = examplesOf(EXAMPLES).flatMap((example) => stepsIn(example.with));
+
+  test("happy: the scenarios save drafts and a clean guide, in order, and none of them is the 0.1.0 input", () => {
+    expect(outputs.filter((output) => output.phase === "draft").length).toBeGreaterThan(0);
+    expect(outputs.filter((output) => output.phase === "clean").length).toBeGreaterThan(0);
+    expect(outputs.map((output) => output.label)).toEqual(Object.keys(METADATA));
+    const legacy = examplesOf(EXAMPLES)[1]?.prompt ?? "";
+    for (const output of outputs) expect(legacy).not.toContain(output.text);
+  });
+
+  for (const output of outputs) {
+    test(`happy: ${output.label} passes the copied checker as the only target of its own product root, as the example's check result says`, () => {
+      const root = productRoot(output.text);
+      const result = check([output.phase, "--root", root]);
+      expect(result).toEqual({ exit: 0, stdout: `validate-overview: ${output.phase}: pass (${TARGET})\n`, stderr: "" });
+      expect(readdirSync(join(root, "docs"))).toEqual(["product-overview.md"]);
+      const shown = steps.filter((step) => step.kind === "check" && step.phase === output.phase);
+      expect(shown.length).toBeGreaterThan(0);
+      for (const step of shown) if (step.kind === "check") expect({ command: step.command, exit: step.exit, lines: step.lines }).toEqual({ command: commandFor(output.phase), exit: 0, lines: [result.stdout.trim()] });
+    });
+  }
+
+  test("happy: the scenarios have none of the differences this file checks", () => {
+    expect(kitshelfDifferences(EXAMPLES)).toEqual([]);
+  });
+
+  test("happy: every checked copy blocks a borrower who holds a kit and routes them back through the check-in", () => {
+    for (const output of outputs) {
+      const graph = graphOf(output.text, "Process flow");
+      const decision = [...graph.decisions].map((id) => graph.labels.get(id));
+      expect(decision).toEqual(["Does the borrower already have a kit on loan?"]);
+      expect(processDifferences(output.text, output.label)).toEqual([]);
+    }
+  });
+
+  test("happy: every checked copy shows the steward handing the kit to the borrower, in a work graph apart from the process flow", () => {
+    for (const output of outputs) {
+      expect(exchangesOf(graphOf(output.text, "Product work graph"))).toContain(HANDOVER);
+      expect(exchangesOf(graphOf(output.text, "Process flow"))).not.toContain(HANDOVER);
+      expect(workDifferences(output.text, output.label)).toEqual([]);
+    }
+  });
+
+  test("happy: the owner's words stay unchanged in every checked copy, through the update and the cleanup", () => {
+    const [first, second] = examplesOf(EXAMPLES);
+    const answered = (example: Example | undefined): string[] => (example === undefined ? [] : askedIn(example).flatMap((each) => (each.result === "owner words" ? [each.answer] : [])));
+    const owners: Record<string, string[]> = { "Scenario 1": answered(first), "Scenario 2": [...LEGACY_OWNER, ...answered(second)] };
+    for (const output of outputs) {
+      const want = owners[output.label.replace(/ (?:draft|clean)$/, "")] ?? [];
+      expect(want.length).toBeGreaterThan(0);
+      expect(ownerLines(output.text).sort()).toEqual([...want].sort());
+    }
+    const [draft, clean] = outputs.filter((output) => output.label.startsWith("Scenario 2"));
+    if (draft === undefined || clean === undefined) throw new Error("scenario 2 saves no draft or no clean guide");
+    expect(ownerLines(clean.text)).toEqual(ownerLines(draft.text));
+    expect(cleanupDifferences(draft.text, clean.text, "Scenario 2")).toEqual([]);
+  });
+
+  test("happy: the 0.1.0 copy stays input: the checker refuses it in both phases", () => {
+    const update = examplesOf(EXAMPLES)[1];
+    if (update === undefined) throw new Error("examples.md holds no second scenario");
+    const lines = update.prompt.split("\n");
+    const start = lines.indexOf("````markdown");
+    const legacy = lines.slice(start + 1, lines.indexOf("````", start + 1)).join("\n");
+    expect(legacy).toStartWith("# Kitshelf: product overview");
+    expect(checkOverview(legacy, "draft")).toContain("line 1: metadata: the guide does not open with --- frontmatter");
+    expect(checkOverview(legacy, "clean").length).toBeGreaterThan(0);
+  });
+});
+
+describe("validate-overview: Kitshelf mutations", () => {
+  const CHECK_RESULT = '```text\nPhase: draft\nCommand: bun --no-env-file --no-install ./scripts/validate-overview.ts draft --root "/work/kitshelf"\nExit: 0\nvalidate-overview: draft: pass (docs/product-overview.md)\n```\n\n';
+  const PROMPT_END = `${PROMPT}\n\`\`\`\n\n`;
+  const pointer = (copy: string): string => {
+    const clean = outputsOf(copy).find((output) => output.label === "Scenario 2 clean")?.text ?? "";
+    return `line ${linesWith(clean, "(open question 3)")[0]}`;
+  };
+  const cases: readonly (readonly [string, () => string, (copy: string) => string[]])[] = [
+    ["a missing exchange", () => swapAt(EXAMPLES, '  steward -->|"Kit shows Available"| members["Members"]\n', "", 0, 3), () => ["Scenario 1 draft: the work graph lacks Steward → Kit shows Available → Members", "Scenario 1: a draft reply's word count differs from the guide"]],
+    ["a fabricated fee", () => swapAt(EXAMPLES, "A member borrows at no charge:", "A member pays a loan fee:", 0, 1), () => ["Scenario 1 draft: a money claim no input supports: fee"]],
+    [
+      "a missing owner note",
+      () => swapAt(EXAMPLES, "Owner: Stewards are volunteers, so the desk opens only at set hours.\n\n", "", 1, 2),
+      () => [
+        'Scenario 2 clean: no Owner: paragraph holds "Stewards are volunteers, so the desk ope"',
+        "Scenario 2 clean: 4 Owner: paragraphs; expected 5",
+        'Scenario 2: cleanup removed "Owner: Stewards are voluntee…esk opens only at set hours."',
+        "Scenario 2: a cleanup reply's word count differs from the guide",
+        "Scenario 2: a cleanup reply's owner count differs from the guide",
+      ],
+    ],
+    [
+      "a leftover question pointer",
+      () => swapAt(EXAMPLES, "is still being decided by the stewards.", "is still being decided by the stewards (open question 3).", 0, 1),
+      (copy) => [
+        `Scenario 2 clean: ${pointer(copy)}: pointer: a pointer to an open question in a clean guide`,
+        'Scenario 2: cleanup removed "The pickup screen shows no t…ing decided by the stewards."',
+        'Scenario 2: cleanup added "The pickup screen shows no t… stewards (open question 3)."',
+        "Scenario 2: a cleanup reply's word count differs from the guide",
+      ],
+    ],
+    ["a sign-off preceding validation", () => swapAt(swapAt(EXAMPLES, CHECK_RESULT, "", 0, 2), PROMPT_END, `${PROMPT_END}${CHECK_RESULT}`, 0, 2), () => ["Scenario 1: a reply reports a draft pass before the check ran", "Scenario 1: the cleanup prompt comes before the draft check passed"]],
+    ["a parent's assent in place of the owner's yes", () => swapAt(EXAMPLES, 'relayed by the parent: "yes"', 'relayed by the parent: "go ahead with everything"', 0, 1), () => ["Scenario 2: the cleanup answer is not among the inputs", "Scenario 2: the cleanup ran without a fresh yes to the cleanup prompt"]],
+    ["the parent's model ID in the child's draft", () => swapAt(EXAMPLES, 'updated-by-model: "kestrel-4-1"', 'updated-by-model: "heron-3-0"', 0, 2), () => ["Scenario 2 draft: updated-by-model is heron-3-0, not kestrel-4-1"]],
+    [
+      "a replacement before the notice",
+      () => {
+        const copy = EXAMPLES.replace(/```markdown\nPaused: the owner must see the notice first\.[\s\S]*?\n```\n\n/, "");
+        if (copy === EXAMPLES) throw new Error("no notice block");
+        return copy;
+      },
+      () => ["Scenario 2: the draft replaced the earlier copy before the owner saw the notice"],
+    ],
+  ];
+
+  test("happy: the shipped examples have none of these breaks", () => {
+    expect(kitshelfDifferences(EXAMPLES)).toEqual([]);
+  });
+
+  for (const [name, mutate, expected] of cases) {
+    test(`failure: ${name} is reported`, () => {
+      const copy = mutate();
+      expect(copy).not.toBe(EXAMPLES);
+      expect(kitshelfDifferences(copy)).toEqual(expected(copy));
+    });
+  }
 });

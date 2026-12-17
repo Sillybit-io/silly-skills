@@ -1,8 +1,8 @@
 ## Prompt
 
-> Write a product overview of this repository, so new teammates and agents can learn the product before they work on it. Save it in the repository. Do not ask questions.
+> Write a product overview of this repository, so new teammates and agents can learn the product before they work on it. Save it in the repository.
 
-The input is a small repository for Kitshelf, a tool-lending service made up for this example. No file exists at `docs/product-overview.md`. Its product evidence, in full:
+The input is a small repository for Kitshelf, a tool-lending service made up for this example. No file exists at `docs/product-overview.md`. The owner asks in their own main session, so the run can ask them questions. Its product evidence, in full:
 
 ```text
 README.md
@@ -29,6 +29,25 @@ Pickup screen, for stewards
 
 Return guidance, a help page for borrowers
   "Bring the kit back to the steward desk. When the steward checks it in, the kit shows Available again, and you can reserve another one."
+```
+
+The session the run works in reports these facts, also made up for this example:
+
+```text
+Model ID of the session that writes: wren-5-2
+Today: 2026-12-17
+Product root: /work/kitshelf
+The host lets this session run the checker's draft and clean commands from the skill's own folder, outside the product checkout.
+```
+
+The owner's answers, in the order the run asks:
+
+```text
+1. Loans are free for members. The workshop's membership dues pay for the kits.
+2. Two weeks at most. Stewards keep track of it by hand; Kitshelf shows no due date.
+3. Not decided yet. Leave it open.
+4. Leave that open too; the stewards are still deciding.
+5. To the cleanup prompt: Not yet. I want to read it first.
 ```
 
 ## Without skill
@@ -61,105 +80,147 @@ Kitshelf is a web app for lending shared kits, such as a pressure washer or a ti
 Install the dependencies, then start the dev server.
 ```
 
-Every line is true, and renewals are marked as planned. But a newcomer still cannot work from it. It lists the screens one by one and never follows a loan through them, so a reader cannot tell who hands the kit over, or that a kit becomes available again only when a steward checks it in. It names the one-loan limit without its reason, fair access to scarce kits, and without what a blocked borrower can do. It mixes setup steps into a product document, names no source, and asks nothing about the gaps the evidence leaves, such as how long a loan lasts.
+Every line is true, and renewals are marked as planned. But a newcomer still cannot work from it. It lists the screens one by one and never follows a loan through them, so a reader cannot tell who hands the kit over, or that a kit becomes available again only when a steward checks it in. It names the one-loan limit without its reason, fair access to scarce kits, and without what a blocked borrower can do. It mixes setup steps into a product document, names no source, says nothing about how the workshop pays for the kits, and asks nothing about the gaps the evidence leaves, such as how long a loan lasts. Nothing checks the saved file, and nothing tells a reader which parts are still open.
 
 ## With skill
 
-**Steps 1–2.** The request asks for a file and says not to ask, so the run cannot ask. It names no owner file, no other writer, and no link. The loaded instructions do not conflict.
+**Steps 1–2.** The request asks for a file. It does not ask to update or replace an overview, so it is a create-only request; with no file at the target path, that changes nothing. The run is the owner's main session, so it asks the owner itself. The request names no owner file, no other writer, and no link. The loaded instructions do not conflict.
 
 **Steps 3–8.** File-name searches follow the discovery list. Nothing exists at the target path. `docs/product/intent.md` is found by item 3 of the list and is read first; `README.md` is a general match and is read second. Then the run reads the borrower help page for its copy, and the reservation and pickup screens for what they show. It opens no env file and runs no content search. Read: 5 of 120 files, 6 of 50 searches.
 
-**Step 9.** The intent names one main task, borrowing a kit. The run follows it through the reservation screen, the pickup screen, and the return guidance, and notes who acts at each step: the borrower reserves; the steward hands over and checks in. It notes the blocked-borrower message and the missing renew action. Three links stay missing: a loan period, how a renewal would know that nobody is waiting, and what happens to a reservation nobody collects. They become open questions.
+**Step 9.** The intent names one main task, borrowing a kit. The run follows it through the reservation screen, the pickup screen, and the return guidance, and notes who acts and what changes hands at each step. The borrower reserves, and the reservation lands in the stewards' Ready for pickup list. A steward hands the kit over, the borrower brings it back, and a steward checks it in, after which every member sees the kit as Available. The run also notes where the path breaks: a borrower who holds a kit meets a disabled button and a message, and gets back on the path only through a check-in.
 
-**Steps 10–13.** The draft follows format 1. The README holds only setup steps, so no claim rests on it. Renewals end with `(planned)`, and the advice for a borrower who needs a kit for longer ends with `(inferred)`. The run cannot ask, so all three gaps stay under Open questions.
+**Steps 10–11.** The evidence gives the product's purpose, a supported journey, and the graph's relationships. The session reports the writer's model ID, `wren-5-2`, and there is no earlier copy whose creation date could be missing. So no gap blocks the write. Four gaps remain, and the run asks them one at a time, most important first, and waits for each answer:
 
-**Steps 14–15 and 18.** This is the `first run` row. Just before the write, the target path is still free. The run writes the guide once, reads it back in full, and the read-back equals the draft. The reply is the handback block:
+| Question | The owner's answer | Result |
+| --- | --- | --- |
+| How is Kitshelf paid for: does the workshop charge members for a loan, or does something else sustain it? | Loans are free for members. The workshop's membership dues pay for the kits. | owner words |
+| How long may a borrower keep a kit before they must bring it back? | Two weeks at most. Stewards keep track of it by hand; Kitshelf shows no due date. | owner words |
+| How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? | Not decided yet. Leave it open. | deferred |
+| What happens to a reservation that nobody collects? | Leave that open too; the stewards are still deciding. | deferred |
 
-```markdown
-Written: `docs/product-overview.md` — 884 words.
-- Read: 5 of 120 files, 6 of 50 searches.
-- Product documents: 2 checked of 2 found; not read: none
-- Journeys traced: 1: a loan from reservation to check-in
-- Conflicts: none found
-- Owner statements: none
-- Skipped at the budget: none
-- Asked: none
-- Changed since the last run: first run
-- Open questions: 3, each on its own numbered line below
-1. How long may a borrower keep a kit before they must bring it back? — No screen, message, or document gives a loan period.
-2. How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? — The planned renewal depends on it, and no screen shows who is waiting.
-3. What happens to a reservation that nobody collects? — The pickup screen lists reserved kits but shows no time limit and no way to cancel.
-```
+The two answers go into the guide word for word, as `Owner:` paragraphs next to the explanation they belong to. The two deferred gaps stay draft open questions, and the chapter that meets each one says what is not decided, so the caveat outlives the pointer.
 
-The file it wrote at `docs/product-overview.md`:
+**Steps 12–14.** The draft follows the 0.2.0 guide. Its frontmatter takes both dates from the session's day, 2026-12-17, and the model ID from the session itself. The guide teaches the loan as numbered steps with a worked example. Its process flow draws the blocked reservation and the way back through the check-in. Its work graph draws who hands what to whom. Renewals end with `(planned)`. The guide says nothing about money that the owner did not say, and it gives no advice for a borrower who needs a kit for longer, because no source gives any.
+
+**Steps 15–18.** This is the `first run` row. Just before the write, the target path is still free. The run writes the draft once, reads it back in full, and the read-back equals the draft.
+
+The saved draft, in full:
 
 ````markdown
+---
+created-date: "2026-12-17"
+updated-date: "2026-12-17"
+updated-by-model: "wren-5-2"
+version: "0.2.0"
+---
+
 # Kitshelf
 
-Product overview · format 1 · 2026-12-17
+## The product in one sentence
 
-Kitshelf lends a small set of shared kits, such as a pressure washer or a tile cutter, to the members of one community workshop. There are far fewer kits than members who want them, so one idea shapes the whole product: every member should get a fair turn. This guide follows one loan from the reservation to the return, explains the rule that keeps turns fair, and says what is planned but not built.
+Kitshelf lends a small set of shared kits, such as a pressure washer or a tile cutter, to the members of one community workshop, one kit per borrower at a time, so that every member gets a fair turn.
 
-## Two roles share every loan
+## The problem
 
-A borrower is a workshop member who needs a kit for a job. A borrower reserves a kit, collects it, uses it, and brings it back.
+The workshop has far fewer kits than members who want them. Without a rule, the members who ask first would hold the kits and everyone else would wait. The product intent says that access must be fair, and every part of Kitshelf follows from that.
 
-A steward keeps the kits at the steward desk. A steward hands each kit over at pickup and checks it in when it comes back.
+## Who it is for
 
-Kitshelf does not move kits itself. It tells a borrower what they can reserve, and it tells a steward what to hand over and what is still out. A kit changes hands twice in every loan, and a steward is there both times.
+A borrower is a workshop member who needs a kit for a job. A borrower reserves a kit on the reservation screen, collects it at the steward desk, uses it, and brings it back.
 
-## A loan from start to finish
+A steward keeps the kits at the steward desk. On the pickup screen, a steward hands each kit over at pickup and checks it in when it comes back.
 
-A borrower needs the tile cutter for a weekend job. This is the path the borrower and a steward take.
+Every other member sees on the reservation screen whether a kit is Available, Reserved, or On loan.
 
-1. The borrower opens the reservation screen. Each kit shows Available, Reserved, or On loan. The tile cutter shows Available.
-2. The borrower presses **Reserve this kit**. The screen answers "Reserved. Collect it from the steward desk." Other borrowers now see the tile cutter as Reserved, so nobody else can take it.
-3. At the desk, a steward opens the pickup screen. The tile cutter is in the **Ready for pickup** list. The steward gives the borrower the kit and presses **Hand over**. The kit now shows On loan.
-4. The borrower does the job. On the reservation screen, their kit on loan has one link: **How to return**.
-5. The borrower brings the kit back to the steward desk. The steward finds it in the **Out on loan** list and presses **Check in**.
-6. The kit shows Available again. The tile cutter is ready for the next member, and the borrower can reserve another kit.
+## What people can do
 
-The loan ends at step 6, not when the borrower walks in with the kit. Until a steward presses Check in, the kit still counts as on loan for everyone, the borrower included.
+The main journey is a loan, from the reservation to the check-in. A kit changes hands twice in every loan, and a steward is there both times.
+
+1. The borrower opens the reservation screen. Each kit shows Available, Reserved, or On loan.
+2. On an available kit, the borrower presses **Reserve this kit**. The screen answers "Reserved. Collect it from the steward desk." Other borrowers now see the kit as Reserved.
+3. At the desk, a steward opens the pickup screen, finds the kit under **Ready for pickup**, gives it to the borrower, and presses **Hand over**. The kit now shows On loan.
+4. The borrower uses the kit. On the reservation screen, their kit on loan has one link: **How to return**.
+5. The borrower brings the kit back to the steward desk. The steward finds it under **Out on loan** and presses **Check in**.
+6. The kit shows Available again, and the borrower can reserve another kit.
+
+For example, a borrower needs the tile cutter for a weekend job. They press Reserve this kit, and the screen tells them to collect it from the steward desk; every other borrower now sees the tile cutter as Reserved. At the desk, a steward hands it over, and it shows On loan. When the job is done, the borrower brings it back. The tile cutter shows Available only once the steward presses Check in, not when the borrower walks in with it.
+
+### When a reservation is blocked
+
+A borrower holds at most one kit at a time. The product intent gives the reason: there are far fewer kits than members who want them, and the limit keeps access fair. While a borrower has a kit on loan, the Reserve button is disabled, and the screen says "You already have a kit on loan. Return it before you reserve another."
+
+A blocked borrower has one way forward: bring the kit back to the steward desk and wait for the check-in. Once a steward checks it in, the Reserve button works for them again.
+
+### How long a loan lasts
+
+No screen shows a loan period or a due date. The owner gave the rule:
+
+Owner: Two weeks at most. Stewards keep track of it by hand; Kitshelf shows no due date.
+
+## How the product is organized
+
+Kitshelf has three parts. Borrowers use the reservation screen to see each kit's state, to reserve a kit, and to find how to return one. Stewards use the pickup screen, with two lists: Ready for pickup, for the kits to hand over, and Out on loan, for the kits to check in. A help page, the return guidance, tells borrowers how to bring a kit back.
+
+## Process flow
+
+```mermaid
+flowchart TD
+  open["Borrower opens the reservation screen"] --> holds{"Does the borrower already have a kit on loan?"}
+  holds -->|"Yes"| blocked["Reserve is disabled: Return it before you reserve another"]
+  blocked -->|"Borrower brings that kit back"| checkin["Steward presses Check in"]
+  holds -->|"No"| reserved["Borrower presses Reserve this kit; the kit shows Reserved"]
+  reserved -->|"Borrower comes to the steward desk"| handover["Steward presses Hand over; the kit shows On loan"]
+  handover -->|"Borrower brings the kit back"| checkin
+  checkin -->|"The kit shows Available"| open
+```
+
+The flow starts each time a borrower opens the reservation screen. A borrower who already has a kit on loan takes the Yes branch: the Reserve button is disabled, and the only way back is to return that kit and wait for a steward to press Check in. Every other borrower reserves the kit, collects it at the steward desk, and brings it back. The borrower is responsible for reserving and returning; a steward is responsible for the hand-over and the check-in. The loan ends at the check-in, and only then can the borrower reserve again.
+
+## Product work graph
 
 ```mermaid
 flowchart LR
-  available["Available"] -->|"Borrower: Reserve this kit"| reserved["Reserved"]
-  reserved -->|"Steward: Hand over"| onloan["On loan"]
-  onloan -->|"Steward: Check in"| available
+  borrower["Borrower"] -->|"Reservation"| queue["Steward queue: Ready for pickup"]
+  queue -->|"Reserved kit to hand over"| steward["Steward"]
+  steward -->|"Kit, handed over"| borrower
+  borrower -->|"Returned kit"| steward
+  steward -->|"Kit shows Available"| members["Members"]
 ```
 
-The diagram shows the three states a kit moves through, and who moves it at each arrow. Only the first arrow belongs to the borrower. The other two happen at the steward desk, with the kit in hand.
+A borrower's reservation goes into the stewards' queue, the Ready for pickup list. From that list, a steward takes the reserved kit and hands it to the borrower. The borrower is responsible for the kit until they bring it back to a steward. The steward's check-in is the output every other member sees: the kit shows Available again. Kitshelf itself moves no kit; it carries the reservation to the stewards and the kit's state to the members.
 
-## Why a borrower holds only one kit
+## Product principles
 
-A borrower holds at most one kit at a time. The product intent gives the reason: there are far fewer kits than members who want them, and the limit keeps access fair.
+Fair access comes first. A borrower holds at most one kit at a time, because there are far fewer kits than members who want them. A loan ends only when a steward checks the kit in.
 
-A borrower meets the rule on the reservation screen. While they have a kit on loan, the Reserve button is disabled, and the screen says "You already have a kit on loan. Return it before you reserve another."
+## Vocabulary
 
-A blocked borrower has one way forward: finish the job, bring the kit back to the steward desk, and wait for the steward to check it in. Once their kit shows Available again, the Reserve button works for them. No screen offers a way to hold a second kit or to wait in line for one.
+A kit is a shared tool, such as a pressure washer or a tile cutter, that members borrow. A borrower is a member who reserves and uses a kit. A steward keeps the kits at the steward desk. Available, Reserved, and On loan are the three states a kit shows on the reservation screen. Hand over is the steward's step that starts a loan, and Check in is the steward's step that ends it.
 
-How long a borrower may keep a kit is not known. (open question 1)
+## Business model
 
-## Renewals are planned, not built
+A member borrows at no charge: the owner says the workshop's membership dues pay for the kits.
 
-A borrower cannot renew a loan today. No screen has a renew action; the only link on a kit on loan is How to return.
+Owner: Loans are free for members. The workshop's membership dues pay for the kits.
 
-The product intent plans one change: a borrower may renew a loan once when nobody else is waiting for that kit. (planned) No screen shows who is waiting for a kit today, so how Kitshelf would know that nobody is waiting is still open. (open question 2)
+## Where it stands today
 
-Until renewals exist, a borrower who needs a kit for longer brings it back and reserves it again once a steward has checked it in, if no other member reserved it first. (inferred)
+Reserving, handing over, and checking in work today. A borrower cannot renew a loan: no screen has a renew action. The product intent plans one renewal per loan when nobody else is waiting for that kit (planned). How Kitshelf would know that nobody is waiting is not decided yet (open question 1).
+
+The pickup screen shows no time limit on a reservation and no cancel action. What happens to a reservation that nobody collects is not decided yet (open question 2).
 
 ## Open questions
 
-1. How long may a borrower keep a kit before they must bring it back? — No screen, message, or document gives a loan period.
-2. How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? — The planned renewal depends on it, and no screen shows who is waiting.
-3. What happens to a reservation that nobody collects? — The pickup screen lists reserved kits but shows no time limit and no way to cancel.
+1. How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? — The planned renewal depends on it, no screen shows who is waiting, and the owner has not decided yet.
+2. What happens to a reservation that nobody collects? — The pickup screen shows no time limit and no cancel action, and the stewards are still deciding.
 
 ## Sources
 
 - Purpose, the one-kit rule and its reason, the two roles, and planned renewals: the product intent — stated
 - The loan steps, the states a kit shows, and the blocked-borrower message: the reservation screen and the pickup screen — observed
-- Returns and check-in: the return guidance for borrowers and the pickup screen's Check in button — observed
-- What a borrower does until renewals exist — inferred
+- Returns and check-in: the return guidance for borrowers and the pickup screen's Check in button — stated, observed
+- The business model and the loan period: the owner's answers in this run — owner
 
 Product documents:
 
@@ -167,22 +228,64 @@ Product documents:
 - `README.md` — read
 ````
 
-A newcomer can now answer five questions from the guide alone, and each answer matches the input:
+**Step 19.** The host lets this session run the exact draft command, so the run is its own runner. It runs the command from the skill's own folder, outside the product checkout, with the product root it was given, and gets back:
+
+```text
+Phase: draft
+Command: bun --no-env-file --no-install ./scripts/validate-overview.ts draft --root "/work/kitshelf"
+Exit: 0
+validate-overview: draft: pass (docs/product-overview.md)
+```
+
+**Step 20.** The saved draft passed its check, every gap has an answer or a deferral, and the review material holds no owner words. The run lists the exact removals and ends with the cleanup prompt. The reply is the handback block:
+
+```markdown
+Written: `docs/product-overview.md` — draft saved, 1330 words.
+- Writes: draft saved
+- Check: draft pass
+- Waiting for: a cleanup answer
+- Next: the removals and the cleanup prompt
+- Read: 5 of 120 files, 6 of 50 searches.
+- Product documents: 2 checked of 2 found; not read: none
+- Journeys traced: 1: a loan from reservation to check-in
+- Conflicts: none found
+- Owner statements: 2 kept word for word
+- Skipped at the budget: none
+- Asked: 4 questions, 2 answered, 2 deferred
+- Changed since the last run: first run
+- Open questions: 2, each on its own numbered line below
+1. How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? — The planned renewal depends on it, no screen shows who is waiting, and the owner has not decided yet.
+2. What happens to a reservation that nobody collects? — The pickup screen shows no time limit and no cancel action, and the stewards are still deciding.
+Cleanup removes: `## Open questions` with its 2 questions, the 2 pointers `(open question 1)` and `(open question 2)`, and the `Product documents:` list. The source groups, every caveat, both `Owner:` paragraphs, and both diagrams stay.
+is everything good? should I clean up?
+```
+
+The owner's answer to the cleanup prompt: "Not yet. I want to read it first."
+
+That is not a yes to the prompt, so this is the `cleanup declined` row. The run writes nothing more, and the draft stays as it was saved and checked:
+
+```markdown
+Not written: the draft stays as it is.
+- Writes: none
+- Next: ask for a change; the update and check gates run again before a new cleanup prompt
+```
+
+A newcomer can now answer five questions from the draft alone, and each answer matches the input or the owner's words:
 
 1. Why limit loans? There are far fewer kits than members who want them, and the limit keeps access fair. The intent says so.
-2. Who reserves and who hands off? The borrower reserves on the reservation screen; a steward hands the kit over at the desk. The two screens show it.
+2. Who reserves and who hands off? The borrower reserves on the reservation screen; a steward hands the kit over at the desk. The two screens show it, and the work graph draws it.
 3. When is the kit available again? When a steward presses Check in, not when the borrower walks in. The pickup screen and the return guidance show it.
-4. What can a blocked borrower do? Bring their kit back and wait for check-in; then the Reserve button works again. The blocked message says so.
-5. Can they renew today? No. Renewals are planned, and no screen has a renew action.
+4. What can a blocked borrower do? Bring their kit back and wait for the check-in; then the Reserve button works again. The blocked message says so, and the process flow draws the way back.
+5. Who pays for the kits? The workshop's membership dues, and a loan is free. Only the owner said so, and the guide says it in the owner's words.
 
-The guide makes no claim about pricing, names no person, and names files only in its `Product documents:` list.
+The guide names no person, and names files only in its `Product documents:` list. When the owner has read it, a new request to clean up starts a run that checks the draft again and asks the cleanup prompt itself; the "Not yet" never turns into a yes.
 
 <!-- markdownlint-disable-next-line MD024 -->
 ## Prompt
 
 > Update the product overview.
 
-The input is the same Kitshelf repository as the first scenario, with two differences. Version 0.1.0 of this skill wrote `docs/product-overview.md` on 2026-12-01, and the owner then edited it. The file `docs/product-overview.previous.md` still holds a backup that 0.1.0 made of an even earlier copy. The run is the owner's own session, so it can ask. The copy at the target path, in full:
+The owner says this to an agent in their main session. That agent, the parent, launches a product-analyst child run with this skill and passes the owner's words on as given. The repository is the same as in the first scenario, with two differences. Version 0.1.0 of this skill wrote `docs/product-overview.md` on 2026-12-01, and the owner then edited it. The file `docs/product-overview.previous.md` still holds a backup that 0.1.0 made of an even earlier copy. The copy at the target path, in full:
 
 ````markdown
 # Kitshelf: product overview
@@ -350,10 +453,32 @@ We are starting with the wood shop members and will add the metal shop later.
 > - README.md — stated
 ````
 
+The two sessions report these facts, also made up for this example:
+
+```text
+Model ID of the child run that writes: kestrel-4-1
+Model ID of the parent agent: heron-3-0
+Today: 2026-12-17, and 2026-12-18 when the owner answers the cleanup prompt
+Product root: /work/kitshelf
+The child's host gives it no shell, so it cannot run the checker.
+The parent's host lets it run the checker's draft and clean commands from the skill's own folder, outside the product checkout.
+```
+
+The owner's answers, given to the parent in the order the questions arrive:
+
+```text
+1. 2026-12-01. That was the first run.
+2. Stewards keep it by hand. Kitshelf shows no due date.
+3. I can't answer that yet. Leave it open.
+4. Not decided yet. Leave it open.
+5. The stewards are still deciding. Leave it open.
+6. To the cleanup prompt: yes
+```
+
 <!-- markdownlint-disable-next-line MD024 -->
 ## Without skill
 
-A competent agent with no skill loaded reads the existing overview, keeps its shape, and edits it in place. It reads `docs/product-overview.previous.md` too, because the name looks like a product document, and finds nothing newer there. It saves without asking, because the request said to update, and replies:
+The parent hands the task to a helper agent with no skill loaded. The helper reads the existing overview, keeps its shape, and edits it in place. It reads `docs/product-overview.previous.md` too, because the name looks like a product document, and finds nothing newer there. It saves without showing the owner anything first, because the parent said to update, and replies to the parent:
 
 ```markdown
 Updated docs/product-overview.md: refreshed the date and added the blocked-borrower message to "What people can do". The older copy in docs/product-overview.previous.md was out of date, so I left it alone.
@@ -369,144 +494,197 @@ The change it made to the file:
 +- A borrower with a kit on loan cannot reserve another
 ```
 
-The owner's words survive, because the agent changed almost nothing. That is also the problem: the overview still reads like a set of slides, with the explanation hidden in notes, and the newcomer still cannot follow a loan from reservation to check-in. The agent replaced the file without a preview or a yes, kept no record of which lines were the owner's, and treated an old backup as a source.
+The owner's words survive, because the helper changed almost nothing. That is also the problem: the overview still reads like a set of slides, with the explanation hidden in notes, and the newcomer still cannot follow a loan from reservation to check-in. The owner learns of the replacement only afterwards, from the parent. The helper kept no record of which lines were the owner's, treated an old backup as a source, left the old pricing question where it was, and checked nothing it saved.
 
 <!-- markdownlint-disable-next-line MD024 -->
 ## With skill
 
-**Steps 1–2.** The request asks to update the product overview. The run is the owner's session, so it can ask. The loaded instructions do not conflict.
+**Steps 1–2.** The parent passed on the owner's own words, "Update the product overview.", so this is an explicit update in a child run. The child asks the owner only through its parent, and it returns the notice before it replaces the file. The writer is this child run. Its session reports `kestrel-4-1`, so that is the model ID it writes, never the parent's `heron-3-0`. The loaded instructions do not conflict.
 
-**Steps 3–8.** A file exists at the target path. The run reads it in full first and screens it: it holds no secret and no personal data. The discovery list then finds `docs/product/intent.md` and `README.md`. The retired backup path plays no part: the run never looks it up, so it is not found, read, counted, or named, and nothing writes or deletes it. The run reads the help page and the two screens, as in the first scenario. Read: 6 of 120 files, 6 of 50 searches.
+**Steps 3–8.** A file exists at the target path. The run reads it in full first and screens it: it holds no secret and no personal data. It has the 0.1.0 title, the dated marker line, and the eleven titles in order, so it is in the 0.1.0 format. The run keeps the whole copy in its context as the retained copy. The discovery list then finds `docs/product/intent.md` and `README.md`. The retired backup path plays no part: the run never looks it up, so it is not found, read, counted, or named, and nothing writes or deletes it. The run reads the help page and the two screens, as in the first scenario. Read: 6 of 120 files, 6 of 50 searches.
 
-**Steps 9–13.** The journey is the same as in the first scenario. The run asks three gap questions in one message: how long a loan may last and whether the product enforces it, how a renewal would know that nobody is waiting, and what happens to a reservation nobody collects. The owner answers only the third: "Stewards cancel a reservation that nobody collects within two days." The pickup screen has no cancel action, so the answer becomes an `Owner:` paragraph, a `Conflict:` paragraph, and an open question.
+**Step 9.** The journey, its handoffs, and its blocked branch are the same as in the first scenario.
 
-**Step 16, recognition and reconciliation.** The copy has the 0.1.0 title, the dated marker line, and the eleven titles in order, so it is in the 0.1.0 format. The run maps each owner reference to its words:
+**Steps 10–11, through the parent.** The run rechecks the earlier copy as gaps, not as evidence. Two of its headlines, under The problem and Vocabulary, rest on a Basis entry marked `inferred`; the product intent and the screens now say both things, so the new guide rests on those sources and on nothing in the old headlines. The old open question about a charge is still open, so it is asked again. The 0.1.0 copy has no creation date, and that gap blocks every write. The run asks five questions, one at a time, the blocking one first. Each goes to the parent in a pending block; the parent shows the question to the owner unchanged and resumes this same child with the owner's own answer. The third pending block, in full:
+
+```markdown
+Paused: a question for the owner.
+- Target: `docs/product-overview.md`
+- Phase: intake
+- Writes: none
+- Check: none
+- Waiting for: an answer
+- Next: answer the question; the run goes on against the same copy
+How is Kitshelf paid for: does the workshop charge members for a loan, or does something else sustain it?
+```
+
+The owner leaves it unanswered: "I can't answer that yet. Leave it open." The parent passes those words back as given. It does not guess a business model, and it does not answer for the owner. All five questions and their answers:
+
+| Question | The owner's answer | Result |
+| --- | --- | --- |
+| When was the product overview first written? Its marker line gives 2026-12-01, the date of one run. | 2026-12-01. That was the first run. | created-date |
+| Does Kitshelf enforce the two-week limit, or do stewards keep it by hand? | Stewards keep it by hand. Kitshelf shows no due date. | owner words |
+| How is Kitshelf paid for: does the workshop charge members for a loan, or does something else sustain it? | I can't answer that yet. Leave it open. | deferred |
+| How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? | Not decided yet. Leave it open. | deferred |
+| What happens to a reservation that nobody collects? | The stewards are still deciding. Leave it open. | deferred |
+
+**Step 17, reconciliation.** The run maps each owner reference of the 0.1.0 copy to its words:
 
 - `H: owner` under "Who it is for" gives the headline: "Members of one community workshop who need a tool for a single job."
 - The note that ends `[owner: the owner]` gives: "Stewards are volunteers, so the desk opens only at set hours."
 - `1: owner` under "Product principles" gives bullet 1: "Nobody keeps a kit for more than two weeks"
 - The paragraph after the notes of "Who it is for" fits no part of a section, so a person added it: "We are starting with the wood shop members and will add the metal shop later."
 
-Each has a clear place in the new guide, so nothing is unresolved. The generated headlines, bullets, and notes are superseded by the journey and its prose. The business-model question is retained as open question 4.
+Each has a clear place in the new guide, so nothing is unresolved. With the answer about the two-week limit, the new guide holds five `Owner:` paragraphs. The generated headlines, bullets, and notes give way to the journey and its prose.
 
-**Step 16, the preview.** The run shows the preview and asks:
+**Step 17, the notice.** The child returns the pending block with the notice. This is the `notice pending` row:
 
 ```markdown
-Update preview for `docs/product-overview.md`
+Paused: the owner must see the notice first.
+- Target: `docs/product-overview.md`
+- Phase: draft
+- Writes: none
+- Check: none
+- Waiting for: the notice to reach the owner
+- Next: show the owner the notice, then resume this run with notice delivered
+Notice: this run replaces `docs/product-overview.md` with the new guide. No backup is made.
 - Current copy: the 0.1.0 format, dated 2026-12-01, 685 words, opening "**Kitshelf lends shared workshop kits to members, one kit at a time.**"
-- Changes: the opening — the product promise and its fairness idea replace the one-sentence headline; a loan from start to finish — new, with six steps and the three states of a kit; the one-kit rule — now says why and what a blocked borrower can do; renewals — marked planned, with an open question on waiting; uncollected reservations — your answer, with a conflict, because the pickup screen has no cancel action; the slide sections, notes, and Basis lists — replaced by prose and grouped sources
-- Owner statements: 5 kept word for word, one of them your answer today; none superseded. The paragraph about the wood shop and the metal shop had no label, so it is kept as your words. Say so if someone else wrote it.
-- Format: moves from the 0.1.0 format to format 1
-- How the write works: one write replaces the file, then a full read-back. No other file is written and no copy is kept. This holds only while nobody else saves to the file and no path on the way is a link. To keep the current text, copy it yourself first; Git can restore it only from a commit you made.
-Replace `docs/product-overview.md` with the new guide? Answer yes or no.
-```
-
-The owner answers "yes".
-
-**Steps 16 and 18.** The run reads the whole target again; it is the copy it previewed. This is the `approved` row. The run replaces the file in one write, reads it back in full, and the read-back equals the draft. The reply is the handback block:
-
-```markdown
-Written: `docs/product-overview.md` — 1098 words.
-- Read: 6 of 120 files, 6 of 50 searches.
-- Product documents: 3 checked of 3 found; not read: none
-- Journeys traced: 1: a loan from reservation to check-in
-- Conflicts: 1, marked in the guide
+- Changes: the format — frontmatter and the 0.2.0 chapters replace the slide sections, notes, and Basis lists; what people can do — a loan from start to finish in six steps, with the blocked-borrower message and its way back; process flow and work graph — new; the problem and vocabulary — rewritten from the product intent and the screens, because the old headlines had no source; business model, renewals, and uncollected reservations — open questions you deferred; created-date — 2026-12-01, as you confirmed
 - Owner statements: 5 kept word for word
-- Skipped at the budget: none
-- Asked: 3 of at most 5 gap questions, 1 answered
-- Changed since the last run: the format, the opening, a loan from start to finish, the one-kit rule, renewals, uncollected reservations, Open questions, Sources
-- Open questions: 4, each on its own numbered line below
-1. Does Kitshelf enforce the two-week limit, or do stewards keep it by hand? — No screen shows a loan period or a due date.
-2. How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? — The planned renewal depends on it, and no screen shows who is waiting.
-3. How does a steward cancel a reservation that nobody collects? — The owner says stewards cancel after two days, and the pickup screen has no cancel action.
-4. Does the workshop charge members for a loan? — No screen or document mentions a charge.
+- How the write works: one write replaces the file, then a full read-back. No other file is written and no copy is kept. This holds only while nobody else saves to the file and no path on the way is a link. To keep the current text, copy it yourself first; Git can restore it only from a commit you made.
 ```
 
-The file it wrote at `docs/product-overview.md`:
+The parent shows the notice to the owner, unchanged, before anything is saved, and then resumes the same child with "Notice delivered: the owner saw the notice." That only confirms delivery. The authority is still the owner's explicit request to update, so the owner is not asked to vote. Had the owner only asked for an overview, the parent would also have had to ask the replacement question and pass back the owner's own answer.
+
+**Steps 17 and 18.** The child reads the whole target again, and it equals the retained copy. This is the `update` row. The run replaces the file in one write, reads it back in full, and the read-back equals the draft.
+
+The saved draft, in full:
 
 ````markdown
+---
+created-date: "2026-12-01"
+updated-date: "2026-12-17"
+updated-by-model: "kestrel-4-1"
+version: "0.2.0"
+---
+
 # Kitshelf
 
-Product overview · format 1 · 2026-12-17
+## The product in one sentence
 
-Kitshelf lends a small set of shared kits, such as a pressure washer or a tile cutter, to the members of one community workshop. There are far fewer kits than members who want them, so one idea shapes the whole product: every member should get a fair turn. This guide follows one loan from the reservation to the return, explains the rule that keeps turns fair, and says what is planned but not built.
+Kitshelf lends a small set of shared kits, such as a pressure washer or a tile cutter, to the members of one community workshop, one kit per borrower at a time, so that every member gets a fair turn.
+
+## The problem
+
+The workshop has far fewer kits than members who want them. Without a rule, the members who ask first would hold the kits and everyone else would wait. The product intent says that access must be fair, and every part of Kitshelf follows from that.
+
+## Who it is for
+
+Kitshelf serves the members of one community workshop. The owner describes them, and where the product starts:
 
 Owner: Members of one community workshop who need a tool for a single job.
 
 Owner: We are starting with the wood shop members and will add the metal shop later.
 
-## Two roles share every loan
+A borrower is a workshop member who needs a kit for a job. A borrower reserves a kit on the reservation screen, collects it at the steward desk, uses it, and brings it back.
 
-A borrower is a workshop member who needs a kit for a job. A borrower reserves a kit, collects it, uses it, and brings it back.
-
-A steward keeps the kits at the steward desk. A steward hands each kit over at pickup and checks it in when it comes back.
+A steward keeps the kits at the steward desk. On the pickup screen, a steward hands each kit over at pickup and checks it in when it comes back.
 
 Owner: Stewards are volunteers, so the desk opens only at set hours.
 
-Kitshelf does not move kits itself. It tells a borrower what they can reserve, and it tells a steward what to hand over and what is still out. A kit changes hands twice in every loan, and a steward is there both times.
+Every other member sees on the reservation screen whether a kit is Available, Reserved, or On loan.
 
-## A loan from start to finish
+## What people can do
 
-A borrower needs the tile cutter for a weekend job. This is the path the borrower and a steward take.
+The main journey is a loan, from the reservation to the check-in. A kit changes hands twice in every loan, and a steward is there both times.
 
-1. The borrower opens the reservation screen. Each kit shows Available, Reserved, or On loan. The tile cutter shows Available.
-2. The borrower presses **Reserve this kit**. The screen answers "Reserved. Collect it from the steward desk." Other borrowers now see the tile cutter as Reserved, so nobody else can take it.
-3. At the desk, a steward opens the pickup screen. The tile cutter is in the **Ready for pickup** list. The steward gives the borrower the kit and presses **Hand over**. The kit now shows On loan.
-4. The borrower does the job. On the reservation screen, their kit on loan has one link: **How to return**.
-5. The borrower brings the kit back to the steward desk. The steward finds it in the **Out on loan** list and presses **Check in**.
-6. The kit shows Available again. The tile cutter is ready for the next member, and the borrower can reserve another kit.
+1. The borrower opens the reservation screen. Each kit shows Available, Reserved, or On loan.
+2. On an available kit, the borrower presses **Reserve this kit**. The screen answers "Reserved. Collect it from the steward desk." Other borrowers now see the kit as Reserved.
+3. At the desk, a steward opens the pickup screen, finds the kit under **Ready for pickup**, gives it to the borrower, and presses **Hand over**. The kit now shows On loan.
+4. The borrower uses the kit. On the reservation screen, their kit on loan has one link: **How to return**.
+5. The borrower brings the kit back to the steward desk. The steward finds it under **Out on loan** and presses **Check in**.
+6. The kit shows Available again, and the borrower can reserve another kit.
 
-The loan ends at step 6, not when the borrower walks in with the kit. Until a steward presses Check in, the kit still counts as on loan for everyone, the borrower included.
+For example, a borrower needs the tile cutter for a weekend job. They press Reserve this kit, and the screen tells them to collect it from the steward desk; every other borrower now sees the tile cutter as Reserved. At the desk, a steward hands it over, and it shows On loan. When the job is done, the borrower brings it back. The tile cutter shows Available only once the steward presses Check in, not when the borrower walks in with it.
 
-```mermaid
-flowchart LR
-  available["Available"] -->|"Borrower: Reserve this kit"| reserved["Reserved"]
-  reserved -->|"Steward: Hand over"| onloan["On loan"]
-  onloan -->|"Steward: Check in"| available
-```
+### When a reservation is blocked
 
-The diagram shows the three states a kit moves through, and who moves it at each arrow. Only the first arrow belongs to the borrower. The other two happen at the steward desk, with the kit in hand.
+A borrower holds at most one kit at a time. The product intent gives the reason: there are far fewer kits than members who want them, and the limit keeps access fair. While a borrower has a kit on loan, the Reserve button is disabled, and the screen says "You already have a kit on loan. Return it before you reserve another."
 
-The pickup screen lists each reserved kit under Ready for pickup. It shows no time limit on a reservation and no way to cancel one, so what the product does with a reservation that nobody collects is not known. (open question 3)
+A blocked borrower has one way forward: bring the kit back to the steward desk and wait for the check-in. Once a steward checks it in, the Reserve button works for them again.
 
-Owner: Stewards cancel a reservation that nobody collects within two days.
+### How long a loan lasts
 
-Conflict: the owner says stewards cancel a reservation that nobody collects within two days; the product does not offer a cancel action on the pickup screen. (open question 3)
-
-## Why a borrower holds only one kit
-
-A borrower holds at most one kit at a time. The product intent gives the reason: there are far fewer kits than members who want them, and the limit keeps access fair.
-
-A borrower meets the rule on the reservation screen. While they have a kit on loan, the Reserve button is disabled, and the screen says "You already have a kit on loan. Return it before you reserve another."
-
-A blocked borrower has one way forward: finish the job, bring the kit back to the steward desk, and wait for the steward to check it in. Once their kit shows Available again, the Reserve button works for them. No screen offers a way to hold a second kit or to wait in line for one.
+The owner set a limit on every loan:
 
 Owner: Nobody keeps a kit for more than two weeks
 
-No screen shows a loan period or a due date. Whether Kitshelf enforces the two weeks in some way the screens do not show, or stewards keep it by hand, is not known. (open question 1)
+No screen shows a loan period or a due date. The owner explained how the limit is kept today:
 
-## Renewals are planned, not built
+Owner: Stewards keep it by hand. Kitshelf shows no due date.
 
-A borrower cannot renew a loan today. No screen has a renew action; the only link on a kit on loan is How to return.
+## How the product is organized
 
-The product intent plans one change: a borrower may renew a loan once when nobody else is waiting for that kit. (planned) No screen shows who is waiting for a kit today, so how Kitshelf would know that nobody is waiting is still open. (open question 2)
+Kitshelf has three parts. Borrowers use the reservation screen to see each kit's state, to reserve a kit, and to find how to return one. Stewards use the pickup screen, with two lists: Ready for pickup, for the kits to hand over, and Out on loan, for the kits to check in. A help page, the return guidance, tells borrowers how to bring a kit back.
 
-Until renewals exist, a borrower who needs a kit for longer brings it back and reserves it again once a steward has checked it in, if no other member reserved it first. (inferred)
+## Process flow
+
+```mermaid
+flowchart TD
+  open["Borrower opens the reservation screen"] --> holds{"Does the borrower already have a kit on loan?"}
+  holds -->|"Yes"| blocked["Reserve is disabled: Return it before you reserve another"]
+  blocked -->|"Borrower brings that kit back"| checkin["Steward presses Check in"]
+  holds -->|"No"| reserved["Borrower presses Reserve this kit; the kit shows Reserved"]
+  reserved -->|"Borrower comes to the steward desk"| handover["Steward presses Hand over; the kit shows On loan"]
+  handover -->|"Borrower brings the kit back"| checkin
+  checkin -->|"The kit shows Available"| open
+```
+
+The flow starts each time a borrower opens the reservation screen. A borrower who already has a kit on loan takes the Yes branch: the Reserve button is disabled, and the only way back is to return that kit and wait for a steward to press Check in. Every other borrower reserves the kit, collects it at the steward desk, and brings it back. The borrower is responsible for reserving and returning; a steward is responsible for the hand-over and the check-in. The loan ends at the check-in, and only then can the borrower reserve again.
+
+## Product work graph
+
+```mermaid
+flowchart LR
+  borrower["Borrower"] -->|"Reservation"| queue["Steward queue: Ready for pickup"]
+  queue -->|"Reserved kit to hand over"| steward["Steward"]
+  steward -->|"Kit, handed over"| borrower
+  borrower -->|"Returned kit"| steward
+  steward -->|"Kit shows Available"| members["Members"]
+```
+
+A borrower's reservation goes into the stewards' queue, the Ready for pickup list. From that list, a steward takes the reserved kit and hands it to the borrower. The borrower is responsible for the kit until they bring it back to a steward. The steward's check-in is the output every other member sees: the kit shows Available again. Kitshelf itself moves no kit; it carries the reservation to the stewards and the kit's state to the members.
+
+## Product principles
+
+Fair access comes first. A borrower holds at most one kit at a time, because there are far fewer kits than members who want them. A loan ends only when a steward checks the kit in.
+
+## Vocabulary
+
+A kit is a shared tool, such as a pressure washer or a tile cutter, that members borrow. A borrower is a member who reserves and uses a kit. A steward keeps the kits at the steward desk. Available, Reserved, and On loan are the three states a kit shows on the reservation screen. Hand over is the steward's step that starts a loan, and Check in is the steward's step that ends it.
+
+## Business model
+
+How Kitshelf is paid for, and whether a member pays anything to borrow a kit, is not known yet: no screen or document mentions money, and the owner has not answered (open question 1).
+
+## Where it stands today
+
+Reserving, handing over, and checking in work today. A borrower cannot renew a loan: no screen has a renew action. The product intent plans one renewal per loan when nobody else is waiting for that kit (planned). How Kitshelf would know that nobody is waiting is not decided yet (open question 2).
+
+The pickup screen shows no time limit on a reservation and no cancel action. What happens to a reservation that nobody collects is still being decided by the stewards (open question 3).
 
 ## Open questions
 
-1. Does Kitshelf enforce the two-week limit, or do stewards keep it by hand? — No screen shows a loan period or a due date.
-2. How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? — The planned renewal depends on it, and no screen shows who is waiting.
-3. How does a steward cancel a reservation that nobody collects? — The owner says stewards cancel after two days, and the pickup screen has no cancel action.
-4. Does the workshop charge members for a loan? — No screen or document mentions a charge.
+1. How is Kitshelf paid for: does the workshop charge members for a loan, or does something else sustain it? — No screen or document mentions money, and the owner has not answered yet.
+2. How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? — The planned renewal depends on it, no screen shows who is waiting, and the owner has not decided yet.
+3. What happens to a reservation that nobody collects? — The pickup screen shows no time limit and no cancel action, and the stewards are still deciding.
 
 ## Sources
 
 - Purpose, the one-kit rule and its reason, the two roles, and planned renewals: the product intent — stated
-- The loan steps, the states a kit shows, the blocked-borrower message, and the missing cancel action: the reservation screen and the pickup screen — observed
-- Returns and check-in: the return guidance for borrowers and the pickup screen's Check in button — observed
-- Who the product is for, the wood shop start, volunteer stewards, the two-week limit, and cancelling uncollected reservations: the owner, in the earlier overview and in this run — owner
-- What a borrower does until renewals exist — inferred
+- The loan steps, the states a kit shows, and the blocked-borrower message: the reservation screen and the pickup screen — observed
+- Returns and check-in: the return guidance for borrowers and the pickup screen's Check in button — stated, observed
+- Who Kitshelf serves first, volunteer stewards, and the two-week limit: the owner, in the earlier overview and in this run — owner
 
 Product documents:
 
@@ -515,4 +693,237 @@ Product documents:
 - `README.md` — read
 ````
 
-Nothing else changed: the run wrote only the target path, and the old backup file is where it was, untouched and unread. A second update later starts the same way. The run recognizes this guide as format 1, keeps its five `Owner:` paragraphs, shows a fresh preview, and needs a fresh yes in that run.
+**Step 19, the check handoff.** The child cannot run the checker, so the draft is saved but not checked. It returns the handback block, which ends with the command:
+
+```markdown
+Written: `docs/product-overview.md` — draft saved, 1456 words.
+- Writes: draft saved
+- Check: draft not run: this run has no shell
+- Waiting for: a check run
+- Next: run the `draft` command and return its phase, exit, and lines to this run; no cleanup prompt
+- Read: 6 of 120 files, 6 of 50 searches.
+- Product documents: 3 checked of 3 found; not read: none
+- Journeys traced: 1: a loan from reservation to check-in
+- Conflicts: none found
+- Owner statements: 5 kept word for word
+- Skipped at the budget: none
+- Asked: 5 questions, 2 answered, 3 deferred
+- Changed since the last run: the format, the problem, who it is for, what people can do, process flow, product work graph, vocabulary, business model, where it stands today, open questions, sources
+- Open questions: 3, each on its own numbered line below
+1. How is Kitshelf paid for: does the workshop charge members for a loan, or does something else sustain it? — No screen or document mentions money, and the owner has not answered yet.
+2. How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? — The planned renewal depends on it, no screen shows who is waiting, and the owner has not decided yet.
+3. What happens to a reservation that nobody collects? — The pickup screen shows no time limit and no cancel action, and the stewards are still deciding.
+bun --no-env-file --no-install ./scripts/validate-overview.ts draft --root "/work/kitshelf"
+```
+
+The parent runs that exact command from the skill's own folder, outside the product checkout, and resumes the same child with the phase, the exit, and the lines it got back:
+
+```text
+Phase: draft
+Command: bun --no-env-file --no-install ./scripts/validate-overview.ts draft --root "/work/kitshelf"
+Exit: 0
+validate-overview: draft: pass (docs/product-overview.md)
+```
+
+**Step 20.** The child reads the whole target again, and it equals the draft it wrote. The draft passed, every gap has an answer or a deferral, and the review material holds no owner words. The child lists the exact removals and ends with the cleanup prompt:
+
+```markdown
+Written: `docs/product-overview.md` — draft saved, 1456 words.
+- Writes: draft saved
+- Check: draft pass
+- Waiting for: a cleanup answer
+- Next: the removals and the cleanup prompt
+- Read: 6 of 120 files, 6 of 50 searches.
+- Product documents: 3 checked of 3 found; not read: none
+- Journeys traced: 1: a loan from reservation to check-in
+- Conflicts: none found
+- Owner statements: 5 kept word for word
+- Skipped at the budget: none
+- Asked: 5 questions, 2 answered, 3 deferred
+- Changed since the last run: the format, the problem, who it is for, what people can do, process flow, product work graph, vocabulary, business model, where it stands today, open questions, sources
+- Open questions: 3, each on its own numbered line below
+1. How is Kitshelf paid for: does the workshop charge members for a loan, or does something else sustain it? — No screen or document mentions money, and the owner has not answered yet.
+2. How will Kitshelf know that nobody is waiting for a kit, so a renewal can go ahead? — The planned renewal depends on it, no screen shows who is waiting, and the owner has not decided yet.
+3. What happens to a reservation that nobody collects? — The pickup screen shows no time limit and no cancel action, and the stewards are still deciding.
+Cleanup removes: `## Open questions` with its 3 questions, the 3 pointers `(open question 1)` to `(open question 3)`, and the `Product documents:` list. The source groups, every caveat, all five `Owner:` paragraphs, and both diagrams stay.
+is everything good? should I clean up?
+```
+
+The parent shows the removals and the prompt to the owner unchanged. Its own view of the draft is no answer, and it writes no yes of its own.
+
+The owner's answer to the cleanup prompt, relayed by the parent: "yes"
+
+That is the owner's fresh plain yes to this prompt, for the draft it names, so this is the `cleanup` row. On 2026-12-18 the child reads the whole target again, and it still equals the checked draft. It removes exactly the listed material and nothing else, keeps each sentence around a pointer, sets `updated-date` to 2026-12-18 and `updated-by-model` to its own model ID, and keeps `created-date` and `version`. It replaces the file in one write, reads it back in full, and the read-back equals the clean guide.
+
+The saved clean guide, in full:
+
+````markdown
+---
+created-date: "2026-12-01"
+updated-date: "2026-12-18"
+updated-by-model: "kestrel-4-1"
+version: "0.2.0"
+---
+
+# Kitshelf
+
+## The product in one sentence
+
+Kitshelf lends a small set of shared kits, such as a pressure washer or a tile cutter, to the members of one community workshop, one kit per borrower at a time, so that every member gets a fair turn.
+
+## The problem
+
+The workshop has far fewer kits than members who want them. Without a rule, the members who ask first would hold the kits and everyone else would wait. The product intent says that access must be fair, and every part of Kitshelf follows from that.
+
+## Who it is for
+
+Kitshelf serves the members of one community workshop. The owner describes them, and where the product starts:
+
+Owner: Members of one community workshop who need a tool for a single job.
+
+Owner: We are starting with the wood shop members and will add the metal shop later.
+
+A borrower is a workshop member who needs a kit for a job. A borrower reserves a kit on the reservation screen, collects it at the steward desk, uses it, and brings it back.
+
+A steward keeps the kits at the steward desk. On the pickup screen, a steward hands each kit over at pickup and checks it in when it comes back.
+
+Owner: Stewards are volunteers, so the desk opens only at set hours.
+
+Every other member sees on the reservation screen whether a kit is Available, Reserved, or On loan.
+
+## What people can do
+
+The main journey is a loan, from the reservation to the check-in. A kit changes hands twice in every loan, and a steward is there both times.
+
+1. The borrower opens the reservation screen. Each kit shows Available, Reserved, or On loan.
+2. On an available kit, the borrower presses **Reserve this kit**. The screen answers "Reserved. Collect it from the steward desk." Other borrowers now see the kit as Reserved.
+3. At the desk, a steward opens the pickup screen, finds the kit under **Ready for pickup**, gives it to the borrower, and presses **Hand over**. The kit now shows On loan.
+4. The borrower uses the kit. On the reservation screen, their kit on loan has one link: **How to return**.
+5. The borrower brings the kit back to the steward desk. The steward finds it under **Out on loan** and presses **Check in**.
+6. The kit shows Available again, and the borrower can reserve another kit.
+
+For example, a borrower needs the tile cutter for a weekend job. They press Reserve this kit, and the screen tells them to collect it from the steward desk; every other borrower now sees the tile cutter as Reserved. At the desk, a steward hands it over, and it shows On loan. When the job is done, the borrower brings it back. The tile cutter shows Available only once the steward presses Check in, not when the borrower walks in with it.
+
+### When a reservation is blocked
+
+A borrower holds at most one kit at a time. The product intent gives the reason: there are far fewer kits than members who want them, and the limit keeps access fair. While a borrower has a kit on loan, the Reserve button is disabled, and the screen says "You already have a kit on loan. Return it before you reserve another."
+
+A blocked borrower has one way forward: bring the kit back to the steward desk and wait for the check-in. Once a steward checks it in, the Reserve button works for them again.
+
+### How long a loan lasts
+
+The owner set a limit on every loan:
+
+Owner: Nobody keeps a kit for more than two weeks
+
+No screen shows a loan period or a due date. The owner explained how the limit is kept today:
+
+Owner: Stewards keep it by hand. Kitshelf shows no due date.
+
+## How the product is organized
+
+Kitshelf has three parts. Borrowers use the reservation screen to see each kit's state, to reserve a kit, and to find how to return one. Stewards use the pickup screen, with two lists: Ready for pickup, for the kits to hand over, and Out on loan, for the kits to check in. A help page, the return guidance, tells borrowers how to bring a kit back.
+
+## Process flow
+
+```mermaid
+flowchart TD
+  open["Borrower opens the reservation screen"] --> holds{"Does the borrower already have a kit on loan?"}
+  holds -->|"Yes"| blocked["Reserve is disabled: Return it before you reserve another"]
+  blocked -->|"Borrower brings that kit back"| checkin["Steward presses Check in"]
+  holds -->|"No"| reserved["Borrower presses Reserve this kit; the kit shows Reserved"]
+  reserved -->|"Borrower comes to the steward desk"| handover["Steward presses Hand over; the kit shows On loan"]
+  handover -->|"Borrower brings the kit back"| checkin
+  checkin -->|"The kit shows Available"| open
+```
+
+The flow starts each time a borrower opens the reservation screen. A borrower who already has a kit on loan takes the Yes branch: the Reserve button is disabled, and the only way back is to return that kit and wait for a steward to press Check in. Every other borrower reserves the kit, collects it at the steward desk, and brings it back. The borrower is responsible for reserving and returning; a steward is responsible for the hand-over and the check-in. The loan ends at the check-in, and only then can the borrower reserve again.
+
+## Product work graph
+
+```mermaid
+flowchart LR
+  borrower["Borrower"] -->|"Reservation"| queue["Steward queue: Ready for pickup"]
+  queue -->|"Reserved kit to hand over"| steward["Steward"]
+  steward -->|"Kit, handed over"| borrower
+  borrower -->|"Returned kit"| steward
+  steward -->|"Kit shows Available"| members["Members"]
+```
+
+A borrower's reservation goes into the stewards' queue, the Ready for pickup list. From that list, a steward takes the reserved kit and hands it to the borrower. The borrower is responsible for the kit until they bring it back to a steward. The steward's check-in is the output every other member sees: the kit shows Available again. Kitshelf itself moves no kit; it carries the reservation to the stewards and the kit's state to the members.
+
+## Product principles
+
+Fair access comes first. A borrower holds at most one kit at a time, because there are far fewer kits than members who want them. A loan ends only when a steward checks the kit in.
+
+## Vocabulary
+
+A kit is a shared tool, such as a pressure washer or a tile cutter, that members borrow. A borrower is a member who reserves and uses a kit. A steward keeps the kits at the steward desk. Available, Reserved, and On loan are the three states a kit shows on the reservation screen. Hand over is the steward's step that starts a loan, and Check in is the steward's step that ends it.
+
+## Business model
+
+How Kitshelf is paid for, and whether a member pays anything to borrow a kit, is not known yet: no screen or document mentions money, and the owner has not answered.
+
+## Where it stands today
+
+Reserving, handing over, and checking in work today. A borrower cannot renew a loan: no screen has a renew action. The product intent plans one renewal per loan when nobody else is waiting for that kit (planned). How Kitshelf would know that nobody is waiting is not decided yet.
+
+The pickup screen shows no time limit on a reservation and no cancel action. What happens to a reservation that nobody collects is still being decided by the stewards.
+
+## Sources
+
+- Purpose, the one-kit rule and its reason, the two roles, and planned renewals: the product intent — stated
+- The loan steps, the states a kit shows, and the blocked-borrower message: the reservation screen and the pickup screen — observed
+- Returns and check-in: the return guidance for borrowers and the pickup screen's Check in button — stated, observed
+- Who Kitshelf serves first, volunteer stewards, and the two-week limit: the owner, in the earlier overview and in this run — owner
+````
+
+The child cannot check the clean guide either, so it returns the handback block with the `clean` command as its last line:
+
+```markdown
+Written: `docs/product-overview.md` — cleanup saved, 1331 words.
+- Writes: cleanup saved
+- Check: clean not run: this run has no shell
+- Waiting for: a check run
+- Next: run the `clean` command and return its phase, exit, and lines to this run
+- Read: 6 of 120 files, 6 of 50 searches.
+- Product documents: 3 checked of 3 found; not read: none
+- Journeys traced: 1: a loan from reservation to check-in
+- Conflicts: none found
+- Owner statements: 5 kept word for word
+- Skipped at the budget: none
+- Asked: 5 questions, 2 answered, 3 deferred
+- Changed since the last run: cleanup only
+- Open questions: none
+bun --no-env-file --no-install ./scripts/validate-overview.ts clean --root "/work/kitshelf"
+```
+
+The parent runs it and resumes the child with the result:
+
+```text
+Phase: clean
+Command: bun --no-env-file --no-install ./scripts/validate-overview.ts clean --root "/work/kitshelf"
+Exit: 0
+validate-overview: clean: pass (docs/product-overview.md)
+```
+
+The child reads the target once more, finds the clean guide it wrote, and replies:
+
+```markdown
+Written: `docs/product-overview.md` — cleanup saved, 1331 words.
+- Writes: cleanup saved
+- Check: clean pass
+- Waiting for: nothing
+- Next: none; the run never asks to clean up again
+- Read: 6 of 120 files, 6 of 50 searches.
+- Product documents: 3 checked of 3 found; not read: none
+- Journeys traced: 1: a loan from reservation to check-in
+- Conflicts: none found
+- Owner statements: 5 kept word for word
+- Skipped at the budget: none
+- Asked: 5 questions, 2 answered, 3 deferred
+- Changed since the last run: cleanup only
+- Open questions: none
+```
+
+Nothing else changed: the run wrote only the target path, twice, each time after its own gate, and the old backup file is where it was, untouched and unread. The clean guide still holds all five owner statements word for word, both diagrams, and every caveat: the business model, the renewal check, and uncollected reservations each still say what is not known. A later update recognizes this file as a 0.2.0 clean guide, keeps its five `Owner:` paragraphs, asks only the gaps it finds then, and does not restore the three questions that cleanup removed.
