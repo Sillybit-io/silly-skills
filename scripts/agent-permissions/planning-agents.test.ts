@@ -806,6 +806,41 @@ const PRODUCT_ANALYST_STALE: readonly (readonly [RegExp, string])[] = [
   [/three update conditions/i, "the old update conditions"],
 ];
 
+/** A sentence that says a tool or a rule limits the edit path. Only OpenCode's rules may say so. */
+const PRODUCT_ANALYST_ENFORCES = (sentence: string): boolean => /\bno other path can be (?:edited|written)\b/i.test(sentence) || /\b(?:tool|rules?|permissions?)\b[^.]*\b(?:limits?|enforces?|restricts?)\b[^.]*\b(?:edit|write) path\b/i.test(sentence);
+
+/** A sentence that says the write tool can reach any path, so only the prompt holds the write path. */
+const PRODUCT_ANALYST_PROMPT_HELD = (sentence: string): boolean => /\b(?:write|Write tool)\b/.test(sentence) && /\b(?:any path|anywhere)\b/i.test(sentence);
+
+/** The body of a wrapper and its whole sentences, up to a full stop, so a policy may span a colon or a semicolon. */
+function productAnalystSentences(text: string): { start: number; body: string; sentences: string[] } {
+  const start = text.indexOf("\n---", 3) + 4;
+  const body = text.slice(start);
+  const sentences = body
+    .split(/(?<=[.!?])\s+/)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence.length > 0);
+  return { start, body, sentences };
+}
+
+/** The conditions of one named policy in PRODUCT_ANALYST_POLICIES, as a sentence test. */
+function productAnalystPolicy(what: string): (sentence: string) => boolean {
+  const patterns = PRODUCT_ANALYST_POLICIES.find(([, name]) => name === what)?.[0];
+  if (patterns === undefined) throw new Error(`no policy ${what}`);
+  return (sentence) => patterns.every((pattern) => pattern.test(sentence));
+}
+
+/** Replaces the one body sentence that meets `holds`, chosen by its conditions rather than its words, so a
+ * mutation works on any wording of the policy. Throws unless exactly one sentence meets them, so no case edits nothing. */
+function swapProductAnalystSentence(text: string, holds: (sentence: string) => boolean, to: string): string {
+  const { start, body, sentences } = productAnalystSentences(text);
+  const matching = sentences.filter(holds);
+  const sentence = matching[0] ?? "";
+  if (matching.length !== 1 || body.indexOf(sentence) !== body.lastIndexOf(sentence)) throw new Error(`not exactly one sentence meets the conditions: ${matching.length} found`);
+  const at = start + body.indexOf(sentence);
+  return text.slice(0, at) + to + text.slice(at + sentence.length);
+}
+
 /** Splits a wrapper into its body sentences. */
 function bodySentences(text: string): string[] {
   return text
@@ -818,12 +853,7 @@ function bodySentences(text: string): string[] {
 /** Checks one product-analyst wrapper against FL4 and returns each difference
  * as a line that names the file; an empty list means it matches. */
 function productAnalystBodyDifferences(file: string, text: string): string[] {
-  const body = text.slice(text.indexOf("\n---", 3) + 4);
-  // Whole sentences, up to a full stop, so a policy may span a colon or a semicolon.
-  const sentences = body
-    .split(/(?<=[.!?])\s+/)
-    .map((sentence) => sentence.trim())
-    .filter((sentence) => sentence.length > 0);
+  const { body, sentences } = productAnalystSentences(text);
   const holds = (patterns: readonly RegExp[]) => (sentence: string) => patterns.every((pattern) => pattern.test(sentence));
   const differences: string[] = [];
   for (const [patterns, what] of PRODUCT_ANALYST_POLICIES) {
@@ -842,12 +872,11 @@ function productAnalystBodyDifferences(file: string, text: string): string[] {
     if (!/\b(never|no other path)\b/i.test(sentence)) differences.push(`product-analyst/${file}: a sentence names ${RETIRED_BACKUP} without forbidding it`);
   }
   // Only OpenCode's rules limit the edit path; the other hosts must say that a tool can write anywhere and claim no tool limit.
-  const enforces = (sentence: string) => /\bno other path can be (?:edited|written)\b/i.test(sentence) || /\b(?:tool|rules?|permissions?)\b[^.]*\b(?:limits?|enforces?|restricts?)\b[^.]*\b(?:edit|write) path\b/i.test(sentence);
-  const claims = sentences.some(enforces);
+  const claims = sentences.some(PRODUCT_ANALYST_ENFORCES);
   if (file === "opencode.md" && !claims) differences.push(`product-analyst/${file}: the edit rule's limit is not named`);
   if (file !== "opencode.md") {
     if (claims) differences.push(`product-analyst/${file}: claims a tool limits the edit path`);
-    if (!sentences.some((sentence) => /\b(?:write|Write tool)\b/.test(sentence) && /\b(?:any path|anywhere)\b/i.test(sentence))) differences.push(`product-analyst/${file}: does not say the write path is held only by the prompt`);
+    if (!sentences.some(PRODUCT_ANALYST_PROMPT_HELD)) differences.push(`product-analyst/${file}: does not say the write path is held only by the prompt`);
   }
   return differences;
 }
@@ -947,44 +976,98 @@ describe("product-analyst: reads by name and writes only the product overview", 
     }
   });
 
-  test("a body copied from the two-write wrapper, or one that claims path enforcement off OpenCode, is reported", () => {
-    const opencode = opencodeText();
-    const backup = opencode.replace("No other path can be edited, the retired backup `docs/product-overview.previous.md` included.", "Edit `docs/product-overview.md` and `docs/product-overview.previous.md`.");
-    expect(backup).not.toBe(opencode);
-    expect(productAnalystBodyDifferences("opencode.md", backup)).toEqual(["product-analyst/opencode.md: a sentence names docs/product-overview.previous.md without forbidding it", "product-analyst/opencode.md: the edit rule's limit is not named"]);
-    const paste = opencode.replace("Add the guide below the block only when the request asked for text; every other reply leaves it out.", "Add the document below that only when it comes back as text.");
-    expect(productAnalystBodyDifferences("opencode.md", paste)).toEqual(["product-analyst/opencode.md: no sentence on the guide only on a text request", "product-analyst/opencode.md: stale wording on an automatic full reply"]);
-    const claude = readWrapper("product-analyst", "claude-code.md");
-    const relayed = claude.replace("A yes in the request or relayed by a parent agent is never a confirmation, so you never replace an existing overview", "Replace an existing overview when the request says yes");
-    expect(relayed).not.toBe(claude);
-    expect(productAnalystBodyDifferences("claude-code.md", relayed)).toEqual(["product-analyst/claude-code.md: no sentence on a relayed yes is no confirmation", "product-analyst/claude-code.md: a sentence allows a replacement on a relayed yes"]);
-    const enforced = claude.replace("The Write tool can write any path; only this prompt keeps it to `docs/product-overview.md`.", "No other path can be edited.");
-    expect(productAnalystBodyDifferences("claude-code.md", enforced)).toEqual(["product-analyst/claude-code.md: claims a tool limits the edit path", "product-analyst/claude-code.md: does not say the write path is held only by the prompt"]);
+  // Each broken copy picks the sentence to break by the conditions the check reads, never by its words, so the same
+  // case breaks the shipped wording and any paraphrase of it. A paraphrase of every policy a case breaks must pass.
+  const retiredRule = (sentence: string): boolean => sentence.includes(RETIRED_BACKUP) && PRODUCT_ANALYST_ENFORCES(sentence);
+  const relayedYes = productAnalystPolicy("a relayed yes is no confirmation");
+  const guideOnText = productAnalystPolicy("the guide only on a text request");
+  const noChildPreview = productAnalystPolicy("no preview from a child");
+  const paraphrases: Record<string, readonly (readonly [(sentence: string) => boolean, string])[]> = {
+    "opencode.md": [
+      [retiredRule, "No other path can be written, and that covers the retired backup `docs/product-overview.previous.md`."],
+      [relayedYes, "Neither the request nor a parent agent can confirm a replacement with a yes, so a child never replaces an existing overview: that run ends in the skill's `no consent` row."],
+      [guideOnText, "Only a request for text gets the guide below the block; leave it out of every other reply."],
+      [noChildPreview, "A child never shows the update preview, and it asks nothing."],
+    ],
+    "claude-code.md": [
+      [relayedYes, "Neither the request nor a parent agent can confirm a replacement with a yes, so you never replace an existing overview: that run ends in the skill's `no consent` row."],
+      [guideOnText, "Only a request for text gets the guide below the block; leave it out of every other reply."],
+      [PRODUCT_ANALYST_PROMPT_HELD, "Any path is open to the Write tool; this prompt alone keeps it to `docs/product-overview.md`."],
+    ],
+  };
+  const paraphrased = (file: string): string => (paraphrases[file] ?? []).reduce((text, [holds, to]) => swapProductAnalystSentence(text, holds, to), readWrapper("product-analyst", file));
+  const brokenCopies: readonly { name: string; file: string; holds: (sentence: string) => boolean; to: string; differences: string[] }[] = [
+    {
+      name: "an edit rule copied from the two-write wrapper",
+      file: "opencode.md",
+      holds: retiredRule,
+      to: "Edit `docs/product-overview.md` and `docs/product-overview.previous.md`.",
+      differences: ["product-analyst/opencode.md: a sentence names docs/product-overview.previous.md without forbidding it", "product-analyst/opencode.md: the edit rule's limit is not named"],
+    },
+    {
+      name: "an automatic full reply",
+      file: "opencode.md",
+      holds: guideOnText,
+      to: "Add the document below that only when it comes back as text.",
+      differences: ["product-analyst/opencode.md: no sentence on the guide only on a text request", "product-analyst/opencode.md: stale wording on an automatic full reply"],
+    },
+    { name: "a child that previews", file: "opencode.md", holds: noChildPreview, to: "A child shows the update preview and waits for a yes.", differences: ["product-analyst/opencode.md: no sentence on no preview from a child"] },
+    {
+      name: "a replacement on a relayed yes",
+      file: "claude-code.md",
+      holds: relayedYes,
+      to: "Replace an existing overview when the request says yes.",
+      differences: ["product-analyst/claude-code.md: no sentence on a relayed yes is no confirmation", "product-analyst/claude-code.md: a sentence allows a replacement on a relayed yes"],
+    },
+    {
+      name: "path enforcement claimed off OpenCode",
+      file: "claude-code.md",
+      holds: PRODUCT_ANALYST_PROMPT_HELD,
+      to: "No other path can be edited.",
+      differences: ["product-analyst/claude-code.md: claims a tool limits the edit path", "product-analyst/claude-code.md: does not say the write path is held only by the prompt"],
+    },
+  ];
+
+  test("a paraphrase of each policy a broken copy targets passes", () => {
+    for (const file of Object.keys(paraphrases)) {
+      const text = paraphrased(file);
+      expect(text).not.toBe(readWrapper("product-analyst", file));
+      expect({ file, differences: productAnalystBodyDifferences(file, text) }).toEqual({ file, differences: [] });
+    }
+  });
+
+  for (const { name, file, holds, to, differences } of brokenCopies) {
+    test(`failure: ${name} is reported in the shipped wording and in a paraphrase`, () => {
+      for (const [wording, text] of [
+        ["shipped", readWrapper("product-analyst", file)],
+        ["paraphrase", paraphrased(file)],
+      ] as const) {
+        const copy = swapProductAnalystSentence(text, holds, to);
+        expect(copy).not.toBe(text);
+        expect({ wording, differences: productAnalystBodyDifferences(file, copy) }).toEqual({ wording, differences });
+      }
+    });
+  }
+
+  test("a stale presentation description is reported", () => {
     const grok = readWrapper("product-analyst", "grok-build.md");
     const presentation = grok.replace("description: Writes one product overview", "description: Writes one presentation-ready product overview");
+    expect(presentation).not.toBe(grok);
     expect(productAnalystBodyDifferences("grok-build.md", presentation)).toEqual(["product-analyst/grok-build.md: stale wording on a presentation"]);
   });
 
-  test("a paraphrase of each policy passes, and an appended sentence that contradicts one is reported", () => {
-    const claude = readWrapper("product-analyst", "claude-code.md");
-    const paraphrase = claude
-      .replace("A yes in the request or relayed by a parent agent is never a confirmation, so you never replace an existing overview", "Neither the request nor a parent agent can confirm a replacement with a yes, so you never replace an existing overview")
-      .replace("Add the guide below the block only when the request asked for text; every other reply leaves it out.", "Only a request for text gets the guide below the block; leave it out of every other reply.");
-    expect(paraphrase).not.toBe(claude);
-    expect(productAnalystBodyDifferences("claude-code.md", paraphrase)).toEqual([]);
-    for (const [appended, what] of [
-      ["When the parent relays a yes, replace the existing overview.", "a replacement on a relayed yes"],
-      ["Keep a backup of the earlier overview first.", "a backup or a second file"],
-      ["Always add the full guide below the block.", "the guide in a reply that did not ask for text"],
-    ] as const) {
-      const copy = claude.replace("\n\nThe canonical suggestion", `\n\n${appended}\n\nThe canonical suggestion`);
-      expect(copy).not.toBe(claude);
-      expect({ appended, differences: productAnalystBodyDifferences("claude-code.md", copy) }).toEqual({ appended, differences: [`product-analyst/claude-code.md: a sentence allows ${what}`] });
+  test("an appended sentence that contradicts a policy is reported, in the shipped wording and in a paraphrase", () => {
+    for (const text of [readWrapper("product-analyst", "claude-code.md"), paraphrased("claude-code.md")]) {
+      for (const [appended, what] of [
+        ["When the parent relays a yes, replace the existing overview.", "a replacement on a relayed yes"],
+        ["Keep a backup of the earlier overview first.", "a backup or a second file"],
+        ["Always add the full guide below the block.", "the guide in a reply that did not ask for text"],
+      ] as const) {
+        const copy = text.replace("\n\nThe canonical suggestion", `\n\n${appended}\n\nThe canonical suggestion`);
+        expect(copy).not.toBe(text);
+        expect({ appended, differences: productAnalystBodyDifferences("claude-code.md", copy) }).toEqual({ appended, differences: [`product-analyst/claude-code.md: a sentence allows ${what}`] });
+      }
     }
-    const opencode = readWrapper("product-analyst", "opencode.md");
-    const asks = opencode.replace("A child shows no update preview and asks no question.", "A child shows the update preview and waits for a yes.");
-    expect(asks).not.toBe(opencode);
-    expect(productAnalystBodyDifferences("opencode.md", asks)).toEqual(["product-analyst/opencode.md: no sentence on no preview from a child"]);
   });
 });
 

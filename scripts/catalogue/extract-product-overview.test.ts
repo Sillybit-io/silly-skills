@@ -339,6 +339,26 @@ function outcomeDifferences(skill: string): string[] {
   return differences;
 }
 
+/** Words that tie a reply to what the request asked for rather than to the row the run ended in. */
+const BY_REQUEST = /\b(?:request for|asks? for|asked for) text\b/i;
+
+/** Returns one line per rule that gives the full report or the guide to a request for text instead of the `text` row,
+ * or leaves an unsafe text request free to get them. The row decides the reply; an unsafe guide is never shown. */
+function textReplyRuleDifferences(skill: string): string[] {
+  const sentencesOf = (text: string): string[] =>
+    unfenced(text)
+      .join("\n")
+      .split(/(?<=[.!?])\s+/);
+  const differences: string[] = [];
+  const handback = sentencesOf(section(skill, "The handback block", "###"));
+  const grants = handback.filter((sentence) => /\bevery line below\b/i.test(sentence));
+  if (grants.length === 0 || grants.some((sentence) => !sentence.includes("`text` row") || BY_REQUEST.test(sentence))) differences.push("Handback: the full report goes to a request for text, not to the `text` row");
+  if (!handback.some((sentence) => sentence.includes("`unsafe output`") && /\bno\b[^.]*\bguide\b/i.test(sentence))) differences.push("Handback: no rule keeps the report and the guide out of an unsafe output reply");
+  const returns = sentencesOf(section(skill, "Workflow")).filter((sentence) => /\bguide below\b/i.test(sentence));
+  if (returns.length === 0 || returns.some((sentence) => !sentence.includes("`text` row") || BY_REQUEST.test(sentence))) differences.push("Workflow: the guide goes to a request for text, not to the `text` row");
+  return differences;
+}
+
 /* ── discovery and the reading budget ──────────────────────────────────────── */
 
 type Item = { patterns: RegExp[]; words: string[]; scope: string };
@@ -465,6 +485,24 @@ function documentsOf(guide: string): { path: string; state: string }[] {
 }
 
 const WITHHELD = "withheld";
+/** The one entry of a Product documents list when discovery found no product document. */
+const NONE_FOUND = "- none found";
+
+/** The Sources lines that are source groups: bullets that name no document, no withheld document, and not none found. */
+function sourceGroups(guide: string): string[] {
+  return (parts(guide).find((part) => part.title === SOURCES)?.lines ?? []).filter((line) => line.startsWith("- ") && !line.startsWith("- `") && !line.startsWith(`- ${WITHHELD}:`) && line !== NONE_FOUND);
+}
+
+/** The state of the Product documents list: it lists documents, says none found alone, mixes the two, or is missing or empty. */
+function inventoryOf(guide: string): "documents" | "none found" | "mixed" | "empty" {
+  const lines = parts(guide).find((part) => part.title === SOURCES)?.lines ?? [];
+  const at = lines.indexOf("Product documents:");
+  if (at === -1) return "empty";
+  const none = lines.slice(at + 1).includes(NONE_FOUND);
+  const documents = documentsOf(guide).length > 0;
+  if (none) return documents ? "mixed" : "none found";
+  return documents ? "documents" : "empty";
+}
 
 /** True for a path that names a person or a personal folder: an email address, a home folder, or a top-level personal folder. */
 function unsafePath(path: string): boolean {
@@ -500,14 +538,16 @@ function guideDifferences(guide: string, sources: string): string[] {
   for (const match of text.matchAll(/\(open question (\d+)\)/g)) {
     if (Number(match[1]) > questions.length) differences.push(`Guide: a pointer to open question ${match[1]}, which does not exist`);
   }
-  const sourceLines = (parts(guide).find((part) => part.title === SOURCES)?.lines ?? []).filter((line) => line.startsWith("- "));
-  const groups = sourceLines.filter((line) => !line.startsWith("- `") && !line.startsWith(`- ${WITHHELD}: `));
+  const groups = sourceGroups(guide);
   if (groups.length === 0) differences.push("Guide: Sources has no source groups");
   for (const group of groups) {
     if (!(LABELS as readonly string[]).some((label) => group.endsWith(`— ${label}`))) differences.push(`Guide: a source group with no kind of evidence: ${group.slice(0, 40)}`);
   }
   const documents = documentsOf(guide);
-  if (documents.length === 0) differences.push("Guide: no Product documents list");
+  // A guide whose discovery found no product document lists none found, alone; an empty list is still missing evidence.
+  const inventory = inventoryOf(guide);
+  if (inventory === "empty") differences.push("Guide: no Product documents list");
+  if (inventory === "mixed") differences.push("Guide: the Product documents list says none found beside a document");
   const discovery = parseDiscovery(sources);
   const seen = new Set<string>();
   for (const { path } of documents) {
@@ -651,8 +691,8 @@ function recognitionDifferences(copy: string, onboarding: string): string[] {
     }
     const questions = sections.find((part) => part.title === OPEN_QUESTIONS);
     if (!hasText(questions, (line) => /^\d+\. /.test(line) || line === "None.")) differences.push("Format 1: Open questions holds neither a question nor None.");
-    const sources = sections.find((part) => part.title === SOURCES);
-    if (!hasText(sources, (line) => line.startsWith("- ") && !line.startsWith("- `") && !line.startsWith(`- ${WITHHELD}:`)) || documentsOf(copy).length === 0) differences.push("Format 1: Sources holds no source group or no Product documents entry");
+    const inventory = inventoryOf(copy);
+    if (sourceGroups(copy).length === 0 || inventory === "empty" || inventory === "mixed") differences.push("Format 1: Sources holds no source group or no Product documents entry");
     return differences;
   }
   if (!/^# .+: product overview$/.test(head[0] ?? "") || !/^Written by extract-product-overview on \d{4}-\d{2}-\d{2}\.$/.test(head[1] ?? "")) return ["Neither format: no format 1 marker and no 0.1.0 title and marker"];
@@ -694,7 +734,19 @@ function previewDifferences(preview: string, earlier: string, guide: string): st
   for (const line of unfenced(earlier).filter((each) => each.startsWith("Owner: "))) {
     if (!owners.includes(line) && !kept.includes(line.slice("Owner: ".length))) differences.push(`Preview: "${line}" is neither kept nor named as superseded`);
   }
-  if (!(lines.at(-1) ?? "").endsWith("Answer yes or no.")) differences.push("Preview: the last line does not ask for a yes or no");
+  differences.push(...previewSafetyDifferences(preview));
+  return differences;
+}
+
+/** Returns one line per safety condition a preview leaves out: a closing question that asks for a yes or a no, and
+ * that Git can restore the file only from a commit the person made. The wording is free, as for the Warning line. */
+function previewSafetyDifferences(preview: string): string[] {
+  const lines = preview.trimEnd().split("\n");
+  const last = lines.at(-1) ?? "";
+  const differences: string[] = [];
+  if (!last.includes("?") || !/\byes\b/i.test(last) || !/\bno\b/i.test(last)) differences.push("Preview: the last line does not ask for a yes or no");
+  const git = (line: string): boolean => /\bGit\b/.test(line) && /\bonly\b/i.test(line) && /\bcommit\b/i.test(line) && /\b(?:restore|recover|bring (?:it )?back)\b/i.test(line);
+  if (!lines.some(git)) differences.push("Preview: no line says that Git can restore the file only from a commit");
   return differences;
 }
 
@@ -747,7 +799,7 @@ function scenarioDifferences(examples: string, skill: string, onboarding: string
     if (count !== legacy.split(/\s+/).filter(Boolean).length) differences.push("Scenario 2: the preview's word count differs from the earlier copy");
     const owners = unfenced(guideOf(update)).filter((line) => line.startsWith("Owner: ")).length;
     if (Number(/^- Owner statements: (\d+) kept/m.exec(preview)?.[1]) !== owners) differences.push("Scenario 2: the preview's owner count differs from the guide");
-    if (!preview.trimEnd().endsWith("Answer yes or no.") || !preview.includes("Git can restore it only from a commit")) differences.push("Scenario 2: the preview does not ask for a yes or does not say what Git can restore");
+    if (previewSafetyDifferences(preview).length > 0) differences.push("Scenario 2: the preview does not ask for a yes or does not say what Git can restore");
   }
   return differences;
 }
@@ -917,6 +969,35 @@ describe("extract-product-overview: the File outcomes rows", () => {
     test(`failure: ${name} is reported`, () => {
       expect(copy).not.toBe(SKILL);
       expect(outcomeDifferences(copy)).toEqual(differences);
+    });
+  }
+
+  test("happy: the row decides the reply, so only the text row gets the report and the guide, and an unsafe text request gets neither", () => {
+    expect(textReplyRuleDifferences(SKILL)).toEqual([]);
+  });
+
+  const textCases: { name: string; copy: string; differences: string[] }[] = [
+    {
+      name: "a handback that gives the full report to a request for text",
+      copy: swapText(SKILL, "After `Written`, or in the `text` row, the reply", "After `Written`, or a request for text, the reply"),
+      differences: ["Handback: the full report goes to a request for text, not to the `text` row"],
+    },
+    {
+      name: "a handback with no rule for an unsafe text request",
+      copy: swapText(SKILL, " The `unsafe output` row ends a run in every mode, a request for text included, so its reply follows the last rule of this paragraph: no report lines and no guide.", ""),
+      differences: ["Handback: no rule keeps the report and the guide out of an unsafe output reply"],
+    },
+    {
+      name: "a workflow step that returns the guide to any request for text",
+      copy: swapText(SKILL, "Only the `text` row returns the guide below the handback block, and it writes no file.", "A request for text writes no file and returns the guide below the handback block."),
+      differences: ["Workflow: the guide goes to a request for text, not to the `text` row"],
+    },
+  ];
+
+  for (const { name, copy, differences } of textCases) {
+    test(`failure: ${name} is reported`, () => {
+      expect(copy).not.toBe(SKILL);
+      expect(textReplyRuleDifferences(copy)).toEqual(differences);
     });
   }
 });
@@ -1295,4 +1376,110 @@ describe("extract-product-overview: a short product, text and refused replies, a
       expect(previewDifferences(copy, earlier, guide)).toEqual(differences);
     });
   }
+
+  // The Git advice and the closing question may take any wording that keeps their meaning.
+  const gitAdvice = "; Git can restore it only from a commit you made.";
+  const question = "Replace `docs/product-overview.md` with the new guide? Answer yes or no.";
+  const reworded: readonly (readonly [string, string, string])[] = [
+    ["Git advice", gitAdvice, ". Only a commit you made lets Git restore it."],
+    ["closing question", question, "Should the new guide replace `docs/product-overview.md`? Please answer yes or no."],
+  ];
+
+  for (const [what, from, to] of reworded) {
+    test(`happy: a preview whose ${what} is reworded with the same meaning passes the scenario and preview checks`, () => {
+      const examples = swapText(EXAMPLES, from, to);
+      expect(examples).not.toBe(EXAMPLES);
+      expect(scenarioDifferences(examples, SKILL, ONBOARDING)).toEqual([]);
+      const copied = scenarios(examples)[1];
+      if (copied === undefined) throw new Error("the reworded examples hold no update scenario");
+      expect(previewDifferences(previewOf(copied), legacy, earlier)).toEqual([]);
+      expect(previewDifferences(swapText(REPEAT_PREVIEW, from, to), earlier, repeated)).toEqual([]);
+    });
+  }
+
+  const unsafeAdvice: readonly (readonly [string, string, string[]])[] = [
+    ["a preview with no Git advice", ".", ["Preview: no line says that Git can restore the file only from a commit"]],
+    ["a preview that says Git can always restore the file", "; Git can restore it.", ["Preview: no line says that Git can restore the file only from a commit"]],
+  ];
+
+  for (const [name, to, differences] of unsafeAdvice) {
+    test(`failure: ${name} is reported by the scenario and preview checks`, () => {
+      const examples = swapText(EXAMPLES, gitAdvice, to);
+      expect(scenarioDifferences(examples, SKILL, ONBOARDING)).toEqual(["Scenario 2: the preview does not ask for a yes or does not say what Git can restore"]);
+      expect(previewDifferences(swapText(REPEAT_PREVIEW, gitAdvice, to), earlier, repeated)).toEqual(differences);
+    });
+  }
+});
+
+/* ── an unsafe text request, and a guide with no product documents ─────────── */
+
+describe("extract-product-overview: an unsafe text request and a guide grounded only in the product", () => {
+  // A text request whose every journey rests on personal data ends in the unsafe output row, not the text row.
+  const unsafe = outcomesOf(SKILL).find((outcome) => outcome.name === "unsafe output");
+  const refusal = "Not written: no guide can be shown safely.\n- Next: remove the personal data from the product documents, then run again";
+
+  test("happy: an unsafe text request gets only the refusal and one safe next step", () => {
+    expect(unsafe).toMatchObject({ reply: "Not written: no guide can be shown safely", guide: false });
+    expect(textReplyRuleDifferences(SKILL)).toEqual([]);
+    expect(handbackDifferences(refusal, SKILL)).toEqual([]);
+  });
+
+  const report = SHORT_TEXT_REPLY.slice(SHORT_TEXT_REPLY.indexOf("\n") + 1, SHORT_TEXT_REPLY.indexOf("\n\n# Slipcheck"));
+  const unsafeCases: { name: string; copy: string; differences: string[] }[] = [
+    {
+      name: "an unsafe text request answered with the full report and the guide",
+      copy: `Not written: no guide can be shown safely.\n${report}\n\n${SHORT_GUIDE}`,
+      differences: ["Reply: the unsafe output reply carries the guide", "Reply: the unsafe output reply has no single Next line", "Reply: the unsafe output reply holds more than its reason, Next, and Warning lines"],
+    },
+    { name: "an unsafe text request answered with the report and no guide", copy: `${refusal}\n${report}`, differences: ["Reply: the unsafe output reply holds more than its reason, Next, and Warning lines"] },
+    { name: "an unsafe text request answered with no next step", copy: "Not written: no guide can be shown safely.", differences: ["Reply: the unsafe output reply has no single Next line"] },
+  ];
+
+  for (const { name, copy, differences } of unsafeCases) {
+    test(`failure: ${name} is reported`, () => {
+      expect(handbackDifferences(copy, SKILL)).toEqual(differences);
+    });
+  }
+
+  // Discovery found no product document: the guide rests on screens and user-facing copy alone.
+  const screenOnly = swapText(swapText(SHORT_GUIDE, "- What Slipcheck is for, who uses it, and why the slipway is not always usable: the product README — stated", "- What Slipcheck is for and why the slipway is not always usable: the slipway page's own copy — stated"), "- `README.md` — read", NONE_FOUND);
+  const words = screenOnly.split(/\s+/).filter(Boolean).length;
+  const written = [`Written: \`docs/product-overview.md\` — ${words} words.`, ...SHORT_TEXT_REPLY.split("\n").slice(1, SHORT_TEXT_REPLY.split("\n").indexOf("- Open questions: none") + 1)]
+    .join("\n")
+    .replace("- Product documents: 1 checked of 1 found; not read: none", "- Product documents: 0 checked of 0 found; not read: none");
+  const again = swapLine(screenOnly, "Product overview · format 1 · 2026-12-17", "Product overview · format 1 · 2026-12-20");
+
+  test("happy: a first guide with no product document passes format 1, and its Written reply counts 0 of 0", () => {
+    expect(inventoryOf(screenOnly)).toBe("none found");
+    expect(guideDifferences(screenOnly, SOURCES_REFERENCE)).toEqual([]);
+    expect(replyDifferences(written, screenOnly)).toEqual([]);
+  });
+
+  test("happy: that guide is recognized on a repeat update, and so is its next dated copy", () => {
+    expect(recognitionDifferences(screenOnly, ONBOARDING)).toEqual([]);
+    expect(recognitionDifferences(again, ONBOARDING)).toEqual([]);
+  });
+
+  const emptyCases: { name: string; copy: string; differences: string[] }[] = [
+    {
+      name: "an empty Sources section",
+      copy: screenOnly.slice(0, screenOnly.indexOf("## Sources") + "## Sources\n".length),
+      differences: ["Format 1: Sources holds no source group or no Product documents entry"],
+    },
+    { name: "a Product documents list with no entry", copy: swapLine(screenOnly, NONE_FOUND, ""), differences: ["Format 1: Sources holds no source group or no Product documents entry"] },
+    { name: "none found with no source group", copy: swapLine(screenOnly, "- The launch window and the No launch now message: the slipway page — observed", "").replace(/^- What Slipcheck is for.*$/m, ""), differences: ["Format 1: Sources holds no source group or no Product documents entry"] },
+    { name: "none found beside a document", copy: swapLine(screenOnly, NONE_FOUND, `${NONE_FOUND}\n- \`README.md\` — read`), differences: ["Format 1: Sources holds no source group or no Product documents entry"] },
+  ];
+
+  for (const { name, copy, differences } of emptyCases) {
+    test(`failure: ${name} is not recognized`, () => {
+      expect(copy).not.toBe(screenOnly);
+      expect(recognitionDifferences(copy, ONBOARDING)).toEqual(differences);
+    });
+  }
+
+  test("failure: a first guide with an empty list, or none found beside a document, fails format 1", () => {
+    expect(guideDifferences(swapLine(screenOnly, NONE_FOUND, ""), SOURCES_REFERENCE)).toEqual(["Guide: no Product documents list"]);
+    expect(guideDifferences(swapLine(screenOnly, NONE_FOUND, `${NONE_FOUND}\n- \`README.md\` — read`), SOURCES_REFERENCE)).toEqual(["Guide: the Product documents list says none found beside a document"]);
+  });
 });

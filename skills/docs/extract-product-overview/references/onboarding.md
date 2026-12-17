@@ -71,7 +71,7 @@ Product documents:
 - The body has at least one H2 section before Open questions. Its headings describe what the section teaches; no heading is required.
 - `## Open questions` and `## Sources` are the last two H2 sections, in that order. With no open question, Open questions says `None.`
 - Sources groups the evidence by topic, so a reader finds what each part rests on without a source after every sentence. Each group ends with the kinds of evidence behind it: `stated` (a document or user-facing copy says it), `observed` (the product's screens or reachable paths show it), `owner` (an owner answer), or `inferred`.
-- The `Product documents:` list names every product document found, once each, as `read` or `not read`. It names a document by its path only when the path is safe to name: no part of it holds a person's name, a personal folder such as one under `home/` or `Users/`, an email address, or text that looks like a secret. Any other document is listed as `- withheld: a path that is not safe to name — read | not read`. The list is the only place in the guide that names a file.
+- The `Product documents:` list names every product document found, once each, as `read` or `not read`. It names a document by its path only when the path is safe to name: no part of it holds a person's name, a personal folder such as one under `home/` or `Users/`, an email address, or text that looks like a secret. Any other document is listed as `- withheld: a path that is not safe to name — read | not read`. When discovery found no product document, the list holds one entry, `- none found`, and nothing else; the handback then says `0 checked of 0 found; not read: none`. The list is the only place in the guide that names a file.
 - No code-level detail anywhere: no code file path, framework, endpoint, or schema name.
 - Use roles, never a person's name, personal folder, or contact detail.
 - No notes block, no speaker notes, no source list per sentence, and no quota of bullets, words, sections, examples, or diagrams.
@@ -91,7 +91,7 @@ The copy is format 1 when all of these hold:
 - `## Open questions` and `## Sources` are its last two H2 sections, in that order;
 - the opening and each H2 section before Open questions hold prose of their own, outside headings, lists, quote blocks, and code blocks;
 - Open questions holds at least one numbered question, or says `None.`;
-- Sources holds at least one source group and the `Product documents:` list with at least one entry.
+- Sources holds at least one source group and the `Product documents:` list with at least one entry: one or more documents, or the single entry `- none found` of a guide whose discovery found no product document. An empty list, a Sources section with no source group, or `- none found` beside a document is not recognized.
 
 The headings of the body may say anything; recognition never asks for a particular chapter. Its owner statements are its `Owner:` paragraphs. Everything else is prior material to reconcile.
 

@@ -57,7 +57,7 @@ The run needs no clean Git tree and runs no Git command. No tool here promises t
 11. Rank the sources when they disagree. For why and for whom, owner answers come first, then product documents, then user-facing copy, then behavior. For what exists today, behavior wins, and the disagreement becomes a `Conflict:` paragraph next to the claim.
 12. Leave out anything that looks like a secret or personal data: a key, token, password, connection string, email address, phone number, long random string, or a person's name or personal folder. Name roles instead of people. Quote none of it in the guide, a diagram, a question, the preview, or the reply. This holds for every input, including files the owner names and the owner's answers. Name a file in the `Product documents:` list or the reply only when its path is safe to name: no part of it holds a person's name, a personal folder such as one under `home/` or `Users/`, an email address, or text that looks like a secret. List any other product document as `withheld: a path that is not safe to name`, and count it as found. When nothing a reader can learn from is left once the unsafe parts are out, such as when the product's purpose or every journey rests on them, end in the `unsafe output` row, in every mode.
 13. Ask the gap questions. When the run can ask, ask the five most important gap questions, at most, in one message, and wait. Each answer becomes an `owner` source, and step 12 applies to it. Every gap left unanswered, asked or not, stays under Open questions and is listed in the reply. When the run cannot ask, list every gap under Open questions.
-14. Choose the outcome by the File outcomes table in Output format. A request for text writes no file and returns the guide below the handback block. Every other `Not written` reply leaves the guide out; its `Next:` line says that the person can ask for text.
+14. Choose the outcome by the File outcomes table in Output format. The row decides the reply, not the request. Only the `text` row returns the guide below the handback block, and it writes no file. Every other `Not written` reply leaves the guide out, the `unsafe output` reply to a request for text included. Its `Next:` line gives one safe next step: after `unsafe output`, a way to supply safe inputs; after any other row, that the person can ask for text.
 15. First run. When no file existed at the target path at discovery, check again, just before the write, that none exists. When one exists now, or you cannot tell, write nothing: that is the `appeared` row. Otherwise write the guide to the target path in one write, read it back in full, and compare it with the draft.
 16. Update. Run this step only when the request asks to update the product overview and a file exists at the target path. A run that cannot ask cannot get a confirmation: it shows no preview, asks nothing, and ends in the `no consent` row. Otherwise recognize the copy and reconcile it by [references/onboarding.md](references/onboarding.md). Keep each earlier owner statement word for word. Then show the preview of Output format and ask whether to replace the copy. Only a plain yes given in this run, to this preview, is a confirmation. A yes in the request or from a parent agent does not count, and any other answer ends in the `declined` row. After the yes, read the whole target again and compare it with the copy you previewed. When it is missing, unreadable, or different, the yes is void: write nothing and quote nothing from it. Otherwise replace the target in one write, read it back in full, and compare it with the draft.
 17. Only a full read-back that equals the draft confirms a write. When the tool refused the write and its reply shows that the write never began, nothing changed: that is the `failed write` row. Every other write that is not confirmed may have damaged the target: it failed after it began, it timed out or ended so that you cannot tell whether it began, or the read-back failed, was incomplete, or differs from the draft. That is the `read-back mismatch` row, and the reply carries the Warning line. In both rows, write nothing more and retry nothing. A retry is a new run that starts at step 1.
@@ -104,6 +104,8 @@ Product documents:
 - withheld: a path that is not safe to name — read | not read
 ````
 
+When discovery found no product document, the `Product documents:` list holds one entry, `- none found`, and nothing else. A guide grounded only in screens and user-facing copy is still a full guide.
+
 ### File outcomes
 
 Each run ends in exactly one row. The steps say when each row is checked. Only the `first run` and `approved` rows write, and only to the target path.
@@ -142,7 +144,7 @@ Replace `docs/product-overview.md` with the new guide? Answer yes or no.
 
 ### The handback block
 
-The handback block is the whole reply; a text reply adds the guide below it. `Not written` means that no write was confirmed; the Warning line says when one may still have changed the target. After `Written`, or a request for text, the reply holds every line below except `Next` and `Warning`. The `no consent` reply holds the first line, `Next`, and the `Open questions` line with the open questions on numbered lines below it, so a parent can relay them; step 12 has screened them, and the reply holds no preview and no guide. Any other `Not written` reply holds the first line, `Next`, `Warning` when its row adds it, and nothing else.
+The handback block is the whole reply; a text reply adds the guide below it. `Not written` means that no write was confirmed; the Warning line says when one may still have changed the target. After `Written`, or in the `text` row, the reply holds every line below except `Next` and `Warning`. The `unsafe output` row ends a run in every mode, a request for text included, so its reply follows the last rule of this paragraph: no report lines and no guide. The `no consent` reply holds the first line, `Next`, and the `Open questions` line with the open questions on numbered lines below it, so a parent can relay them; step 12 has screened them, and the reply holds no preview and no guide. Any other `Not written` reply holds the first line, `Next`, `Warning` when its row adds it, and nothing else.
 
 ```markdown
 Written: `docs/product-overview.md` — <n> words. | Not written: <the reply of its File outcomes row>.
@@ -187,7 +189,7 @@ NEVER:
 - NEVER let a secret or personal data reach the guide, a question, the preview, or the reply, a file path included.
 - NEVER make up a fact, a role, a step, a price, or a plan. A gap becomes an open question.
 - NEVER accept a yes given in the request, by a parent agent, or in an earlier run as a confirmation.
-- NEVER paste the guide into a reply unless the request asked for text.
+- NEVER paste the guide into a reply unless the run ends in the `text` row.
 - NEVER run a Git command, retry a failed write, or claim that a write cannot damage the target.
 - NEVER write slides, speaker notes, notes blocks, or a source list per sentence, and never pad the guide to a length.
 - NEVER do web market research, competitor analysis, or pricing advice, and never add a technical section such as architecture, stack, or setup.
@@ -203,10 +205,10 @@ NEVER:
 - [ ] The marker line follows the title, and Open questions and Sources are the last two sections.
 - [ ] No code file path, framework, endpoint, or schema name appears outside the `Product documents:` list, and no person's name or contact detail appears anywhere.
 - [ ] The read gate ran before every read, the target's included, in text mode too.
-- [ ] The `Product documents:` list names every product document found, read or `not read`, by a path that is safe to name or as `withheld`.
+- [ ] The `Product documents:` list names every product document found, read or `not read`, by a path that is safe to name or as `withheld`, or holds only `- none found` when discovery found none.
 - [ ] The run ended in exactly one File outcomes row, and wrote only in the `first run` or `approved` row.
 - [ ] An update kept each earlier owner statement word for word, and was confirmed by a plain yes in this run to the preview of the copy that was still there just before the write.
-- [ ] The reply is the handback block, with the open questions on numbered lines; it carries the guide only when the request asked for text.
+- [ ] The reply is the handback block, with the open questions on numbered lines; it carries the guide only in the `text` row, never after `unsafe output`.
 
 <!-- markdownlint-disable-next-line MD034 -->
 © Sillybit — https://github.com/Sillybit-io/silly-skills — CC BY-ND 4.0. Attribution required; do not republish modified versions without written approval.
