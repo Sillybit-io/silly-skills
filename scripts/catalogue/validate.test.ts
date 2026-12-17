@@ -744,10 +744,10 @@ describe("the real repository", () => {
     expect(result.errors.filter((error) => error.code === "MISSING_EXAMPLES")).toEqual([]);
   });
 
-  test("the repository has 23 skills, 14 personas, and no model-hint or agent-wrapper errors", () => {
+  test("the repository has 25 skills, 14 personas, and no model-hint or agent-wrapper errors", () => {
     const result = validate(repoRoot);
 
-    expect(result.skillCount).toBe(23);
+    expect(result.skillCount).toBe(25);
     expect(result.agentCount).toBe(14);
     expect(result.errors.filter((error) => error.code === "AGENT_WRAPPERS" || error.code === "SUGGESTED_MODEL")).toEqual([]);
   });
