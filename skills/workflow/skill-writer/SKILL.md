@@ -3,7 +3,7 @@ name: skill-writer
 description: Authors and reviews SKILL.md files for the silly-skills repository. Defines the frontmatter contract, the six-section body order, the tone rules, the 700-character description budget, version-bump rules, the optional suggested-model hint, references/ for long detail, and the attribution footer. A suggested model becomes a persona through create-agent, under agents/. Use when writing a new skill, creating SKILL.md, adding a skill to skills/<category>/, bumping a skill version, or reviewing this skill for silly-skills standards.
 license: CC-BY-ND-4.0
 metadata:
-  version: "0.6.0"
+  version: "0.6.1"
   category: workflow
 ---
 
@@ -150,7 +150,7 @@ Every skill directory ships an `examples.md` beside its `SKILL.md`. The file hol
 
 ### Personas
 
-A skill that sets `metadata.suggested-model` is named by at least one `agents/<persona>/skill` sidecar. `create-agent` writes that folder. A skill with no suggested model ships no persona. `bun run validate` fails with `AGENT_WRAPPERS` when the sidecar is missing or when `skills/<category>/<skill>/agents/` still exists.
+A skill that sets `metadata.suggested-model` must appear in at least one `agents/<persona>/skill` file. `create-agent` writes that folder and lists one selectable skill per line. A skill without a model hint needs no persona of its own, but it can share one. For example, `idea-research` shares `plan-researcher` with `technical-research`, which supplies the model hint. `bun run validate` fails with `AGENT_WRAPPERS` when a required binding is missing or when `skills/<category>/<skill>/agents/` still exists.
 
 List-valued frontmatter inside `SKILL.md` stays in flow style, `key: [item-one, item-two]`. A YAML block list (`- item`) is an error there. OpenCode's `permissions` list is the exception, and it belongs only in `agents/<persona>/opencode.md`.
 

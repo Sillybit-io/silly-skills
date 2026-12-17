@@ -6,7 +6,7 @@
  * assigned and a direct write, so a plan-writer never cites a note this run
  * did not write. Each skill adds the rules of its own specialty. It also
  * checks that the research category ships exactly three standalone
- * packages, that the plan-researcher persona is bound to technical-research,
+ * packages, that the plan-researcher persona lists all three specialties,
  * and that every worked example writes one note within its allowance, with
  * real row references and true reply counts, and refuses an absent or stale
  * handoff without a write. The idea example weighs evidence against the
@@ -138,7 +138,7 @@ function shippedFiles(): Map<string, string> {
 /**
  * Returns one line per way the files differ from one technical-research
  * package under research, with no old package or path left, and a persona
- * whose sidecar names that package and whose three wrappers read it and no
+ * whose sidecar names all three packages and whose wrappers read no
  * skill outside the three research packages.
  */
 function bindingDifferences(files: ReadonlyMap<string, string>): string[] {
@@ -153,8 +153,13 @@ function bindingDifferences(files: ReadonlyMap<string, string>): string[] {
   const shipped = files.get(`${PACKAGE}/SKILL.md`);
   const category = shipped === undefined ? undefined : parseFrontmatter(shipped.split(/\r?\n/)).nested.metadata?.category;
   if (shipped !== undefined && category !== "research") differences.push(`${SKILL_NAME}: metadata category ${category ?? "missing"}, not research`);
-  const sidecar = files.get(`agents/${PERSONA}/skill`)?.trim();
-  if (sidecar !== SKILL_NAME) differences.push(`${PERSONA}/skill: names ${sidecar ?? "nothing"}, not ${SKILL_NAME}`);
+  const names =
+    files
+      .get(`agents/${PERSONA}/skill`)
+      ?.replace(/\r?\n$/, "")
+      .split(/\r?\n/)
+      .map((line) => line.trim()) ?? [];
+  if (names.length !== PACKAGES.length || names.some((name, i) => name !== PACKAGES[i])) differences.push(`${PERSONA}/skill: expected ${PACKAGES.join(", ")}`);
   for (const file of AGENT_WRAPPERS) {
     const text = files.get(`agents/${PERSONA}/${file}`) ?? "";
     if (text.includes(OLD_NAME)) differences.push(`${PERSONA}/${file}: names ${OLD_NAME}`);
@@ -284,19 +289,60 @@ describe("technical-research: one package under research, bound to plan-research
     expect(parseFrontmatter(readFileSync(SKILL, "utf8").split(/\r?\n/)).nested.metadata).toMatchObject({ version: "1.0.0", category: "research", "suggested-model": "anthropic/claude-sonnet-5-5", "suggested-effort": "high" });
   });
 
-  test("workflow metadata, an old package beside the new one, a stale sidecar, and a stale wrapper path are each reported", () => {
+  test("workflow metadata, an old package beside the new one and a stale wrapper path are each reported", () => {
     const skill = files.get(`${PACKAGE}/SKILL.md`) ?? "";
     const cases: readonly (readonly [string, (copy: Map<string, string>) => void, string[]])[] = [
       ["workflow metadata", (copy) => copy.set(`${PACKAGE}/SKILL.md`, skill.replace("category: research", "category: workflow")), [`${SKILL_NAME}: metadata category workflow, not research`]],
       ["an old package", (copy) => copy.set(`skills/workflow/${OLD_NAME}/SKILL.md`, skill.replace(`name: ${SKILL_NAME}`, `name: ${OLD_NAME}`)), [`${OLD_NAME}: still shipped at skills/workflow/${OLD_NAME}/SKILL.md`]],
       ["a second technical package", (copy) => copy.set(`skills/workflow/${SKILL_NAME}/SKILL.md`, skill), [`${SKILL_NAME}: packages at ${PACKAGE}/SKILL.md, skills/workflow/${SKILL_NAME}/SKILL.md`]],
-      ["a stale sidecar", (copy) => copy.set(`agents/${PERSONA}/skill`, `${OLD_NAME}\n`), [`${PERSONA}/skill: names ${OLD_NAME}, not ${SKILL_NAME}`]],
       ["a stale wrapper path", (copy) => copy.set(`agents/${PERSONA}/grok-build.md`, (copy.get(`agents/${PERSONA}/grok-build.md`) ?? "").replace(`.grok/skills/${SKILL_NAME}/SKILL.md`, `.grok/skills/${OLD_NAME}/SKILL.md`)), [`${PERSONA}/grok-build.md: names ${OLD_NAME}`, `${PERSONA}/grok-build.md: reads ${OLD_NAME}`]],
     ];
     for (const [what, change, expected] of cases) {
       const copy = new Map(files);
       change(copy);
       expect({ what, differences: bindingDifferences(copy) }).toEqual({ what, differences: expected });
+    }
+  });
+
+  test("stale, missing, reordered and extra specialty names fail the ordered binding check", () => {
+    for (const names of [[OLD_NAME], [SKILL_NAME], [...PACKAGES].reverse(), [...PACKAGES, "camofox"]]) {
+      const copy = new Map(files);
+      copy.set(`agents/${PERSONA}/skill`, `${names.join("\n")}\n`);
+      expect(bindingDifferences(copy)).toEqual([`${PERSONA}/skill: expected ${PACKAGES.join(", ")}`]);
+    }
+  });
+});
+
+describe("plan-researcher in the persona guide", () => {
+  const guide = readFileSync(join(repo, "docs/personas.md"), "utf8");
+  const modelRow = "| technical-research | `anthropic/claude-sonnet-5-5` | high |";
+  function guideDifferences(text: string): string[] {
+    const differences: string[] = [];
+    const models = section(text, "Running a skill on its suggested model");
+    const rows = models.split("\n").filter((line) => /^\|\s*`?(idea|technical|ui-ux)-research`?\s*\|/.test(line));
+    if (rows.length !== 1 || rows[0] !== modelRow) differences.push("research model rows");
+    const body = models.split("### How `plan-researcher` chooses a skill")[1]?.split("\n### ")[0] ?? "";
+    if (!body.includes("chooses one skill per topic")) differences.push("topic choice");
+    if (!body.includes("`anthropic/claude-sonnet-5-5` at `high` effort") || !body.includes("Only `technical-research` supplies the model hint")) differences.push("shared model");
+    const purposes: Record<Name, RegExp> = {
+      "idea-research": /demand.*pay/,
+      "technical-research": /version-specific behavior.*approaches/,
+      "ui-ux-research": /interface behavior.*accessibility/,
+    };
+    for (const name of PACKAGES) {
+      const entries = body.split("\n").filter((line) => line.startsWith(`- \`${name}\` `));
+      if (entries.length !== 1 || !purposes[name].test(entries[0])) differences.push(name);
+    }
+    return differences;
+  }
+
+  test("three distinct purposes share one technical hint row", () => {
+    expect(guideDifferences(guide)).toEqual([]);
+    for (const name of PACKAGES) expect(guideDifferences(guide.replace(`- \`${name}\` `, "- `wrong` "))).toEqual([name]);
+    expect(guideDifferences(guide.replace("one skill per topic", "all skills"))).toEqual(["topic choice"]);
+    expect(guideDifferences(guide.replace("Only `technical-research`", "Only `idea-research`"))).toEqual(["shared model"]);
+    for (const name of ["idea-research", "ui-ux-research"]) {
+      expect(guideDifferences(guide.replace(modelRow, `${modelRow}\n${modelRow.replace(SKILL_NAME, name)}`))).toEqual(["research model rows"]);
     }
   });
 });

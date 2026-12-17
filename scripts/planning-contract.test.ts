@@ -104,7 +104,12 @@ function personasFor(skill: string): string[] {
   const agents = join(repo, "agents");
   return readdirSync(agents).filter((p) => {
     const sidecar = join(agents, p, "skill");
-    return existsSync(sidecar) && readFileSync(sidecar, "utf8").trim() === skill;
+    return (
+      existsSync(sidecar) &&
+      readFileSync(sidecar, "utf8")
+        .split(/\r?\n/)
+        .some((line) => line.trim() === skill)
+    );
   });
 }
 
@@ -134,13 +139,19 @@ describe("planning packages", () => {
       mkdirSync(join(root, "skills", found.category), { recursive: true });
       cpSync(found.dir, join(root, "skills", found.category, skill), { recursive: true });
       const personas = personasFor(skill);
-      for (const persona of personas) cpSync(join(repo, "agents", persona), join(root, "agents", persona), { recursive: true });
+      for (const persona of personas) {
+        const copy = join(root, "agents", persona);
+        cpSync(join(repo, "agents", persona), copy, { recursive: true });
+        // This fixture contains just the selected skill, not the other specialties.
+        if (persona === "plan-researcher") writeFileSync(join(copy, "skill"), `${skill}\n`);
+      }
       const agentBadge = personas.length > 0 ? `![Agents: ${personas.length}](https://img.shields.io/badge/agents-${personas.length}-blue)\n` : "";
       writeFileSync(join(root, "README.md"), `# Catalogue\n\n![Skills: 1](https://img.shields.io/badge/skills-1-blue)\n${agentBadge}`);
 
       const result = validate(root);
       expect(result.errors).toEqual([]);
       expect(result.skillCount).toBe(1);
+      expect(result.agentCount).toBe(personas.length);
 
       const text = readFileSync(join(found.dir, "SKILL.md"), "utf8");
       const end = text.indexOf("\n---", 3);
@@ -323,6 +334,11 @@ describe("plan-writer: sending research to plan-researcher", () => {
 
 /** The research skills a researcher child may load. */
 const RESEARCH_SKILLS = ["idea-research", "technical-research", "ui-ux-research"] as const;
+
+test("the researcher is discoverable by each specialty, not a partial name", () => {
+  for (const skill of RESEARCH_SKILLS) expect(personasFor(skill)).toEqual(["plan-researcher"]);
+  expect(personasFor("research")).not.toContain("plan-researcher");
+});
 
 type TraceLaunch = { topic: number; batch: number; handoff: boolean; workspace: string; run: string; name: string; sources: number; rows: number; question: string };
 type TraceEvent =

@@ -104,7 +104,7 @@ function skillNameAt(path: string): string | null {
   return frontmatter(abs).top.name ?? null;
 }
 
-/** The skill a persona's sidecar names, or null when the persona ships none. */
+/** Keep the full text for the fixed, single-skill bug-fix pairs. */
 function sidecar(persona: string): string | null {
   const path = join(repo, "agents", persona, "skill");
   return existsSync(path) ? readFileSync(path, "utf8").trim() : null;
@@ -113,7 +113,11 @@ function sidecar(persona: string): string | null {
 /** The shipped personas whose sidecar names this skill. */
 function personasOf(skill: string): string[] {
   return readdirSync(join(repo, "agents"))
-    .filter((persona) => sidecar(persona) === skill)
+    .filter((persona) =>
+      sidecar(persona)
+        ?.split(/\r?\n/)
+        .some((line) => line.trim() === skill),
+    )
     .sort();
 }
 
@@ -330,6 +334,12 @@ describe("bug-fix docs: the README and guide pages against the shipped files", (
     for (const { skill } of PAIRS) {
       expect({ skill, path: skillPath(skill) }).toEqual({ skill, path: `skills/engineering/${skill}/SKILL.md` });
     }
+  });
+
+  test("a misdirected fix-bug link identifies the persona for a later specialty", () => {
+    const target = "skills/research/ui-ux-research/SKILL.md";
+    const changed = README.replace("skills/engineering/fix-bug/SKILL.md", target);
+    expect(skillLinkDifferences(changed)).toEqual([`bug-fixer: the fix-bug link opens ${target}, the ui-ux-research skill of plan-researcher`]);
   });
 
   test("the suggested-model rows match the skill packages and the OpenCode pins", () => {

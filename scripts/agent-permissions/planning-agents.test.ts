@@ -799,12 +799,17 @@ describe("plan-researcher: one specialty per call, and scoped public browsing", 
     expect(new Set(examples).size).toBe(1);
   });
 
-  test("the model, the effort, and the bound skill are unchanged, and nothing is preloaded before the choice", () => {
+  test("the three listed specialties share the technical model and effort without preloading a skill", () => {
     const claude = frontmatterOf("plan-researcher", "claude-code.md").top;
     expect({ model: claude.model, effort: claude.effort, skills: claude.skills, tools: claude.tools }).toEqual({ model: "sonnet", effort: "high", skills: undefined, tools: "Read, Grep, Glob, Write, WebSearch, WebFetch, Skill" });
     expect(frontmatterOf("plan-researcher", "opencode.md").top.model).toBe("anthropic/claude-sonnet-5-5#high");
     expect(frontmatterOf("plan-researcher", "grok-build.md").top.model).toBe("claude-sonnet-5-5[effort=high]");
-    expect(readWrapper("plan-researcher", "skill").trim()).toBe("technical-research");
+    expect(
+      readWrapper("plan-researcher", "skill")
+        .replace(/\r?\n$/, "")
+        .split(/\r?\n/)
+        .map((line) => line.trim()),
+    ).toEqual(RESEARCH_SKILLS);
     const skill = parseFrontmatter(readFileSync(join(repo, "skills/research/technical-research/SKILL.md"), "utf8").split(/\r?\n/)).nested.metadata;
     expect(skill).toMatchObject({ "suggested-model": "anthropic/claude-sonnet-5-5", "suggested-effort": "high" });
     for (const other of ["idea-research", "ui-ux-research"]) {

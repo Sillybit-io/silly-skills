@@ -45,6 +45,16 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 
 [Agents in each tool](agents.md) covers the rest: the agent file format in each tool, which agents may launch others, how to run `plan-scout` on an OpenAI model, and the models these skills were designed around.
 
+### How `plan-researcher` chooses a skill
+
+`plan-researcher` chooses one skill per topic, based on the evidence you need. For example, three questions about the same feature can need different skills:
+
+- `idea-research` checks demand. Who needs separate workspaces, what do they do today, and would they pay for them?
+- `technical-research` checks version-specific behavior and compares approaches. Does our SDK version support switching workspaces without a new login?
+- `ui-ux-research` examines interface behavior and accessibility. Where should keyboard focus go after a workspace switch?
+
+All three share the same model: `anthropic/claude-sonnet-5-5` at `high` effort. Only `technical-research` supplies the model hint, so only it appears in the table above. The order in `agents/plan-researcher/skill` sets no default and preloads nothing.
+
 ## Which agent to start
 
 | The owner wants to | OpenCode: switch to | Claude Code and Grok Build |
