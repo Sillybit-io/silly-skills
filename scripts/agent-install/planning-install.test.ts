@@ -120,6 +120,30 @@ describe("planning-install: detached installation, one persona per tool", () => 
   });
 });
 
+describe("planning-install: plan-researcher finds each research skill it may choose", () => {
+  const RESEARCH = ["idea-research", "technical-research", "ui-ux-research"] as const;
+  // The project folder each host's body reads first, for one research skill.
+  const FIRST_COPY = { "claude-code": ".claude/skills", opencode: ".agents/skills", "grok-build": ".agents/skills" } as const;
+
+  for (const tool of ["claude-code", "opencode", "grok-build"] as const) {
+    test(`${tool}: the installed wrapper is the shipped file, and the first project copy it names for each research skill is that skill`, () => {
+      const project = tempDir();
+      for (const skill of RESEARCH) cpSync(join(repo, "skills/research", skill), join(project, FIRST_COPY[tool], skill), { recursive: true });
+      const dest = join(project, "agents_install");
+      const r = sh("sh", [INSTALLER, "--tool", tool, "--agent", "plan-researcher", "--dest", dest], repo);
+      expect({ tool, exit: r.code, out: r.out }).toEqual({ tool, exit: 0, out: r.out });
+      const installed = readFileSync(join(dest, "plan-researcher.md"), "utf8");
+      expect(installed).toBe(readFileSync(join(repo, "agents/plan-researcher", SOURCE_FILE[tool]), "utf8"));
+      for (const skill of RESEARCH) {
+        const first = `${FIRST_COPY[tool]}/${skill}/SKILL.md`;
+        expect({ tool, skill, named: installed.includes(`\`${first}\``) }).toEqual({ tool, skill, named: true });
+        const name = /^name: (.+)$/m.exec(readFileSync(join(project, first), "utf8"))?.[1];
+        expect({ tool, skill, name }).toEqual({ tool, skill, name: skill });
+      }
+    });
+  }
+});
+
 describe("planning-install: catalogue regression check is meaningful", () => {
   test("validate()'s skill and persona counts equal the directories actually on disk", () => {
     const result = validate(repo);

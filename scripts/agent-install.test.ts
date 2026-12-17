@@ -52,6 +52,23 @@ function writeWrapper(agentsDir: string, persona: string, tools: Tool[]): void {
   }
 }
 
+const RESEARCH_SKILLS = ["idea-research", "technical-research", "ui-ux-research"] as const;
+
+/** One route line per research skill with its three paths in order, no other path, and the malformed-copy stop. */
+function researcherGrokDifferences(body: string): string[] {
+  const differences: string[] = [];
+  const triple = (skill: string) => [".agents", ".cursor", ".grok"].map((dir) => `\`${dir}/skills/${skill}/SKILL.md\``);
+  for (const skill of RESEARCH_SKILLS) {
+    const [a, c, g] = triple(skill);
+    const lines = body.split("\n").filter((line) => line.startsWith(`- \`${skill}\`: \`.`));
+    if (lines.length !== 1 || lines[0] !== `- \`${skill}\`: ${a}, ${c}, then ${g}.`) differences.push(`${skill}: the route line does not list its three paths in order`);
+  }
+  const named = [...body.matchAll(/`[^`\s]*skills\/[a-z0-9-]+\/SKILL\.md`/g)].map((m) => m[0]);
+  if (named.join(" ") !== RESEARCH_SKILLS.flatMap(triple).join(" ")) differences.push("the named paths differ from the three triples");
+  if (!body.includes("When that copy is empty or malformed, stop and say so, and read no other copy and no other skill.")) differences.push("no stop on a malformed first copy");
+  return differences;
+}
+
 function run(args: string[], options: { cwd?: string; env?: Record<string, string> } = {}): { code: number; stdout: string; stderr: string } {
   const proc = Bun.spawnSync(["sh", script, ...args], { cwd: options.cwd, env: options.env ? { ...process.env, ...options.env } : undefined });
   return {
@@ -461,6 +478,7 @@ describe("agent-install.sh grok-build and the deprecated cursor name", () => {
     const personas = readdirSync(agents).sort();
     expect(personas).toHaveLength(14);
     for (const persona of personas) {
+      if (persona === "plan-researcher") continue;
       const skill = readFileSync(join(agents, persona, "skill"), "utf8").trim();
       const body = readFileSync(join(agents, persona, "grok-build.md"), "utf8");
       const reads = body.split("\n").filter((line) => line.startsWith("Read "));
@@ -469,6 +487,27 @@ describe("agent-install.sh grok-build and the deprecated cursor name", () => {
       expect({ persona, start: reads[0].startsWith(`Read the first of ${paths[0]}, ${paths[1]}, and ${paths[2]} that exists`) }).toEqual({ persona, start: true });
       expect({ persona, stop: reads[0].includes("When that copy is empty or malformed, stop and say so, and read no other copy.") }).toEqual({ persona, stop: true });
       expect({ persona, named: [...body.matchAll(/`[^`\s]*skills\/[a-z0-9-]+\/SKILL\.md`/g)].map((m) => m[0]) }).toEqual({ persona, named: paths });
+    }
+  });
+
+  test("plan-researcher's grok-build.md lists three ordered paths for each research skill it may choose, and stops on a malformed first copy", () => {
+    const body = readFileSync(join(import.meta.dir, "..", "agents", "plan-researcher", "grok-build.md"), "utf8");
+    expect(researcherGrokDifferences(body)).toEqual([]);
+    const cases: readonly (readonly [string, string, string, string[]])[] = [
+      [
+        "a swapped order",
+        "`.agents/skills/ui-ux-research/SKILL.md`, `.cursor/skills/ui-ux-research/SKILL.md`",
+        "`.cursor/skills/ui-ux-research/SKILL.md`, `.agents/skills/ui-ux-research/SKILL.md`",
+        ["ui-ux-research: the route line does not list its three paths in order", "the named paths differ from the three triples"],
+      ],
+      ["a missing location", ", `.cursor/skills/idea-research/SKILL.md`, then", ", then", ["idea-research: the route line does not list its three paths in order", "the named paths differ from the three triples"]],
+      ["a caller path", "`.grok/skills/technical-research/SKILL.md`.", "`.grok/skills/technical-research/SKILL.md`, or the path the caller gives.", ["technical-research: the route line does not list its three paths in order"]],
+      ["a fallback after a malformed copy", "When that copy is empty or malformed, stop and say so, and read no other copy and no other skill.", "When that copy is empty or malformed, read the next one.", ["no stop on a malformed first copy"]],
+    ];
+    for (const [what, from, to, expected] of cases) {
+      const copy = body.replace(from, to);
+      expect({ what, changed: copy !== body }).toEqual({ what, changed: true });
+      expect({ what, differences: researcherGrokDifferences(copy) }).toEqual({ what, differences: expected });
     }
   });
 

@@ -137,7 +137,8 @@ function shippedFiles(): Map<string, string> {
 /**
  * Returns one line per way the files differ from one technical-research
  * package under research, with no old package or path left, and a persona
- * whose sidecar and three wrappers name only that package.
+ * whose sidecar names that package and whose three wrappers read it and no
+ * skill outside the three research packages.
  */
 function bindingDifferences(files: ReadonlyMap<string, string>): string[] {
   const differences: string[] = [];
@@ -156,8 +157,10 @@ function bindingDifferences(files: ReadonlyMap<string, string>): string[] {
   for (const file of AGENT_WRAPPERS) {
     const text = files.get(`agents/${PERSONA}/${file}`) ?? "";
     if (text.includes(OLD_NAME)) differences.push(`${PERSONA}/${file}: names ${OLD_NAME}`);
-    const read = [...text.matchAll(/skills\/([a-z0-9-]+)\/SKILL\.md/g)].map((match) => match[1]);
-    if (read.length === 0 || read.some((name) => name !== SKILL_NAME)) differences.push(`${PERSONA}/${file}: reads ${read.join(", ") || "no skill path"}`);
+    // The persona chooses one research skill per call, so its paths name the three packages, technical-research among them.
+    const read = [...text.matchAll(/skills\/([a-z0-9-]+)\/SKILL\.md/g)].map((match) => match[1] as string);
+    const foreign = read.filter((name) => !(PACKAGES as readonly string[]).includes(name));
+    if (!read.includes(SKILL_NAME) || foreign.length > 0) differences.push(`${PERSONA}/${file}: reads ${foreign.join(", ") || "no technical-research path"}`);
   }
   return differences;
 }
@@ -287,11 +290,7 @@ describe("technical-research: one package under research, bound to plan-research
       ["an old package", (copy) => copy.set(`skills/workflow/${OLD_NAME}/SKILL.md`, skill.replace(`name: ${SKILL_NAME}`, `name: ${OLD_NAME}`)), [`${OLD_NAME}: still shipped at skills/workflow/${OLD_NAME}/SKILL.md`]],
       ["a second technical package", (copy) => copy.set(`skills/workflow/${SKILL_NAME}/SKILL.md`, skill), [`${SKILL_NAME}: packages at ${PACKAGE}/SKILL.md, skills/workflow/${SKILL_NAME}/SKILL.md`]],
       ["a stale sidecar", (copy) => copy.set(`agents/${PERSONA}/skill`, `${OLD_NAME}\n`), [`${PERSONA}/skill: names ${OLD_NAME}, not ${SKILL_NAME}`]],
-      [
-        "a stale wrapper path",
-        (copy) => copy.set(`agents/${PERSONA}/grok-build.md`, (copy.get(`agents/${PERSONA}/grok-build.md`) ?? "").replace(`.grok/skills/${SKILL_NAME}/SKILL.md`, `.grok/skills/${OLD_NAME}/SKILL.md`)),
-        [`${PERSONA}/grok-build.md: names ${OLD_NAME}`, `${PERSONA}/grok-build.md: reads ${SKILL_NAME}, ${SKILL_NAME}, ${OLD_NAME}`],
-      ],
+      ["a stale wrapper path", (copy) => copy.set(`agents/${PERSONA}/grok-build.md`, (copy.get(`agents/${PERSONA}/grok-build.md`) ?? "").replace(`.grok/skills/${SKILL_NAME}/SKILL.md`, `.grok/skills/${OLD_NAME}/SKILL.md`)), [`${PERSONA}/grok-build.md: names ${OLD_NAME}`, `${PERSONA}/grok-build.md: reads ${OLD_NAME}`]],
     ];
     for (const [what, change, expected] of cases) {
       const copy = new Map(files);
