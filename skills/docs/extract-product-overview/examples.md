@@ -123,7 +123,7 @@ Kitshelf lends a small set of shared kits, such as a pressure washer or a tile c
 
 ## The problem
 
-The workshop has far fewer kits than members who want them. Without a rule, the members who ask first would hold the kits and everyone else would wait. The product intent says that access must be fair, and every part of Kitshelf follows from that.
+The workshop has far fewer kits than members who want them. The product intent says that this is why access must be fair, and why a borrower holds at most one kit at a time.
 
 ## Who it is for
 
@@ -240,7 +240,7 @@ validate-overview: draft: pass (docs/product-overview.md)
 **Step 20.** The saved draft passed its check, every gap has an answer or a deferral, and the review material holds no owner words. The run lists the exact removals and ends with the cleanup prompt. The reply is the handback block:
 
 ```markdown
-Written: `docs/product-overview.md` — draft saved, 1330 words.
+Written: `docs/product-overview.md` — draft saved, 1320 words.
 - Writes: draft saved
 - Check: draft pass
 - Waiting for: a cleanup answer
@@ -505,7 +505,7 @@ The owner's words survive, because the helper changed almost nothing. That is al
 
 **Step 9.** The journey, its handoffs, and its blocked branch are the same as in the first scenario.
 
-**Steps 10–11, through the parent.** The run rechecks the earlier copy as gaps, not as evidence. Two of its headlines, under The problem and Vocabulary, rest on a Basis entry marked `inferred`; the product intent and the screens now say both things, so the new guide rests on those sources and on nothing in the old headlines. The old open question about a charge is still open, so it is asked again. The 0.1.0 copy has no creation date, and that gap blocks every write. The run asks five questions, one at a time, the blocking one first. Each goes to the parent in a pending block; the parent shows the question to the owner unchanged and resumes this same child with the owner's own answer. The third pending block, in full:
+**Steps 10–11, through the parent.** The run rechecks the earlier copy as gaps, not as evidence. Two of its headlines, under The problem and Vocabulary, rest on a Basis entry marked `inferred`, so each is a claim to check, not a fact to carry over. The product intent states that kits are scarce and that access must be fair, but no source and no answer says what would happen without a rule, so the new guide states the scarcity and the rule and drops the old claim that a few members would hold every kit. The intent and the screens use each of the four words of the old Vocabulary headline, so the new Vocabulary rests on them, not on that headline. The old open question about a charge is still open, so it is asked again. The 0.1.0 copy has no creation date, and that gap blocks every write. The run asks five questions, one at a time, the blocking one first. Each goes to the parent in a pending block; the parent shows the question to the owner unchanged and resumes this same child with the owner's own answer. The third pending block, in full:
 
 ```markdown
 Paused: a question for the owner.
@@ -576,7 +576,7 @@ Kitshelf lends a small set of shared kits, such as a pressure washer or a tile c
 
 ## The problem
 
-The workshop has far fewer kits than members who want them. Without a rule, the members who ask first would hold the kits and everyone else would wait. The product intent says that access must be fair, and every part of Kitshelf follows from that.
+The workshop has far fewer kits than members who want them. The product intent says that this is why access must be fair, and why a borrower holds at most one kit at a time.
 
 ## Who it is for
 
@@ -696,7 +696,7 @@ Product documents:
 **Step 19, the check handoff.** The child cannot run the checker, so the draft is saved but not checked. It returns the handback block, which ends with the command:
 
 ```markdown
-Written: `docs/product-overview.md` — draft saved, 1456 words.
+Written: `docs/product-overview.md` — draft saved, 1446 words.
 - Writes: draft saved
 - Check: draft not run: this run has no shell
 - Waiting for: a check run
@@ -728,7 +728,7 @@ validate-overview: draft: pass (docs/product-overview.md)
 **Step 20.** The child reads the whole target again, and it equals the draft it wrote. The draft passed, every gap has an answer or a deferral, and the review material holds no owner words. The child lists the exact removals and ends with the cleanup prompt:
 
 ```markdown
-Written: `docs/product-overview.md` — draft saved, 1456 words.
+Written: `docs/product-overview.md` — draft saved, 1446 words.
 - Writes: draft saved
 - Check: draft pass
 - Waiting for: a cleanup answer
@@ -773,7 +773,7 @@ Kitshelf lends a small set of shared kits, such as a pressure washer or a tile c
 
 ## The problem
 
-The workshop has far fewer kits than members who want them. Without a rule, the members who ask first would hold the kits and everyone else would wait. The product intent says that access must be fair, and every part of Kitshelf follows from that.
+The workshop has far fewer kits than members who want them. The product intent says that this is why access must be fair, and why a borrower holds at most one kit at a time.
 
 ## Who it is for
 
@@ -881,7 +881,7 @@ The pickup screen shows no time limit on a reservation and no cancel action. Wha
 The child cannot check the clean guide either, so it returns the handback block with the `clean` command as its last line:
 
 ```markdown
-Written: `docs/product-overview.md` — cleanup saved, 1331 words.
+Written: `docs/product-overview.md` — cleanup saved, 1321 words.
 - Writes: cleanup saved
 - Check: clean not run: this run has no shell
 - Waiting for: a check run
@@ -910,7 +910,7 @@ validate-overview: clean: pass (docs/product-overview.md)
 The child reads the target once more, finds the clean guide it wrote, and replies:
 
 ```markdown
-Written: `docs/product-overview.md` — cleanup saved, 1331 words.
+Written: `docs/product-overview.md` — cleanup saved, 1321 words.
 - Writes: cleanup saved
 - Check: clean pass
 - Waiting for: nothing

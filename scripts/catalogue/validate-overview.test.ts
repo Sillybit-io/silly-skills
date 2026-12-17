@@ -31,7 +31,7 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkOverview, USAGE, VERSION } from "../../skills/docs/extract-product-overview/scripts/validate-overview.ts";
@@ -348,7 +348,8 @@ function sectionOf(lines: string[], title: string): [number, number] {
 
 /* ── the CLI in disposable roots ───────────────────────────────────────────── */
 
-const scratch = mkdtempSync(join(tmpdir(), "validate-overview-"));
+// The real path, so no link above the scratch folder, such as a linked temporary folder, makes every root refused.
+const scratch = realpathSync(mkdtempSync(join(tmpdir(), "validate-overview-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 /** A copy of the skill that holds the checker alone, so any import of repository code would fail. */
@@ -474,6 +475,16 @@ describe("validate-overview: unsafe or invalid targets and phases", () => {
     expect(check(["draft", "--root", root])).toEqual({ exit: 2, stdout: "", stderr: "validate-overview: draft: the product root is a link\n" });
   });
 
+  test("failure: a product root reached through a linked folder above it is refused with exit 2, before the guide is read", () => {
+    const real = join(scratch, "real-above");
+    mkdirSync(join(real, "product", "docs"), { recursive: true });
+    writeFileSync(join(real, "product", TARGET), DRAFT);
+    const alias = join(scratch, "alias-above");
+    symlinkSync(real, alias);
+    expect(check(["draft", "--root", join(alias, "product")])).toEqual({ exit: 2, stdout: "", stderr: "validate-overview: draft: a folder above the product root is a link\n" });
+    expect(check(["draft", "--root", join(real, "product")])).toEqual({ exit: 0, stdout: `validate-overview: draft: pass (${TARGET})\n`, stderr: "" });
+  });
+
   test("failure: a hard-linked target is refused with exit 2", () => {
     const root = productRoot(DRAFT);
     linkSync(join(root, TARGET), join(scratch, `hard-link-${roots}.md`));
@@ -555,6 +566,9 @@ describe("validate-overview: each chapter missing, duplicated, reordered, empty,
           `line ${heading}: questions: Open questions holds neither None. nor a numbered question`,
         ],
         Sources: [`line ${heading}: sources: Sources has no source group`, `line ${heading}: inventory: a draft needs the Product documents list`],
+        // These two chapters hold the only pointer to a question, so the question is left without one.
+        "Business model": [`line ${heading}: prose: "Business model" holds no prose`, `line ${linesWith(copy, "1. Will the workshop")[0]}: pointer: open question 1 has no pointer in the guide`],
+        "Where it stands today": [`line ${heading}: prose: "Where it stands today" holds no prose`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: open question 2 has no pointer in the guide`],
       };
       const expected = Object.hasOwn(special, title) ? special[title] : [`line ${heading}: prose: "${title}" holds no prose`];
       expect(checkOverview(copy, "draft")).toEqual(expected);
@@ -605,6 +619,19 @@ describe("validate-overview: headings that only look like headings", () => {
     });
   }
 
+  test("happy: an H3 subtopic passes, and an earlier marker inside code or an indented block is an example, not a marker", () => {
+    const examples = `${md("'''text\nWritten by extract-product-overview on 2026-12-01.\n'''")}\n\n    Product overview · format 1 · 2026-12-10\n\n`;
+    expect(checkOverview(swap(DRAFT, "## Product principles\n", `### How long a loan lasts\n\nThe owner has not set a loan period yet (open question 2).\n\n${examples}## Product principles\n`), "draft")).toEqual([]);
+  });
+
+  for (const level of [4, 5, 6]) {
+    test(`failure: an H${level} subtopic is reported`, () => {
+      const heading = `${"#".repeat(level)} How long a loan lasts`;
+      const copy = swap(DRAFT, "### When a reservation is blocked", heading);
+      expect(checkOverview(copy, "draft")).toEqual([`line ${lineOf(copy, heading)}: headings: a heading below H3; subtopics and extra journeys use H3`]);
+    });
+  }
+
   test("failure: a code block that is never closed is reported", () => {
     const copy = `${DRAFT}\n${md("'''text")}\nleft open\n`;
     const line = copy.split("\n").length - 2;
@@ -632,7 +659,22 @@ describe("validate-overview: metadata and title", () => {
     ["an unquoted value", 'version: "0.2.0"', "version: 0.2.0", ["line 5: metadata: not a key with one quoted value"]],
     ["keys in another order", 'created-date: "2026-12-17"\nupdated-date: "2026-12-17"', 'updated-date: "2026-12-17"\ncreated-date: "2026-12-17"', ["line 1: metadata: the keys are not created-date, updated-date, updated-by-model, version, in that order, once each"]],
     ["an extra key", 'version: "0.2.0"', 'version: "0.2.0"\nauthor: "someone"', ["line 1: metadata: the keys are not created-date, updated-date, updated-by-model, version, in that order, once each"]],
-    ["a missing model", 'updated-by-model: "claude-opus-5-5"\n', "", ["line 1: metadata: the keys are not created-date, updated-date, updated-by-model, version, in that order, once each"]],
+    ["a missing model", 'updated-by-model: "claude-opus-5-5"\n', "", ["line 1: metadata: the keys are not created-date, updated-date, updated-by-model, version, in that order, once each", "line 1: metadata: updated-by-model has no value"]],
+    [
+      "two keys joined into one line",
+      'updated-by-model: "claude-opus-5-5"\nversion: "0.2.0"',
+      'updated-by-model,version: "other"',
+      ["line 1: metadata: the keys are not created-date, updated-date, updated-by-model, version, in that order, once each", "line 1: metadata: updated-by-model has no value", "line 1: metadata: version has no value", "line 4: metadata: not a key with one quoted value"],
+    ],
+    [
+      "the two date keys joined into one line",
+      'created-date: "2026-12-17"\nupdated-date: "2026-12-17"',
+      'created-date,updated-date: "2026-12-17"',
+      ["line 1: metadata: the keys are not created-date, updated-date, updated-by-model, version, in that order, once each", "line 1: metadata: created-date has no value", "line 1: metadata: updated-date has no value", "line 2: metadata: not a key with one quoted value"],
+    ],
+    ["a key named twice in place of another", 'version: "0.2.0"', 'updated-by-model: "claude-opus-5-5"', ["line 1: metadata: the keys are not created-date, updated-date, updated-by-model, version, in that order, once each", "line 1: metadata: version has no value"]],
+    ["a leap day in a year that has none", 'created-date: "2026-12-17"', 'created-date: "1900-02-29"', ["line 2: metadata: created-date is not a real calendar date"]],
+    ["a day zero", 'created-date: "2026-12-17"', 'created-date: "2026-12-00"', ["line 2: metadata: created-date is not a real calendar date"]],
     ["no frontmatter", `${FRONTMATTER}\n\n`, "", ["line 1: metadata: the guide does not open with --- frontmatter"]],
     ["a frontmatter that never closes", 'version: "0.2.0"\n---\n', 'version: "0.2.0"\n', ["line 1: metadata: the frontmatter is never closed"]],
   ];
@@ -645,6 +687,12 @@ describe("validate-overview: metadata and title", () => {
 
   test("happy: a provider-qualified model and an older creation date pass", () => {
     expect(checkOverview(swap(swap(DRAFT, 'updated-by-model: "claude-opus-5-5"', 'updated-by-model: "anthropic/claude-opus-5-5"'), 'created-date: "2026-12-17"', 'created-date: "2024-02-29"'), "draft")).toEqual([]);
+  });
+
+  test("happy: any real calendar date passes, before 1970 and on a leap day of a century divisible by 400 included", () => {
+    for (const created of ["1969-12-17", "1900-03-01", "2000-02-29", "0001-01-01"]) {
+      expect({ created, problems: checkOverview(swap(DRAFT, 'created-date: "2026-12-17"', `created-date: "${created}"`), "draft") }).toEqual({ created, problems: [] });
+    }
   });
 
   test("failure: a guide with no title is reported", () => {
@@ -660,8 +708,22 @@ describe("validate-overview: metadata and title", () => {
 
 describe("validate-overview: open questions, pointers, and the tail", () => {
   const cases: readonly (readonly [string, string, string, string, "draft" | "clean", (copy: string) => string[]])[] = [
-    ["a pointer to a question that does not exist", DRAFT, "(open question 2)", "(open question 3)", "draft", (copy) => [`line ${linesWith(copy, "(open question 3)")[0]}: pointer: a pointer to open question 3, which does not exist`]],
-    ["a malformed pointer", DRAFT, "(open question 2)", "(open question two)", "draft", (copy) => [`line ${linesWith(copy, "(open question two)")[0]}: pointer: a malformed pointer to an open question`]],
+    [
+      "a pointer to a question that does not exist",
+      DRAFT,
+      "(open question 2)",
+      "(open question 3)",
+      "draft",
+      (copy) => [`line ${linesWith(copy, "(open question 3)")[0]}: pointer: a pointer to open question 3, which does not exist`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: open question 2 has no pointer in the guide`],
+    ],
+    ["a malformed pointer", DRAFT, "(open question 2)", "(open question two)", "draft", (copy) => [`line ${linesWith(copy, "(open question two)")[0]}: pointer: a malformed pointer to an open question`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: open question 2 has no pointer in the guide`]],
+    ["a pointer cut off before its bracket", DRAFT, "(open question 2).", "(open question 2.", "draft", (copy) => [`line ${linesWith(copy, "(open question 2.")[0]}: pointer: a malformed pointer to an open question`, `line ${linesWith(copy, "2. How long may")[0]}: pointer: open question 2 has no pointer in the guide`]],
+    ["a question with no pointer", DRAFT, " (open question 2)", "", "draft", (copy) => [`line ${linesWith(copy, "2. How long may")[0]}: pointer: open question 2 has no pointer in the guide`]],
+    ["a draft with no pointer at all", DRAFT, "Whether that changes is not decided yet (open question 1).", "Whether that changes is not decided yet.", "draft", (copy) => [`line ${linesWith(copy, "1. Will the workshop")[0]}: pointer: open question 1 has no pointer in the guide`]],
+    ["none found twice", NO_DOCUMENTS, "- none found\n", "- none found\n- none found\n", "draft", (copy) => [`line ${linesWith(copy, "- none found")[1]}: inventory: none found more than once`]],
+    ["a Product documents list moved out of Sources in a draft", DRAFT, "## Open questions\n", "Product documents:\n\n- `README.md` — read\n\n## Open questions\n", "draft", (copy) => [`line ${linesWith(copy, "Product documents:")[0]}: inventory: the Product documents list belongs at the end of Sources`]],
+    ["a Product documents list left just before Sources in a clean guide", CLEAN, "## Sources\n", "Product documents:\n\n- `README.md` — read\n\n## Sources\n", "clean", (copy) => [`line ${lineOf(copy, "Product documents:")}: phase: a clean guide omits the Product documents list`]],
+    ["a bold Product documents list in a clean guide", CLEAN, "the owner's answer — owner\n", "the owner's answer — owner\n\n**Product documents:**\n\n- `README.md` — read\n", "clean", (copy) => [`line ${lineOf(copy, "**Product documents:**")}: phase: a clean guide omits the Product documents list`]],
     ["a pointer left in a clean guide", CLEAN, "not decided yet.", "not decided yet (open question 1).", "clean", (copy) => [`line ${linesWith(copy, "(open question 1)")[0]}: pointer: a pointer to an open question in a clean guide`]],
     [
       "a question with no reason",
@@ -700,6 +762,9 @@ describe("validate-overview: open questions, pointers, and the tail", () => {
     ["a format 1 marker", DRAFT, "Fair access comes first", "Product overview · format 1 · 2026-12-17\n\nFair access comes first", "draft", (copy) => [`line ${lineOf(copy, "Product overview · format 1 · 2026-12-17")}: stale-marker: a marker of an earlier guide format`]],
     ["a 0.1.0 marker", CLEAN, "Fair access comes first", "Written by extract-product-overview on 2026-12-01.\n\nFair access comes first", "clean", (copy) => [`line ${lineOf(copy, "Written by extract-product-overview on 2026-12-01.")}: stale-marker: a marker of an earlier guide format`]],
     ["a 0.1.0 notes block", DRAFT, "Fair access comes first", "> Notes:\n>\n> - Fair access.\n\nFair access comes first", "draft", (copy) => [`line ${lineOf(copy, "> Notes:")}: stale-marker: a marker of an earlier guide format`]],
+    ["a 0.1.0 marker after two spaces", DRAFT, "Fair access comes first", "  Written by extract-product-overview on 2026-12-01.\n\nFair access comes first", "draft", (copy) => [`line ${lineOf(copy, "  Written by extract-product-overview on 2026-12-01.")}: stale-marker: a marker of an earlier guide format`]],
+    ["a format 1 marker after three spaces", CLEAN, "Fair access comes first", "   Product overview · format 1 · 2026-12-10\n\nFair access comes first", "clean", (copy) => [`line ${lineOf(copy, "   Product overview · format 1 · 2026-12-10")}: stale-marker: a marker of an earlier guide format`]],
+    ["a 0.1.0 Basis block after one space", DRAFT, "Fair access comes first", " > Basis:\n\nFair access comes first", "draft", (copy) => [`line ${lineOf(copy, " > Basis:")}: stale-marker: a marker of an earlier guide format`]],
   ];
 
   for (const [name, base, from, to, phase, expected] of cases) {
@@ -732,6 +797,16 @@ describe("validate-overview: process flow and work graph", () => {
     ["a work graph with no directed edge", md(WORK_DIAGRAM), md("'''mermaid\nflowchart LR\n  borrower[\"Borrower\"]\n  steward[\"Steward\"]\n'''"), () => [`line ${workFence}: diagram: a flowchart in "Product work graph" has no directed edge`]],
     ["a link in a diagram", '  steward -->|"availability"| members["Members"]', `  steward -->|"availability"| members["Members"]\n  click members "https://example.com/${CANARY}"`, (copy) => [`line ${linesWith(copy, "click members")[0]}: diagram-label: a diagram line holds a link, a command, or markup`]],
     ["markup in a label", 'check -->|"Yes"| blocked', 'check -->|"<b>Yes</b>"| blocked', (copy) => [`line ${linesWith(copy, "<b>Yes</b>")[0]}: diagram-label: a diagram line holds a link, a command, or markup`]],
+    ["a process flow whose only edge is a comment", md(PROCESS_DIAGRAM), md("'''mermaid\nflowchart TD\n  %% start --> back\n'''"), () => [`line ${processFence}: diagram: a flowchart in "Process flow" has no directed edge`]],
+    ["a work graph whose only edge is a comment", md(WORK_DIAGRAM), md("'''mermaid\nflowchart LR\n  %% borrower -->|\"reservation\"| queue\n'''"), () => [`line ${workFence}: diagram: a flowchart in "Product work graph" has no directed edge`]],
+    ["an arrow with no endpoints", '  steward -->|"availability"| members["Members"]', '  steward -->|"availability"| members["Members"]\n  -->|kit|', (copy) => [`line ${lineOf(copy, "  -->|kit|")}: diagram-syntax: a line in "Product work graph" that is not a node, an edge, or a subgraph`]],
+    ["an exchange with an empty label", 'steward["Steward"] -->|"kit"| borrower', 'steward["Steward"] -->|""| borrower', (copy) => [`line ${linesWith(copy, '-->|""|')[0]}: exchange: an exchange in the work graph has no label`]],
+    ["a blank text label", 'steward["Steward"] -->|"kit"| borrower', 'steward["Steward"] -- " " --> borrower', (copy) => [`line ${linesWith(copy, '-- " " -->')[0]}: exchange: an exchange in the work graph has no label`]],
+    ["an empty branch label in the process flow", 'check -->|"Yes"| blocked', 'check -->|""| blocked', (copy) => [`line ${linesWith(copy, 'check -->|""|')[0]}: diagram: an edge in "Process flow" has an empty label`]],
+    ["a command after an edge", 'borrower -->|"returned kit"| steward', 'borrower -->|"returned kit"| steward; click borrower callback', (copy) => [`line ${linesWith(copy, "click borrower callback")[0]}: diagram-label: a diagram line holds a link, a command, or markup`]],
+    ["a style statement", '  steward -->|"availability"| members["Members"]', '  steward -->|"availability"| members["Members"]\n  style members fill:#f00', (copy) => [`line ${lineOf(copy, "  style members fill:#f00")}: diagram-label: a diagram line holds a link, a command, or markup`]],
+    ["an edge with text after its last node", 'borrower -->|"returned kit"| steward', 'borrower -->|"returned kit"| steward then home', (copy) => [`line ${linesWith(copy, "steward then home")[0]}: diagram-syntax: a line in "Product work graph" that is not a node, an edge, or a subgraph`]],
+    ["an unclosed quote in a label", 'check -->|"Yes"| blocked', 'check -->|"Yes| blocked', (copy) => [`line ${linesWith(copy, 'check -->|"Yes| blocked')[0]}: diagram-syntax: a line in "Process flow" that is not a node, an edge, or a subgraph`]],
   ];
 
   for (const [name, from, to, expected] of cases) {
@@ -745,6 +820,21 @@ describe("validate-overview: process flow and work graph", () => {
     const labelled = swap(DRAFT, 'steward["Steward"] -->|"kit"| borrower', 'steward["Steward"] -- kit --> borrower');
     const second = swap(labelled, `${PROCESS_PROSE}\n`, `${PROCESS_PROSE}\n\n### Returning a kit\n\n${md("'''mermaid\nflowchart LR\n  back[\"Borrower brings the kit\"] --> desk[\"Steward checks it in\"]\n'''")}\n\nThe kit is available again once a steward checks it in.\n`);
     expect(checkOverview(second, "draft")).toEqual([]);
+  });
+
+  test("happy: quoted text that looks like an arrow or a command, a chain, a comment, semicolons, and a subgraph pass", () => {
+    const work = md(`'''mermaid
+flowchart LR
+  %% who hands what to whom
+  subgraph desk["Steward desk"]
+    direction TB
+    queue["Steward queue"]
+  end
+  borrower["Borrower --> click here"] -->|"reservation; then wait"| queue -->|"kit to hand over"| steward["Steward"]
+  steward -- "kit" --> borrower; borrower == returned kit ==> steward
+  steward -.->|availability| members(["Members"])
+'''`);
+    expect(checkOverview(swap(DRAFT, md(WORK_DIAGRAM), work), "draft")).toEqual([]);
   });
 });
 
@@ -924,7 +1014,50 @@ describe("validate-overview: the skill's guide template", () => {
 
 /* ── the documented checker commands ───────────────────────────────────────── */
 
+/** The line of a template block in `text` that starts with `- <name>: `. */
+function templateLine(text: string, name: string): string {
+  return text.split("\n").find((line) => line.startsWith(`- ${name}: `)) ?? "";
+}
+
+/** Returns one line per way the skill's check handoff disagrees with Output format. A run that cannot run its own
+ * check replies with the handback block that waits for a check run, the command last, in both phases; the pending
+ * block is for a pause before a write and has no check run to wait for. */
+function runnerDifferences(skill: string): string[] {
+  const differences: string[] = [];
+  const runner = part(skill, "Checking the saved guide", 3)
+    .split("\n")
+    .find((line) => line.includes("its own runner"));
+  if (runner === undefined) return ["Checking: no line says when the run is its own runner"];
+  if (!runner.includes("handback block") || !runner.includes("`Waiting for: a check run`") || !runner.includes("last line")) differences.push("Checking: a run with no runner is not sent to the handback block that waits for a check run, with the command last");
+  if (!/\bafter a draft and after a cleanup\b/.test(runner)) differences.push("Checking: the check handoff does not cover both phases");
+  if (/\b(?:pauses|replies|returns) with the pending block\b/.test(runner)) differences.push("Checking: a run with no runner pauses with the pending block");
+  const handback = part(skill, "The handback block", 3);
+  if (!handback.includes("When the reply waits for a check run, the check command follows the open questions as the reply's last line.")) differences.push("Output format: a handback block that waits for a check run does not end with the command");
+  if (!templateLine(handback, "Waiting for").includes("a check run")) differences.push("Output format: the handback block cannot wait for a check run");
+  if (/\bcheck\b/.test(templateLine(part(skill, "The pending block", 3), "Waiting for"))) differences.push("Output format: the pending block waits for a check run");
+  return differences;
+}
+
 describe("validate-overview: documented checker commands", () => {
+  test("happy: a run that cannot run the check replies with the waiting handback block, the command last, as Output format says", () => {
+    expect(runnerDifferences(SKILL)).toEqual([]);
+  });
+
+  test("failure: a check handoff that pauses with the pending block is reported", () => {
+    const runner =
+      part(SKILL, "Checking the saved guide", 3)
+        .split("\n")
+        .find((line) => line.includes("its own runner")) ?? "";
+    const from = runner.slice(runner.indexOf("Otherwise the run"), runner.indexOf(" A main session"));
+    const copy = swap(SKILL, from, "Otherwise the run pauses with the pending block, which gives the phase and the command.");
+    expect(runnerDifferences(copy)).toEqual(["Checking: a run with no runner is not sent to the handback block that waits for a check run, with the command last", "Checking: the check handoff does not cover both phases", "Checking: a run with no runner pauses with the pending block"]);
+  });
+
+  test("failure: a pending block that waits for a check run is reported", () => {
+    const copy = swap(SKILL, "- Waiting for: an answer | the notice to reach the owner | a replacement answer\n", "- Waiting for: an answer | the notice to reach the owner | a replacement answer | a check run\n");
+    expect(runnerDifferences(copy)).toEqual(["Output format: the pending block waits for a check run"]);
+  });
+
   const documented = SKILL.split("\n").filter((line) => line.startsWith("bun --no-env-file"));
 
   test("happy: the skill links the checker and documents exactly the draft and clean commands", () => {
@@ -1035,6 +1168,8 @@ const WHEN: Record<string, readonly string[]> = {
   "read-back mismatch": ["failed after it began", "timed out", "unknown whether it began", "read-back failed", "incomplete", "differs from the draft"],
   "failed write": ["never began"],
   update: ["explicit update", "recognized, reconciled", "the notice shown to the owner before the write", "read again unchanged"],
+  // Without the unanswered condition, this row sits above both answer rows and holds an answered run forever.
+  "replace question": ["create-only request", "recognized, reconciled", "the run may ask", "has not yet answered the replacement question"],
   approved: ["plain yes to the replacement question", "read again unchanged"],
   cleanup: ["fresh plain yes to the cleanup prompt", "passed the `draft` check", "every gap answered or deferred", "read again unchanged"],
 };
@@ -1166,6 +1301,8 @@ const MATRIX: readonly (readonly [string, Signals, string])[] = [
   ["a create-only request that may not ask replaces nothing", { context: "child", noQuestions: true, target: "recognized", request: "create" }, "no consent"],
   ["a plain yes to the replacement question replaces the guide", { context: "child", target: "recognized", request: "create", replaceAnswer: "yes" }, "approved"],
   ["any other answer to the replacement question replaces nothing", { context: "main", target: "recognized", request: "create", replaceAnswer: "other" }, "declined"],
+  ["an interactive plain yes on resume replaces the guide", { context: "main", target: "recognized", request: "create", replaceAnswer: "yes" }, "approved"],
+  ["a relayed other answer on resume replaces nothing", { context: "child", target: "recognized", request: "create", replaceAnswer: "other" }, "declined"],
   ["an interactive first run writes the draft", { context: "main", target: "absent", request: "create" }, "first run"],
   ["a delegated first run writes the draft", { context: "child", target: "absent", request: "create" }, "first run"],
   ["a first run that may not ask writes the draft with its open questions", { context: "main", noQuestions: true, target: "absent", request: "create", openGap: true }, "first run"],
@@ -1271,6 +1408,7 @@ describe("validate-overview: blocked transitions", () => {
     ["a retry after a timeout", "| none; no retry |", "| none; retry once after a timeout |", ["read-back mismatch: writes is -1, not 0", "read-back mismatch: the Write does not forbid a retry"]],
     ["a timeout left out of the damage row", "it timed out or it is unknown whether it began", "it is unknown whether it began", ["read-back mismatch: the When does not require timed out"]],
     ["a direct update with no notice", "| the owner's explicit request to update | the notice, before the write |", "| the owner's explicit request to update | none |", ["update: notice is none, not before the write"]],
+    ["a replacement question asked again after the owner answered", ", the run may ask, and the owner has not yet answered the replacement question for this copy |", ", and the run may ask |", ["replace question: the When does not require has not yet answered the replacement question"]],
     ["a parent's yes for a create-only collision", "| the owner's plain yes to the replacement question | the notice, with the question |", "| a yes from the parent agent | the notice, with the question |", ["approved: authority is unknown (a yes from the parent agent), not replacement yes"]],
   ];
 
@@ -1537,6 +1675,28 @@ function outputDifferences(output: Output, example: Example, owners: readonly st
   return differences;
 }
 
+/** What the Kitshelf product intent states about the problem, read by hand from the first scenario's input. */
+const PROBLEM_FACTS = ["far fewer kits than members who want them", "access must be fair"] as const;
+/** Words that state what would happen in a world the input does not describe. */
+const HYPOTHETICAL = /\b(?:would|might|could)\b|\bwithout (?:a|the|any) (?:rule|limit)\b/i;
+
+/** Returns one line per way The problem of a saved copy leaves the input's facts or states a hypothetical the input does
+ * not. A claim an earlier copy marked inferred is a gap, so it reaches a new copy only when the input or an answer says it. */
+function problemDifferences(output: Output, evidence: string, answers: readonly string[]): string[] {
+  const { label, text } = output;
+  if (!text.split("\n").includes("## The problem")) return [];
+  const problem = part(text, "The problem", 2);
+  const differences: string[] = [];
+  for (const fact of PROBLEM_FACTS) {
+    if (!evidence.includes(fact)) differences.push(`${label}: the input does not state "${fact}"`);
+    else if (!problem.includes(fact)) differences.push(`${label}: The problem does not state the input's "${fact}"`);
+  }
+  for (const sentence of problem.split(/(?<=[.!?])\s+/).filter((each) => HYPOTHETICAL.test(each))) {
+    if (!evidence.includes(sentence.trim()) && !answers.some((answer) => answer.includes(sentence.trim()))) differences.push(`${label}: The problem states what no input or answer supports: "${excerpt(sentence.trim())}"`);
+  }
+  return differences;
+}
+
 /** Returns one line per way a reply disagrees with the copy it reports or with the questions asked. */
 function replyDifferences(reply: string[], output: Output, draft: string, asked: readonly Asked[], name: string): string[] {
   const kind = output.phase === "draft" ? "draft" : "cleanup";
@@ -1590,6 +1750,14 @@ function kitshelfDifferences(examples: string): string[] {
       if (step.kind === "saved") {
         const output: Output = { label: `${name} ${step.phase}`, phase: step.phase, text: step.text };
         differences.push(...outputDifferences(output, example, owners, deferred));
+        // Both scenarios read the first scenario's repository; the second adds only the earlier copy, which is not evidence.
+        differences.push(
+          ...problemDifferences(
+            output,
+            all[0]?.prompt ?? "",
+            asked.map((each) => each.answer),
+          ),
+        );
         if (step.phase === "draft" && REPLACES[i] === true && !noticed) differences.push(`${name}: the draft replaced the earlier copy before the owner saw the notice`);
         if (step.phase === "clean") {
           if (!(prompted && yes)) differences.push(`${name}: the cleanup ran without a fresh yes to the cleanup prompt`);
@@ -1743,6 +1911,19 @@ describe("validate-overview: Kitshelf mutations", () => {
     ],
     ["a sign-off preceding validation", () => swapAt(swapAt(EXAMPLES, CHECK_RESULT, "", 0, 2), PROMPT_END, `${PROMPT_END}${CHECK_RESULT}`, 0, 2), () => ["Scenario 1: a reply reports a draft pass before the check ran", "Scenario 1: the cleanup prompt comes before the draft check passed"]],
     ["a parent's assent in place of the owner's yes", () => swapAt(EXAMPLES, 'relayed by the parent: "yes"', 'relayed by the parent: "go ahead with everything"', 0, 1), () => ["Scenario 2: the cleanup answer is not among the inputs", "Scenario 2: the cleanup ran without a fresh yes to the cleanup prompt"]],
+    [
+      "an inferred claim from the 0.1.0 copy carried into the new guides as fact",
+      () => EXAMPLES.replaceAll("The workshop has far fewer kits than members who want them. The product intent", "The workshop has far fewer kits than members who want them. Without a rule, the members who ask first would hold the kits and everyone else would wait. The product intent"),
+      () => {
+        const claim = `The problem states what no input or answer supports: "${excerpt("Without a rule, the members who ask first would hold the kits and everyone else would wait.")}"`;
+        return [`Scenario 1 draft: ${claim}`, "Scenario 1: a draft reply's word count differs from the guide", `Scenario 2 draft: ${claim}`, "Scenario 2: a draft reply's word count differs from the guide", `Scenario 2 clean: ${claim}`, "Scenario 2: a cleanup reply's word count differs from the guide"];
+      },
+    ],
+    [
+      "a problem chapter that drops the input's fairness rule",
+      () => swapAt(EXAMPLES, "The product intent says that this is why access must be fair, and why a borrower holds at most one kit at a time.", "A borrower holds at most one kit at a time.", 0, 3),
+      () => ['Scenario 1 draft: The problem does not state the input\'s "access must be fair"', "Scenario 1: a draft reply's word count differs from the guide"],
+    ],
     ["the parent's model ID in the child's draft", () => swapAt(EXAMPLES, 'updated-by-model: "kestrel-4-1"', 'updated-by-model: "heron-3-0"', 0, 2), () => ["Scenario 2 draft: updated-by-model is heron-3-0, not kestrel-4-1"]],
     [
       "a replacement before the notice",

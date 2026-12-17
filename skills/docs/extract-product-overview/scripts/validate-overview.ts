@@ -21,7 +21,7 @@
  */
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, type Stats } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, parse, resolve, sep } from "node:path";
 
 export const TARGET = "docs/product-overview.md";
 export const VERSION = "0.2.0";
@@ -42,7 +42,9 @@ const PLACEHOLDER = /^(?:unknown|placeholder|example|sample|todo|tbd|tba|xxx+|la
 /** Lines left by an earlier guide format: the PR marker, the 0.1.0 marker, and the 0.1.0 notes block. */
 const STALE = [/^Product overview · format \d/, /^Written by extract-product-overview on /, /^> ?(?:Notes|Basis):/];
 const INFERENCE = /\(inferred\)|— inferred\s*$/i;
-const POINTER = /\(open questions? [^)]*\)/gi;
+/** Anything that starts like a pointer, closed or not, so a cut-off or mistyped pointer is caught too. */
+const POINTER = /\(\s*open\s+questions?\b[^()]*\)?/gi;
+const INVENTORY_LIKE = /^[*_\s]*product documents\s*:?[*_\s]*:?$/i;
 const EXACT_POINTER = /^\(open question ([1-9]\d*)\)$/;
 const KIND = "(?:stated|observed|owner)";
 const SOURCE_GROUP = new RegExp(`^- [^:\\s][^:]*: \\S.* — ${KIND}(?:, ${KIND})*$`);
@@ -52,10 +54,15 @@ const DOCUMENT = /^- (?:`([^`]+)`|withheld: a path that is not safe to name) —
 const QUESTION = /^(\d+)\. \S.*\? — \S/;
 /** A diagram line that holds a link, an interaction command, an init directive, or markup. */
 const UNSAFE_LABEL = /:\/\/|javascript:|^\s*(?:click|href|call)\b|%%\{|<[A-Za-z/!]|`|\]\(/i;
-const DIRECTED = /-->|-\.->|==>/g;
-const UNDIRECTED = /(?<![-<])---(?![->])|(?<![-<])-\.-(?![->])|(?<![=<])===(?![=>])/;
-const PIPE_LABEL = /(?:-->|-\.->|==>)\s*\|[^|]*\S[^|]*\|/g;
-const TEXT_LABEL = /(?:^|\s)(?:--\s+[^\s>|-][^>|]*?\s+-->|-\.\s+[^\s>|.][^>|]*?\s+\.->|==\s+[^\s>|=][^>|]*?\s+==>)/g;
+/** Statements a flowchart may hold besides nodes and edges. Every other statement, a command or a style included, is refused. */
+const STRUCTURE = /^(?:subgraph(?:\s+\S.*)?|end|direction\s+(?:TD|TB|BT|LR|RL))$/;
+/** The first word of a Mermaid statement that runs, links, or styles something rather than draw it. */
+const COMMAND = /^(?:click|call|href|style|classDef|class|linkStyle|accTitle|accDescr)\b/;
+/** A node: an ID, then at most one shape around its label. Quoted text is masked before this runs. */
+const NODE = /^([A-Za-z_][A-Za-z0-9_]*)(\[\[[^\]]*\]\]|\[\([^)]*\)\]|\(\[[^\]]*\]\)|\(\([^)]*\)\)|\{\{[^}]*\}\}|\[\/[^\]]*\/\]|\[\\[^\]]*\\\]|\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|>[^\]]*\])?/;
+/** A link between two nodes: an arrow with an optional |label|, or a label written inside the arrow. */
+const LINK = /^\s*(?:(-{2,}>|-\.+->|={2,}>|-{3,}|-\.+-|={3,})(?:\s*\|([^|]*)\|)?|--\s+([^-\s](?:[^-]|-(?!-))*?)\s+(-{2,}>|-{3,})|-\.\s+([^.\s](?:[^.]|\.(?!-))*?)\s+(\.->|\.-)|==\s+([^=\s](?:[^=]|=(?!=))*?)\s+(={2,}>|={3,}))\s*/;
+const MASK = /\uE000(\d+)\uE001/g;
 
 type Kind = "blank" | "heading" | "prose" | "list" | "quote" | "table" | "indented" | "break" | "fence" | "code" | "comment";
 type Line = { n: number; text: string; kind: Kind; level?: number; title?: string; fence?: Fence };
@@ -96,13 +103,17 @@ function frontmatter(lines: string[], problems: Problem[]): number {
   const keys: string[] = [];
   for (let i = 1; i < end; i++) {
     const line = lines[i] ?? "";
-    const key = /^([^:\s]+):/.exec(line)?.[1] ?? "";
+    // A key is one name from the list; anything else, such as two names joined by a comma, never matches one.
+    const key = /^([a-z][a-z-]*):/.exec(line)?.[1] ?? line;
     keys.push(key);
-    const quoted = /^[^:\s]+: "([^"\\]*)"$/.exec(line);
+    const quoted = /^[a-z][a-z-]*: "([^"\\]*)"$/.exec(line);
     if (quoted === null) problems.push({ line: i + 1, rule: "metadata", message: "not a key with one quoted value" });
     if (!values.has(key)) values.set(key, { n: i + 1, value: quoted?.[1] ?? null });
   }
-  if (keys.join(",") !== KEYS.join(",")) problems.push({ line: 1, rule: "metadata", message: `the keys are not ${KEYS.join(", ")}, in that order, once each` });
+  if (keys.length !== KEYS.length || KEYS.some((key, i) => keys[i] !== key)) problems.push({ line: 1, rule: "metadata", message: `the keys are not ${KEYS.join(", ")}, in that order, once each` });
+  for (const key of KEYS) {
+    if (!values.has(key)) problems.push({ line: 1, rule: "metadata", message: `${key} has no value` });
+  }
   const created = values.get("created-date");
   const updated = values.get("updated-date");
   for (const [name, entry] of [
@@ -119,13 +130,14 @@ function frontmatter(lines: string[], problems: Problem[]): number {
   return end + 1;
 }
 
+/** A real date of the proleptic Gregorian calendar, written YYYY-MM-DD. Any four-digit year counts. */
 function realDate(value: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (match === null) return false;
   const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  if (year < 1970) return false;
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return days !== undefined && day >= 1 && day <= days;
 }
 
 /** A model ID looks real: no spaces, brackets, or effort suffix, at least one letter and digit, and no stand-in word. */
@@ -228,7 +240,7 @@ const visible = (line: Line): boolean => line.kind !== "code" && line.kind !== "
 function global(lines: Line[], problems: Problem[]): void {
   for (const line of lines) {
     if (!visible(line)) continue;
-    if (STALE.some((pattern) => pattern.test(line.text))) problems.push({ line: line.n, rule: "stale-marker", message: "a marker of an earlier guide format" });
+    if (STALE.some((pattern) => pattern.test(line.text.trimStart()))) problems.push({ line: line.n, rule: "stale-marker", message: "a marker of an earlier guide format" });
     if (INFERENCE.test(line.text)) problems.push({ line: line.n, rule: "inference", message: "an inference label; ask the owner instead" });
   }
 }
@@ -244,6 +256,7 @@ function structure(lines: Line[], phase: Phase, problems: Problem[]): Map<string
   if (first === undefined) problems.push({ rule: "title", message: "the guide has no product-name title" });
   else if (first.kind !== "heading" || first.level !== 1 || first.title === "") problems.push({ line: first.n, rule: "title", message: "the first line after the frontmatter is not the product-name title" });
   for (const extra of titles.filter((line) => line !== first)) problems.push({ line: extra.n, rule: "title", message: "a second H1 title" });
+  for (const deep of lines.filter((line) => line.kind === "heading" && (line.level ?? 0) > 3)) problems.push({ line: deep.n, rule: "headings", message: "a heading below H3; subtopics and extra journeys use H3" });
   if (first?.kind === "heading" && first.level === 1) {
     const at = lines.indexOf(first);
     const stray = lines.slice(at + 1).find((line) => !(line.kind === "heading" && line.level === 2) && line.kind !== "blank" && line.kind !== "comment");
@@ -307,8 +320,8 @@ function content(sections: Map<string, Section>, phase: Phase, problems: Problem
   const actions = at(ACTIONS);
   if (!actions.lines.some((line) => line.kind === "list" && /^1[.)]\s+\S/.test(line.text))) problems.push({ line: actions.n, rule: "steps", message: `"${ACTIONS}" has no numbered steps` });
 
-  const process = diagrams(at(PROCESS), problems);
-  const work = diagrams(at(WORK), problems);
+  const process = diagrams(at(PROCESS), false, problems);
+  const work = diagrams(at(WORK), true, problems);
   const normal = (fence: Fence): string =>
     fence.body
       .map((line) => line.text.trim().replace(/\s+/g, " "))
@@ -317,13 +330,6 @@ function content(sections: Map<string, Section>, phase: Phase, problems: Problem
   const processBodies = new Set(process.map(normal));
   for (const fence of work) {
     if (processBodies.has(normal(fence))) problems.push({ line: fence.n, rule: "copied-graph", message: `the work graph repeats a ${PROCESS} diagram` });
-    for (const line of fence.body) {
-      if (line.text.trim() === "" || line.text.trim().startsWith("%%")) continue;
-      if (UNDIRECTED.test(line.text)) problems.push({ line: line.n, rule: "exchange", message: "an undirected link in the work graph" });
-      const arrows = line.text.match(DIRECTED)?.length ?? 0;
-      const labels = (line.text.match(PIPE_LABEL)?.length ?? 0) + (line.text.match(TEXT_LABEL)?.length ?? 0);
-      if (labels < arrows) problems.push({ line: line.n, rule: "exchange", message: "an exchange in the work graph has no label" });
-    }
   }
   for (const section of sections.values()) {
     for (const line of section.lines) {
@@ -334,7 +340,8 @@ function content(sections: Map<string, Section>, phase: Phase, problems: Problem
     }
   }
 
-  const count = phase === "draft" ? questions(at(OPEN_QUESTIONS), problems) : 0;
+  const asked = phase === "draft" ? questions(at(OPEN_QUESTIONS), problems) : [];
+  const pointed = new Set<number>();
   for (const section of sections.values()) {
     if (section.title === OPEN_QUESTIONS) continue;
     for (const line of section.lines) {
@@ -343,24 +350,91 @@ function content(sections: Map<string, Section>, phase: Phase, problems: Problem
         const exact = EXACT_POINTER.exec(match[0]);
         if (exact === null) problems.push({ line: line.n, rule: "pointer", message: "a malformed pointer to an open question" });
         else if (phase === "clean") problems.push({ line: line.n, rule: "pointer", message: "a pointer to an open question in a clean guide" });
-        else if (Number(exact[1]) > count) problems.push({ line: line.n, rule: "pointer", message: `a pointer to open question ${Number(exact[1])}, which does not exist` });
+        else if (Number(exact[1]) > asked.length) problems.push({ line: line.n, rule: "pointer", message: `a pointer to open question ${Number(exact[1])}, which does not exist` });
+        else pointed.add(Number(exact[1]));
       }
+      // The Product documents list lives only at the end of Sources: anywhere else it survives cleanup unseen.
+      if (section.title !== SOURCES && INVENTORY_LIKE.test(line.text.trim())) problems.push({ line: line.n, rule: phase === "clean" ? "phase" : "inventory", message: phase === "clean" ? "a clean guide omits the Product documents list" : `the Product documents list belongs at the end of ${SOURCES}` });
     }
   }
+  // Each question is linked to the claim it holds back, so cleanup can strip the pointer and keep the caveat.
+  asked.forEach((line, i) => {
+    if (!pointed.has(i + 1)) problems.push({ line, rule: "pointer", message: `open question ${i + 1} has no pointer in the guide` });
+  });
   sources(at(SOURCES), phase, problems);
 }
 
-/** Checks each Mermaid flowchart of a graph chapter and returns the chapter's Mermaid blocks. */
-function diagrams(section: Section, problems: Problem[]): Fence[] {
+type Edge = { directed: boolean; label: string | null };
+type Statement = { kind: "edges"; edges: Edge[] } | { kind: "structure" } | { kind: "command" } | { kind: "syntax" };
+
+/** Splits one diagram line at its semicolons and reads each statement. Quoted text is masked first, so it never counts as syntax. */
+function statements(text: string): Statement[] {
+  const quoted: string[] = [];
+  const masked = text.replace(/"([^"]*)"/g, (_, inner: string) => `\uE000${quoted.push(inner) - 1}\uE001`);
+  if (masked.includes('"')) return [{ kind: "syntax" }];
+  const unmask = (part: string): string => part.replace(MASK, (_, i: string) => quoted[Number(i)] ?? "");
+  return masked
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part !== "")
+    .map((part) => statement(part, unmask));
+}
+
+/** Reads one statement of the narrow flowchart form: a node, or nodes joined by links, or a subgraph line. */
+function statement(text: string, unmask: (part: string) => string): Statement {
+  if (STRUCTURE.test(text)) return { kind: "structure" };
+  if (COMMAND.test(text)) return { kind: "command" };
+  const first = NODE.exec(text);
+  if (first === null) return { kind: "syntax" };
+  let rest = text.slice(first[0].length);
+  const edges: Edge[] = [];
+  while (rest.trim() !== "") {
+    const link = LINK.exec(rest);
+    if (link === null) return { kind: "syntax" };
+    rest = rest.slice(link[0].length);
+    const node = NODE.exec(rest);
+    if (node === null) return { kind: "syntax" };
+    rest = rest.slice(node[0].length);
+    const arrow = link[1] ?? link[4] ?? link[6] ?? link[8] ?? "";
+    const label = link[2] ?? link[3] ?? link[5] ?? link[7];
+    edges.push({ directed: arrow.endsWith(">"), label: label === undefined ? null : unmask(label).trim() });
+  }
+  return { kind: "edges", edges };
+}
+
+/** Checks each Mermaid flowchart of a graph chapter and returns the chapter's Mermaid blocks. In the work graph, each edge is a directed, labeled exchange. */
+function diagrams(section: Section, work: boolean, problems: Problem[]): Fence[] {
   const fences: Fence[] = [];
   for (const line of section.lines) {
     if (line.kind !== "fence" || line.fence === undefined || line.fence.n !== line.n || line.fence.info !== "mermaid") continue;
     const fence = line.fence;
     fences.push(fence);
     const header = fence.body.find((each) => each.text.trim() !== "" && !each.text.trim().startsWith("%%"));
-    if (header === undefined || !/^flowchart\s+(?:TD|TB|BT|LR|RL)\s*$/.test(header.text.trim())) {
+    const flowchart = header !== undefined && /^flowchart\s+(?:TD|TB|BT|LR|RL)\s*$/.test(header.text.trim());
+    let directed = 0;
+    for (const each of flowchart ? fence.body : []) {
+      const text = each.text.trim();
+      // Comment lines and the header draw nothing; a line the label rule already refuses is not read again.
+      if (text === "" || text.startsWith("%%") || each === header || UNSAFE_LABEL.test(each.text)) continue;
+      const parsed = statements(text);
+      if (parsed.some((one) => one.kind === "command")) {
+        problems.push({ line: each.n, rule: "diagram-label", message: "a diagram line holds a link, a command, or markup" });
+        continue;
+      }
+      if (parsed.some((one) => one.kind === "syntax")) {
+        problems.push({ line: each.n, rule: "diagram-syntax", message: `a line in "${section.title}" that is not a node, an edge, or a subgraph` });
+        continue;
+      }
+      const edges = parsed.flatMap((one) => (one.kind === "edges" ? one.edges : []));
+      directed += edges.filter((edge) => edge.directed).length;
+      if (work) {
+        if (edges.some((edge) => !edge.directed)) problems.push({ line: each.n, rule: "exchange", message: "an undirected link in the work graph" });
+        if (edges.some((edge) => edge.directed && (edge.label === null || edge.label === ""))) problems.push({ line: each.n, rule: "exchange", message: "an exchange in the work graph has no label" });
+      } else if (edges.some((edge) => edge.label === "")) problems.push({ line: each.n, rule: "diagram", message: `an edge in "${section.title}" has an empty label` });
+    }
+    if (!flowchart) {
       problems.push({ line: fence.n, rule: "diagram", message: `a Mermaid block in "${section.title}" is not a flowchart` });
-    } else if (!fence.body.some((each) => /-->|-\.->|==>/.test(each.text))) {
+    } else if (directed === 0) {
       problems.push({ line: fence.n, rule: "diagram", message: `a flowchart in "${section.title}" has no directed edge` });
     }
     const rest = fence.closed ? section.lines.filter((each) => each.n > fence.close) : [];
@@ -371,22 +445,22 @@ function diagrams(section: Section, problems: Problem[]): Fence[] {
   return fences;
 }
 
-/** Checks the draft's Open questions and returns how many questions it holds. */
-function questions(section: Section, problems: Problem[]): number {
+/** Checks the draft's Open questions and returns the line of each question, in order. */
+function questions(section: Section, problems: Problem[]): number[] {
   const lines = section.lines.filter((line) => line.kind !== "blank" && line.kind !== "comment" && line.kind !== "code");
   if (lines.length === 0) {
     problems.push({ line: section.n, rule: "questions", message: `${OPEN_QUESTIONS} holds neither None. nor a numbered question` });
-    return 0;
+    return [];
   }
-  if (lines.length === 1 && lines[0]?.text === "None.") return 0;
-  let count = 0;
+  if (lines.length === 1 && lines[0]?.text === "None.") return [];
+  const found: number[] = [];
   for (const line of lines) {
     const match = line.kind === "list" ? QUESTION.exec(line.text) : null;
     if (match === null) problems.push({ line: line.n, rule: "questions", message: "not a numbered question with a reason" });
-    else if (Number(match[1]) !== count + 1) problems.push({ line: line.n, rule: "questions", message: "the questions are not numbered 1, 2, 3 in order" });
-    else count++;
+    else if (Number(match[1]) !== found.length + 1) problems.push({ line: line.n, rule: "questions", message: "the questions are not numbered 1, 2, 3 in order" });
+    else found.push(line.n);
   }
-  return count;
+  return found;
 }
 
 /** True for a path that names a person, a personal folder, or a place outside the product. */
@@ -402,7 +476,7 @@ function sources(section: Section, phase: Phase, problems: Problem[]): void {
   let none: Line | null = null;
   for (const line of section.lines) {
     if (line.kind === "blank" || line.kind === "comment" || line.kind === "code") continue;
-    if (line.kind === "prose" && line.text === INVENTORY) {
+    if ((line.kind === "prose" && line.text === INVENTORY) || (phase === "clean" && visible(line) && INVENTORY_LIKE.test(line.text.trim()))) {
       if (inventory !== null) problems.push({ line: line.n, rule: "sources", message: "a second Product documents list" });
       else inventory = line;
       continue;
@@ -413,7 +487,8 @@ function sources(section: Section, phase: Phase, problems: Problem[]): void {
       continue;
     }
     if (line.text === NONE_FOUND) {
-      none = line;
+      if (none !== null) problems.push({ line: line.n, rule: "inventory", message: "none found more than once" });
+      else none = line;
       continue;
     }
     const entry = line.kind === "list" ? DOCUMENT.exec(line.text) : null;
@@ -441,6 +516,20 @@ function sources(section: Section, phase: Phase, problems: Problem[]): void {
 /** Reads the target below `root` without following a link, or says why it cannot. */
 function readTarget(root: string): { text: string } | { error: string } {
   const file = join(root, TARGET);
+  // Every folder on the way to the root counts too: lstat on the root alone would follow a link above it.
+  const base = parse(root).root;
+  const names = root
+    .slice(base.length)
+    .split(sep)
+    .filter((name) => name !== "");
+  for (let i = 1; i < names.length; i++) {
+    const folder = join(base, ...names.slice(0, i));
+    try {
+      if (lstatSync(folder).isSymbolicLink()) return { error: "a folder above the product root is a link" };
+    } catch {
+      return { error: "the product root is missing or cannot be read" };
+    }
+  }
   const steps: readonly (readonly [string, string, boolean])[] = [
     [root, "the product root", true],
     [join(root, "docs"), "the docs folder", true],

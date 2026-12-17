@@ -1365,6 +1365,38 @@ const REUSE: readonly Event[] = [
   { by: "run", reply: written(REUSED_DRAFT, { phase: "draft", check: "draft pass", waiting: "a cleanup answer", next: "the removals and the cleanup prompt", asked: REUSE_ASKED, changed: "business model", tail: CLEANUP_LINES(REUSED_DRAFT) }) },
 ];
 
+/** A delegated update of a current draft, UPDATED_DRAFT: the owner answers its open question, the notice reaches the
+ * owner through the parent, and the run saves and checks a new draft that keeps the owner's words and the creation date. */
+const DRAFT_UPDATE_RUN: Run = { mode: "child", ownerRequest: CHILD_REQUEST, task: `The owner said: "${CHILD_REQUEST}"`, existing: UPDATED_DRAFT, skillVersion: SHIPPED };
+const DRAFT_UPDATED = swapText(
+  swapText(swapText(UPDATED_DRAFT, 'updated-date: "2026-12-17"', 'updated-date: "2026-12-20"'), "How the club pays for the page is not known yet (open question 1).", `The owner says how the club pays for the page:\n\nOwner: ${REUSE_ANSWER}`),
+  "1. How does the club pay for Slipcheck? — No page or document mentions money, and the owner left it open.",
+  "None.",
+);
+const DRAFT_NOTICE = noticeFor(UPDATED_DRAFT, DRAFT_UPDATED, "business model — the owner's answer replaces open question 1; the date");
+const DRAFT_ASKED = "1 questions, 1 answered, 0 deferred";
+const DRAFT_UPDATE: readonly Event[] = [
+  { by: "run", reads: TARGET },
+  { by: "run", reply: pending("question", "intake", SHORT_QUESTION) },
+  { by: "parent", shows: SHORT_QUESTION },
+  { by: "owner", says: REUSE_ANSWER },
+  { by: "parent", resumes: REUSE_ANSWER },
+  { by: "run", reply: pending("notice pending", "draft", DRAFT_NOTICE) },
+  { by: "parent", shows: DRAFT_NOTICE },
+  { by: "parent", resumes: NOTICE_DELIVERED },
+  { by: "run", saves: "draft", text: DRAFT_UPDATED },
+  { by: "run", reply: written(DRAFT_UPDATED, { phase: "draft", check: NOT_RUN("draft"), waiting: "a check run", next: "run the `draft` command and return its phase, exit, and lines to this run; no cleanup prompt", asked: DRAFT_ASKED, changed: "business model", tail: [commandFor("draft", ROOT)] }) },
+  { by: "parent", resumes: result("draft") },
+  { by: "run", reply: written(DRAFT_UPDATED, { phase: "draft", check: "draft pass", waiting: "a cleanup answer", next: "the removals and the cleanup prompt", asked: DRAFT_ASKED, changed: "business model", tail: CLEANUP_LINES(DRAFT_UPDATED) }) },
+];
+
+const createdOf = (guide: string): string => /^created-date: "([^"]*)"$/m.exec(guide)?.[1] ?? "";
+
+/** Returns one line when an update of a 0.2.0 copy does not keep that copy's creation date. */
+function createdDifferences(earlier: string, guide: string): string[] {
+  return createdOf(earlier) === createdOf(guide) ? [] : [`Created: the update changed created-date from ${createdOf(earlier) || "none"} to ${createdOf(guide) || "none"}`];
+}
+
 /** Returns one line per removed question restored, owner statement dropped, or notice line wrong in a later update. */
 function reuseDifferences(earlierDraft: string, clean: string, notice: string, draft: string): string[] {
   const differences: string[] = [];
@@ -1954,6 +1986,7 @@ describe("extract-product-overview: overview relay", () => {
       [UPDATED_DRAFT, "draft"],
       [UPDATED_CLEAN, "clean"],
       [REUSED_DRAFT, "draft"],
+      [DRAFT_UPDATED, "draft"],
     ] as const) {
       expect(guideDifferences(guide, phase)).toEqual([]);
     }
@@ -1978,6 +2011,41 @@ describe("extract-product-overview: overview relay", () => {
     expect(relayDifferences(REUSE_RUN, REUSE)).toEqual([]);
     expect(reuseDifferences(SHORT_DRAFT, SHORT_CLEAN, REUSE_NOTICE, REUSED_DRAFT)).toEqual([]);
     expect(REUSE_NOTICE).toContain("- Current copy: the 0.2.0 clean guide, dated 2026-12-18,");
+  });
+
+  test("happy: a delegated update of a current draft recognizes it, shows the notice first, keeps the owner's words and the creation date, rechecks the copy, and saves a draft that passes", () => {
+    expect(recognize(UPDATED_DRAFT)).toEqual({ shape: "the 0.2.0 draft", differences: [] });
+    expect(relayDifferences(DRAFT_UPDATE_RUN, DRAFT_UPDATE)).toEqual([]);
+    for (const e of DRAFT_UPDATE) if (e.by === "run" && "reply" in e && e.reply.startsWith("Paused: ")) expect(pendingDifferences(e.reply, SKILL)).toEqual([]);
+    expect(DRAFT_NOTICE).toContain("- Current copy: the 0.2.0 draft, dated 2026-12-17,");
+    expect(noticeDifferences(DRAFT_NOTICE, UPDATED_DRAFT, DRAFT_UPDATED)).toEqual([]);
+    expect(ownerDifferences(UPDATED_DRAFT, DRAFT_UPDATED)).toEqual([]);
+    expect({ created: createdOf(DRAFT_UPDATED), differences: createdDifferences(UPDATED_DRAFT, DRAFT_UPDATED) }).toEqual({ created: "2026-12-10", differences: [] });
+    expect(guideDifferences(DRAFT_UPDATED, "draft")).toEqual([]);
+    for (const e of DRAFT_UPDATE) {
+      if (e.by === "run" && "reply" in e && e.reply.startsWith("Written: ")) {
+        const lines = e.reply.split("\n");
+        const tail = lines.findIndex((line, i) => i > 0 && !line.startsWith("- ") && !/^\d+\. /.test(line));
+        expect(writtenDifferences((tail === -1 ? lines : lines.slice(0, tail)).join("\n"), DRAFT_UPDATED)).toEqual([]);
+      }
+    }
+  });
+
+  test("failure: a current draft that changed after the notice is not replaced", () => {
+    const at = indexOf(DRAFT_UPDATE, (e) => e.by === "run" && "saves" in e);
+    const changed = swapText(UPDATED_DRAFT, "Owner: Members check before every trip, not only at weekends.", "Owner: Members check before every trip.");
+    const events = edit(DRAFT_UPDATE, at, { by: "file", becomes: changed }, DRAFT_UPDATE[at] as Event);
+    expect(relayDifferences(DRAFT_UPDATE_RUN, events)).toEqual(["a write over a copy that changed during the pause"]);
+  });
+
+  test("failure: an update of a current draft that drops the owner's words, resets the creation date, or skips the notice is reported", () => {
+    const dropped = swapText(DRAFT_UPDATED, "Owner: Members check before every trip, not only at weekends.\n\n", "");
+    expect(ownerDifferences(UPDATED_DRAFT, dropped)).toEqual(['Owner: "Members check before every trip, not only at weekends." is not kept word for word']);
+    const reset = swapText(DRAFT_UPDATED, 'created-date: "2026-12-10"', 'created-date: "2026-12-20"');
+    expect(createdDifferences(UPDATED_DRAFT, reset)).toEqual(["Created: the update changed created-date from 2026-12-10 to 2026-12-20"]);
+    const notice = indexOf(DRAFT_UPDATE, (e) => e.by === "run" && "reply" in e && e.reply.startsWith("Paused: the owner must see the notice first"));
+    const silent = [...DRAFT_UPDATE.slice(0, notice), ...DRAFT_UPDATE.slice(notice + 3)];
+    expect(relayDifferences(DRAFT_UPDATE_RUN, silent)).toEqual(["a replacement before the owner saw the notice"]);
   });
 
   test("happy: an unavailable runner pauses: the draft stays saved and not checked, and no cleanup prompt follows", () => {

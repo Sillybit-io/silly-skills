@@ -823,6 +823,7 @@ const PRODUCT_ANALYST_POLICIES: readonly (readonly [readonly RegExp[], string])[
   [[/\bno shell\b/i, /\bchecker\b/i, /\bnot run\b/i], "a check that waits for a runner"],
   [[/\bpermission\b/i, PRODUCT_ANALYST_NEGATION], "no new permission"],
   [[/\bclean(?:up| up)\b/i, /\bpassed `draft` check\b/i, /\bfresh yes\b/i, /\bpassed `clean` check\b/i], "cleanup only after a passed check and a fresh yes"],
+  [[/\breplace\b/i, /\bonly\b/i, /`update`/, /`approved`/, /`cleanup` row/, /\bretained copy\b/i], "the three rows that replace the file"],
   [[/\bguide\b/i, /\btext\b/i, /\bonly\b/i], "the guide only on a text request"],
   [[/\bopen questions\b/i, /\bparent\b/i, /\bunchanged\b/i], "relaying each question unchanged"],
   [[/\bsecret\b/i, /\bpersonal data\b/i, /\bout of\b/i], "privacy"],
@@ -838,6 +839,9 @@ const PRODUCT_ANALYST_CONTRADICTIONS: readonly (readonly [readonly RegExp[], str
   [[/\bpermission\b/i], "a request for a new permission"],
   [[/\bclean(?:up| up)\b/i, /\bwithout\b/i], "a cleanup without a passed check or a fresh yes"],
 ];
+
+/** The skill's File outcomes rows that replace an existing overview: two with a new draft, one with the clean guide. */
+const PRODUCT_ANALYST_REPLACING_ROWS = ["update", "approved", "cleanup"] as const;
 
 /** Wording that belongs to a retired contract: the two-write wrapper, the update preview, or the child that refuses every update. */
 const PRODUCT_ANALYST_STALE: readonly (readonly [RegExp, string])[] = [
@@ -910,6 +914,14 @@ function productAnalystBodyDifferences(file: string, text: string): string[] {
   const description = parseFrontmatter(text.split(/\r?\n/), { permissionList: file === "opencode.md" }).top.description ?? "";
   for (const [pattern, what] of PRODUCT_ANALYST_STALE) {
     if (pattern.test(body) || pattern.test(description)) differences.push(`product-analyst/${file}: stale wording on ${what}`);
+  }
+  // A sentence that keeps replacement to named rows must name every row that replaces the file, so it never rules out
+  // the skill's cleanup write, which needs its own fresh yes and no other grant.
+  for (const sentence of sentences) {
+    const rows = [...sentence.matchAll(/`(update|approved|cleanup)`/g)].map((match) => match[1]);
+    if (!/\breplace\b/i.test(sentence) || !/\bonly\b/i.test(sentence) || rows.length === 0) continue;
+    const missing = PRODUCT_ANALYST_REPLACING_ROWS.filter((row) => !rows.includes(row));
+    if (missing.length > 0) differences.push(`product-analyst/${file}: a sentence keeps replacement to rows without ${missing.map((row) => `\`${row}\``).join(", ")}`);
   }
   // Every sentence that names the retired backup path forbids it.
   for (const sentence of bodySentences(text).filter((s) => s.includes(RETIRED_BACKUP))) {
@@ -1058,6 +1070,18 @@ describe("product-analyst: relay mutations", () => {
       policy: "cleanup only after a passed check and a fresh yes",
       to: "Clean up as soon as the draft is saved, without waiting for the check.",
       differences: ["no sentence on cleanup only after a passed check and a fresh yes", "a sentence allows a cleanup without a passed check or a fresh yes"],
+    },
+    {
+      name: "a replacement limit that rules out the cleanup write",
+      policy: "the three rows that replace the file",
+      to: "Replace the file only in the skill's `update` or `approved` row, and only when the copy read again just before the write is the retained copy.",
+      differences: ["no sentence on the three rows that replace the file", "a sentence keeps replacement to rows without `cleanup`"],
+    },
+    {
+      name: "a replacement limit that rules out the approved write",
+      policy: "the three rows that replace the file",
+      to: "Replace the file only in the skill's `update` or `cleanup` row, and only when the copy read again just before the write is the retained copy.",
+      differences: ["no sentence on the three rows that replace the file", "a sentence keeps replacement to rows without `approved`"],
     },
     {
       name: "an automatic guide dump",
