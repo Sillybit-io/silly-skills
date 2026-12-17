@@ -3,7 +3,7 @@ name: skill-writer
 description: Authors and reviews SKILL.md files for the silly-skills repository. Defines the frontmatter contract, the six-section body order, the tone rules, the 700-character description budget, version-bump rules, the optional suggested-model hint, references/ for long detail, and the attribution footer. A suggested model becomes a persona through create-agent, under agents/. Use when writing a new skill, creating SKILL.md, adding a skill to skills/<category>/, bumping a skill version, or reviewing this skill for silly-skills standards.
 license: CC-BY-ND-4.0
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
   category: workflow
 ---
 
@@ -32,7 +32,7 @@ Do NOT use skill-writer when you:
 
 ## Workflow
 
-1. Pick the category directory. It must be one of `review`, `ai-health`, `docs`, `engineering`, `planning`, or `workflow`.
+1. Pick the category directory. It must be one of `review`, `ai-health`, `docs`, `engineering`, `planning`, `research`, or `workflow`.
 2. Pick the skill name. It must be lowercase-hyphenated, must match `^[a-z0-9]+(-[a-z0-9]+)*$`, and must be 1-64 characters.
 3. Create the file at `skills/<category>/<skill-name>/SKILL.md`. The directory name must equal the frontmatter `name` exactly.
 4. Write the frontmatter shown in Output format. Set `metadata.category` to the parent category directory. Set `metadata.version` to `"0.1.0"` for a new skill.
@@ -60,7 +60,7 @@ description: <what the skill does, then the trigger phrases a user would type>
 license: CC-BY-ND-4.0
 metadata:
   version: "0.1.0"
-  category: <review | ai-health | docs | engineering | planning | workflow>
+  category: <review | ai-health | docs | engineering | planning | research | workflow>
   suggested-model: <provider/model, optional>
   suggested-effort: <low | medium | high | xhigh | max, optional>
 ---
@@ -207,7 +207,7 @@ NEVER:
 
 Run this list before you commit a skill.
 
-- [ ] The file is at `skills/<category>/<skill-name>/SKILL.md` and the category is `review`, `ai-health`, `docs`, `engineering`, `planning`, or `workflow`.
+- [ ] The file is at `skills/<category>/<skill-name>/SKILL.md` and the category is `review`, `ai-health`, `docs`, `engineering`, `planning`, `research`, or `workflow`.
 - [ ] Line 1 is `---` and the frontmatter has a closing `---`.
 - [ ] `name` is lowercase-hyphenated, is 1-64 characters, and equals the directory name.
 - [ ] `description` is under 700 characters, says what the skill does, and lists trigger phrases. The validator still accepts up to 1024.

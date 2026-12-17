@@ -25,7 +25,7 @@
  *   LAYOUT              A SKILL.md under skills/ is not at exactly
  *                       skills/<category>/<skill-name>/SKILL.md, or its category
  *                       directory is not review | ai-health | docs | engineering |
- *                       planning | workflow.
+ *                       planning | research | workflow.
  *   FRONTMATTER         Frontmatter is missing or malformed: no `---` on line 1,
  *                       no closing `---`, an unparsable line, a duplicate key, a
  *                       missing required key (`name`, `description`, `license`,
@@ -97,7 +97,7 @@
 import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-export const CATEGORIES = ["review", "ai-health", "docs", "engineering", "planning", "workflow"] as const;
+export const CATEGORIES = ["review", "ai-health", "docs", "engineering", "planning", "research", "workflow"] as const;
 
 export const FOOTER = "© Sillybit — https://github.com/Sillybit-io/silly-skills — CC BY-ND 4.0. Attribution required; do not republish modified versions without written approval.";
 

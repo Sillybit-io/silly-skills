@@ -124,7 +124,7 @@ describe("planning-install: catalogue regression check is meaningful", () => {
   test("validate()'s skill and persona counts equal the directories actually on disk", () => {
     const result = validate(repo);
     const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs");
-    const categories = ["ai-health", "docs", "engineering", "planning", "review", "workflow"];
+    const categories = ["ai-health", "docs", "engineering", "planning", "research", "review", "workflow"];
     let onDisk = 0;
     for (const category of categories) {
       const dir = join(repo, "skills", category);

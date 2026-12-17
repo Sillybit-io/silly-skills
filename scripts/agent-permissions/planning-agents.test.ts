@@ -690,7 +690,8 @@ describe("plan-researcher: web reading and one note under docs/plans/research/",
     for (const action of ["read", "grep", "glob", "webfetch", "websearch", "question"]) {
       expect({ action, effect: effect(fm.permissions, action, "*") }).toEqual({ action, effect: "allow" });
     }
-    expect(effect(fm.permissions, "skill", "research-note")).toBe("allow");
+    expect(effect(fm.permissions, "skill", "technical-research")).toBe("allow");
+    expect(effect(fm.permissions, "skill", "research-note")).toBe("deny");
     expect(effect(fm.permissions, "skill", "plan-writer")).toBe("deny");
     for (const action of ["shell", "subagent", "execute", "camofox_create_tab"]) {
       expect({ action, effect: effect(fm.permissions, action, "*") }).toEqual({ action, effect: "deny" });

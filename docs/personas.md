@@ -40,7 +40,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | quality-gates | `anthropic/claude-sonnet-5-5` | high |
 | ui-engineering | `anthropic/claude-opus-5-5` | high |
 | tech-writing | `anthropic/claude-fable-5-2` | medium |
-| research-note | `anthropic/claude-sonnet-5-5` | high |
+| technical-research | `anthropic/claude-sonnet-5-5` | high |
 | extract-product-overview | `anthropic/claude-fable-5-2` | high |
 
 [Agents in each tool](agents.md) covers the rest: the agent file format in each tool, which agents may launch others, how to run `plan-scout` on an OpenAI model, and the models these skills were designed around.

@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `technical-research` 1.0.0, a breaking rename of `research-note` 0.1.0, which moves from `skills/workflow/research-note/` to `skills/research/technical-research/`. No alias keeps the old name. To move over, run `npx skills remove research-note`, install `technical-research`, and install the `plan-researcher` persona again with `--force`. The skill answers technical questions only. A fact question gets a short answer at the project's version; a decision question gets labelled Facts, Options with the current setup among them, a Recommendation marked as advice with its rows, and Risks. It writes a note only into a note workspace the operator isolated and described in trusted session instructions, at the name a caller assigned or, as the owner's sole writer, at the first free name. Without that assurance, or when the path is taken, it replies `NOT WRITTEN` and names no note. It keeps 40 sources and 40 rows as a ceiling and takes a smaller allowance from the caller. It reads web pages through the project's approved Camofox browser when it has one, closes the tabs it opened, and takes no screenshot. The reply lines, the ledger, the model, and the effort are unchanged. The `plan-researcher` persona, its sidecar and permission rule, the README, `docs/planning.md`, and `docs/personas.md` name the new skill. The example adds the retry decision and a refused write without the assurance, and the note contract test checks both, the binding, and the single package. A catalogue test now finds the newest overview version in Unreleased or in the dated section a release moved it to.
+- `skill-writer` 0.6.0: a skill may live in the new `research` category. The catalogue validator, its layout comment, and the planning install test accept it.
+
 ## [1.10.0] - 2026-12-17
 
 ### Changed

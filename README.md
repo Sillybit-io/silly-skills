@@ -34,7 +34,7 @@ Install one skill by name:
 npx skills add Sillybit-io/silly-skills --skill ai-review
 ```
 
-Install one category, using the tree-path source format. Swap `review` for `ai-health`, `docs`, `engineering`, `planning`, or `workflow`:
+Install one category, using the tree-path source format. Swap `review` for `ai-health`, `docs`, `engineering`, `planning`, `research`, or `workflow`:
 
 ```bash
 npx skills add https://github.com/Sillybit-io/silly-skills/tree/main/skills/review
@@ -71,12 +71,12 @@ npx skills remove ai-review
 | planning | [plan-review](skills/planning/plan-review/SKILL.md) | Reviews an implementation plan against repository evidence, describes every blocker it finds with a fix, and can loop — fixing and re-reviewing up to two rounds per consent — until the plan is approved. |
 | planning | [plan-scout](skills/planning/plan-scout/SKILL.md) | Finds every producer and consumer of a named entry point, file, symbol, or format for a planning agent, with quoted excerpts, the searches it ran, and what it could not read. Never edits, runs commands, or judges a plan. |
 | planning | [plan-writer](skills/planning/plan-writer/SKILL.md) | Researches the feature, reads the code one step around the change (to the end in security and production areas), asks product questions before technical ones, and writes a plan with hashed line citations, a design diagram when the request is a flow, and a final verification wave of at least four gates. |
+| research | [technical-research](skills/research/technical-research/SKILL.md) | Answers technical research questions from the public web and writes one note under `docs/plans/research/`: what a library, API, or tool does at your project's version, and for a technical choice, the options and a recommendation kept apart from the facts, with a source ledger of each claim's link, read time, version, and whether it was verified. Writes only into a note workspace you isolated. Replaces `research-note`: remove that skill, then install this one and the `plan-researcher` persona again. |
 | review | [ai-review](skills/review/ai-review/SKILL.md) | Reviews a pull request, merge request, or branch diff as a senior developer who knows the codebase; every finding is labelled fact or opinion and carries a severity from blocker to question. Stops before reading the diff when more than 300 non-gitignored files changed. |
 | review | [pr-description](skills/review/pr-description/SKILL.md) | Writes a pull request description from the real diff: it fills the repository's pull request template, then adds a review-guidance block with complexity, risk, rollback, which files need human eyes, and an AI-authorship disclosure. |
 | review | [review-response](skills/review/review-response/SKILL.md) | Triages every comment on your own pull request as must-fix, valid-suggestion, opinion, or question, and drafts a substantive reply for each one before anything is posted. |
 | workflow | [conventions-codifier](skills/workflow/conventions-codifier/SKILL.md) | Writes down the conventions a repository actually follows into a generated block in AGENTS.md or CONVENTIONS.md, with at least two file-and-line citations behind every rule. |
 | workflow | [issue-refiner](skills/workflow/issue-refiner/SKILL.md) | Turns a vague ticket into a decision-complete brief — problem, outcome, acceptance criteria, risks, open questions — and writes it back to Linear, Jira, GitHub, or GitLab. |
-| workflow | [research-note](skills/workflow/research-note/SKILL.md) | Answers research questions from the public web and writes one note under `docs/plans/research/`: a short answer per question and a source ledger with each claim's link, read time, version, and whether it was verified. Runs only when asked; never edits code or judges a plan. |
 | workflow | [secret-and-privacy-sweep](skills/workflow/secret-and-privacy-sweep/SKILL.md) | Judges whether a diff or working tree is too sensitive to publish across six categories, masking every value it reports and ending with a single verdict line. |
 | workflow | [create-agent](skills/workflow/create-agent/SKILL.md) | Writes a persona folder under `agents/` for one existing skill, with a Claude Code file, an OpenCode file, and a Grok Build file that load that skill. |
 | workflow | [skill-writer](skills/workflow/skill-writer/SKILL.md) | Authors and reviews SKILL.md files for this repository: the frontmatter contract, the mandatory section order, the tone rules, a 700-character description budget, version bumps, and the attribution footer. |
