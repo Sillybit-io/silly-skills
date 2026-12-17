@@ -46,7 +46,7 @@ const BUDGET = ["120 files", "50 searches"] as const;
 const RANK_READS = [30, 40, 30, 20] as const;
 const LABELS = ["stated", "observed", "owner", "inferred"] as const;
 const WRITING_CASES = ["first run", "approved"] as const;
-const REQUIRED_CASES = ["text", "conflict", "competing writer", "link", "first run", "appeared", "no update asked", "sensitive input", "unrecognized", "unresolved", "no consent", "changed original", "approved", "failed write", "read-back mismatch"] as const;
+const REQUIRED_CASES = ["unsafe output", "text", "conflict", "competing writer", "link", "first run", "appeared", "no update asked", "sensitive input", "unrecognized", "unresolved", "no consent", "declined", "changed original", "approved", "failed write", "read-back mismatch"] as const;
 /** Words that mark the retired slide and backup contract when they appear as an instruction. */
 const STALE = [/presentation/i, /\bone slide\b/i, /slides\.md/, /^> Notes:/m, /\bBasis:/, /^- Backup:/m, /speaker notes/i, /\bbackup and read it back\b/i];
 const FILE_NAME = /^[\w.-]*\w\.(?:md|mdx|txt|ts|tsx|js|jsx|mjs|cjs|json|jsonc|ya?ml|toml|py|rb|go|rs|sh|html|css|sql|lock)$/i;
@@ -208,8 +208,8 @@ function catalogueDifferences(readme: string, personas: string, changelog: strin
   return differences;
 }
 
-/** The File outcomes rows: each case, its reply, and whether the reply adds the Warning line or the guide. */
-type Outcome = { name: string; reply: string; warning: boolean; guide: boolean };
+/** The File outcomes rows: each case, its reply, and whether the reply adds the Warning line, the guide, or the open questions. */
+type Outcome = { name: string; reply: string; warning: boolean; guide: boolean; questions: boolean };
 
 function outcomesOf(skill: string): Outcome[] {
   return section(skill, "File outcomes", "###")
@@ -218,7 +218,7 @@ function outcomesOf(skill: string): Outcome[] {
     .map((line) => {
       const cells = line.replace(/^\|/, "").replace(/\|$/, "").split("|");
       const last = cells.at(-1) ?? "";
-      return { name: (cells[0] ?? "").trim(), reply: /`([^`]+)`/.exec(last)?.[1] ?? "", warning: last.includes("Warning line"), guide: last.includes("guide below") };
+      return { name: (cells[0] ?? "").trim(), reply: /`([^`]+)`/.exec(last)?.[1] ?? "", warning: last.includes("Warning line"), guide: last.includes("guide below"), questions: last.includes("open questions below") };
     });
 }
 
@@ -281,7 +281,13 @@ function skillDifferences(skill: string, references: readonly string[]): string[
     for (const pattern of STALE) {
       if (pattern.test(line) && !prohibits) differences.push(`Skill: stale instruction ${pattern.source}: ${line.slice(0, 60)}`);
     }
-    if (line.includes(RETIRED) && !prohibits) differences.push(`Skill: ${RETIRED} named outside a never rule`);
+    // Judge the retired path sentence by sentence, so a never elsewhere in a long step cannot cover it.
+    if (line.split(/(?<=[.!?])\s+/).some((sentence) => sentence.includes(RETIRED) && !/\bnever\b/i.test(sentence))) differences.push(`Skill: ${RETIRED} named outside a never rule`);
+  }
+  // The target is a product document the run found, so a rule that forbids
+  // editing found documents must except it, or no write is ever allowed.
+  for (const line of skill.split("\n").filter((each) => each.startsWith("- NEVER") && /\bproduct documents?\b/.test(each) && /\b(?:edit|write)\b/.test(each))) {
+    if (!line.includes(TARGET)) differences.push(`Skill: a NEVER rule forbids editing the target: ${line.slice(0, 60)}`);
   }
   return differences;
 }
@@ -312,6 +318,24 @@ function outcomeDifferences(skill: string): string[] {
   const mismatch = byCase.get("read-back mismatch")?.[5] ?? "";
   if (!mismatch.includes("may be damaged") || !mismatch.includes("Warning")) differences.push("File outcomes: read-back mismatch does not warn of damage");
   if (!(byCase.get("text")?.[5] ?? "").includes("guide below")) differences.push("File outcomes: text does not return the guide");
+  // Only a write that certainly never began may say that nothing changed; every other unconfirmed write warns.
+  if (!(byCase.get("failed write")?.[1] ?? "").includes("never began")) differences.push("File outcomes: failed write does not require that the write never began");
+  const damage = byCase.get("read-back mismatch")?.[1] ?? "";
+  const uncertain: readonly (readonly [string, string])[] = [
+    ["after it began", "a write that failed after it began"],
+    ["unknown whether it began", "a write whose start is unknown"],
+    ["read-back failed", "a read-back that failed"],
+    ["incomplete", "an incomplete read-back"],
+    ["differs", "a read-back that differs"],
+  ];
+  for (const [phrase, what] of uncertain) {
+    if (!damage.includes(phrase)) differences.push(`File outcomes: read-back mismatch does not cover ${what}`);
+  }
+  // A run that cannot ask previews nothing and hands its open questions back; one that asked and heard no yes is another row.
+  const noConsent = byCase.get("no consent") ?? [];
+  if (!(noConsent[2] ?? "").includes("not asked") || !(noConsent[2] ?? "").includes("no preview")) differences.push("File outcomes: no consent asks or shows a preview");
+  if (!(noConsent[5] ?? "").includes("open questions below")) differences.push("File outcomes: no consent returns no open questions");
+  if (byCase.has("declined") && !(byCase.get("declined")?.[2] ?? "").includes("asked, not given")) differences.push("File outcomes: declined was not asked");
   return differences;
 }
 
@@ -435,9 +459,16 @@ function documentsOf(guide: string): { path: string; state: string }[] {
   const lines = parts(guide).find((part) => part.title === SOURCES)?.lines ?? [];
   const at = lines.indexOf("Product documents:");
   return lines.slice(at + 1).flatMap((line) => {
-    const match = /^- `([^`]+)` — (read|not read)$/.exec(line);
-    return match === null ? [] : [{ path: match[1] ?? "", state: match[2] ?? "" }];
+    const match = /^- (?:`([^`]+)`|(withheld): a path that is not safe to name) — (read|not read)$/.exec(line);
+    return match === null ? [] : [{ path: match[1] ?? match[2] ?? "", state: match[3] ?? "" }];
   });
+}
+
+const WITHHELD = "withheld";
+
+/** True for a path that names a person or a personal folder: an email address, a home folder, or a top-level personal folder. */
+function unsafePath(path: string): boolean {
+  return path.includes("@") || path.startsWith("~") || /^(?:home|Users)\//.test(path);
 }
 
 /** Returns one line per broken rule of format 1 in a worked guide. */
@@ -470,7 +501,7 @@ function guideDifferences(guide: string, sources: string): string[] {
     if (Number(match[1]) > questions.length) differences.push(`Guide: a pointer to open question ${match[1]}, which does not exist`);
   }
   const sourceLines = (parts(guide).find((part) => part.title === SOURCES)?.lines ?? []).filter((line) => line.startsWith("- "));
-  const groups = sourceLines.filter((line) => !line.startsWith("- `"));
+  const groups = sourceLines.filter((line) => !line.startsWith("- `") && !line.startsWith(`- ${WITHHELD}: `));
   if (groups.length === 0) differences.push("Guide: Sources has no source groups");
   for (const group of groups) {
     if (!(LABELS as readonly string[]).some((label) => group.endsWith(`— ${label}`))) differences.push(`Guide: a source group with no kind of evidence: ${group.slice(0, 40)}`);
@@ -480,6 +511,8 @@ function guideDifferences(guide: string, sources: string): string[] {
   const discovery = parseDiscovery(sources);
   const seen = new Set<string>();
   for (const { path } of documents) {
+    if (path === WITHHELD) continue;
+    if (unsafePath(path)) differences.push(`Guide: ${path} is not safe to name`);
     if (discover([path], discovery).length === 0) differences.push(`Guide: ${path} is not a product document`);
     if (seen.has(path)) differences.push(`Guide: ${path} is named twice`);
     seen.add(path);
@@ -563,9 +596,81 @@ function handbackDifferences(reply: string, skill: string): string[] {
   if (guide !== "" || head.some((line) => MARKER_LIKE.test(line))) differences.push(`Reply: the ${outcome.name} reply carries the guide`);
   if (head.filter((line) => line.startsWith("- Next: ")).length !== 1) differences.push(`Reply: the ${outcome.name} reply has no single Next line`);
   const warnings = head.filter((line) => line.startsWith("- Warning: "));
-  if (outcome.warning ? warnings.join("\n") !== WARNING_LINE : warnings.length > 0) differences.push(`Reply: the ${outcome.name} reply's Warning line does not match its row`);
-  const other = head.slice(1).filter((line) => line.trim() !== "" && !/^- (?:Next|Warning): /.test(line));
-  if (other.length > 0) differences.push(`Reply: the ${outcome.name} reply holds more than its reason, Next, and Warning lines`);
+  if (outcome.warning ? warnings.length !== 1 : warnings.length > 0) differences.push(`Reply: the ${outcome.name} reply's Warning line does not match its row`);
+  else if (outcome.warning) differences.push(...warningDifferences(outcome.name, warnings[0] ?? ""));
+  if (outcome.questions) {
+    const at = head.findIndex((line) => line.startsWith("- Open questions: "));
+    const after = at === -1 ? [] : head.slice(at + 1).filter((line) => line.trim() !== "" && !/^- (?:Next|Warning): /.test(line));
+    const expected = after.length === 0 ? "none" : `${after.length}, each on its own numbered line below`;
+    const numbered = after.every((line, i) => line.startsWith(`${i + 1}. `) && /\? — \S/.test(line));
+    if (at === -1 || handbackValue(head, OPEN_QUESTIONS) !== expected || !numbered) differences.push(`Reply: the ${outcome.name} reply's open questions do not match its Open questions line`);
+  }
+  const allowed = outcome.questions ? /^(?:- (?:Next|Warning|Open questions): |\d+\. )/ : /^- (?:Next|Warning): /;
+  const other = head.slice(1).filter((line) => line.trim() !== "" && !allowed.test(line));
+  if (other.length > 0) differences.push(`Reply: the ${outcome.name} reply holds more than its reason, Next, ${outcome.questions ? "and open questions" : "and Warning"} lines`);
+  return differences;
+}
+
+/** Returns one line per safety condition a Warning line leaves out: the target, that damage is possible rather than
+ * certain, inspecting the file, restoring the person's own copy, and what Git can restore. The wording is free. */
+function warningDifferences(name: string, line: string): string[] {
+  const text = line.slice("- Warning: ".length);
+  const conditions: readonly (readonly [boolean, string])[] = [
+    [text.includes(`\`${TARGET}\``), "the target"],
+    [/\bmay\b/.test(text), "that damage is possible"],
+    [/\binspect\b/i.test(text), "inspecting the file"],
+    [/\brestore\b/i.test(text) && /\bown copy\b/i.test(text), "restoring your own copy"],
+    [/\bGit\b/.test(text) && /\bonly\b/.test(text) && /\bcommit\b/.test(text), "what Git can restore"],
+  ];
+  const differences = conditions.filter(([holds]) => !holds).map(([, what]) => `Reply: the ${name} reply's Warning line does not name ${what}`);
+  if (/\bwrite (?:began|started)\b/i.test(text)) differences.push(`Reply: the ${name} reply's Warning line says the write began`);
+  return differences;
+}
+
+/** Returns one line per recognition rule of references/onboarding.md that a copy at the target path breaks. A shell
+ * with the right headings and empty sections is not recognized; body headings may say anything. */
+function recognitionDifferences(copy: string, onboarding: string): string[] {
+  const lines = unfenced(copy);
+  const head = lines.filter((line) => line.trim() !== "");
+  const sections = parts(copy);
+  const hasText = (part: Part | undefined, keep: (line: string) => boolean): boolean => (part?.lines ?? []).some((line) => line.trim() !== "" && keep(line));
+  const differences: string[] = [];
+  if (MARKER.test(head[1] ?? "")) {
+    if (!/^# \S/.test(head[0] ?? "")) differences.push("Format 1: no title line");
+    if (lines.filter((line) => MARKER_LIKE.test(line)).length !== 1) differences.push("Format 1: not exactly one marker line");
+    const titles = sections.map((part) => part.title);
+    if (titles.length < 3 || titles.slice(-2).join(",") !== `${OPEN_QUESTIONS},${SOURCES}`) differences.push("Format 1: no body section, or Open questions and Sources are not the last two sections");
+    const prose = (line: string): boolean => !/^(?:#|>|- |\d+\. |\||Owner: |Conflict: |Product overview · )/.test(line);
+    const opening = lines.slice(
+      lines.indexOf(head[1] ?? "") + 1,
+      lines.findIndex((line) => line.startsWith("## ")),
+    );
+    if (!opening.some((line) => line.trim() !== "" && prose(line))) differences.push("Format 1: no opening prose");
+    for (const part of bodyParts(copy)) {
+      if (!hasText(part, prose)) differences.push(`Format 1: ${part.title} holds no prose`);
+    }
+    const questions = sections.find((part) => part.title === OPEN_QUESTIONS);
+    if (!hasText(questions, (line) => /^\d+\. /.test(line) || line === "None.")) differences.push("Format 1: Open questions holds neither a question nor None.");
+    const sources = sections.find((part) => part.title === SOURCES);
+    if (!hasText(sources, (line) => line.startsWith("- ") && !line.startsWith("- `") && !line.startsWith(`- ${WITHHELD}:`)) || documentsOf(copy).length === 0) differences.push("Format 1: Sources holds no source group or no Product documents entry");
+    return differences;
+  }
+  if (!/^# .+: product overview$/.test(head[0] ?? "") || !/^Written by extract-product-overview on \d{4}-\d{2}-\d{2}\.$/.test(head[1] ?? "")) return ["Neither format: no format 1 marker and no 0.1.0 title and marker"];
+  const expected = legacyTitles(onboarding);
+  const titles = sections.map((part) => part.title).filter((title) => !/^What people can do: \S/.test(title));
+  const areas = sections.filter((part) => /^What people can do: \S/.test(part.title)).length;
+  if (titles.join(",") !== expected.join(",") || areas > 3) differences.push("0.1.0: the titles are not the ones the reference lists");
+  for (const part of sections) {
+    const first = part.lines.find((line) => line.trim() !== "") ?? "";
+    if (!/^\*\*\S.*\*\*$/.test(first)) differences.push(`0.1.0: ${part.title} opens with no headline`);
+  }
+  if (
+    !hasText(
+      sections.find((part) => part.title === SOURCES),
+      (line) => /^>? ?- \S/.test(line),
+    )
+  )
+    differences.push("0.1.0: Sources names no source");
   return differences;
 }
 
@@ -733,7 +838,7 @@ describe("extract-product-overview: the skill's links, budget, and instructions"
     })),
     {
       name: "an update step without the onboarding link",
-      copy: swapText(SKILL, "Recognize the copy and reconcile it by [references/onboarding.md](references/onboarding.md).", "Recognize the copy and reconcile it."),
+      copy: swapText(SKILL, "recognize the copy and reconcile it by [references/onboarding.md](references/onboarding.md).", "recognize the copy and reconcile it."),
       differences: ["Workflow: the update step does not link references/onboarding.md"],
     },
     { name: "no file budget", copy: SKILL.replaceAll("120 files", "100 files"), differences: ["Workflow: no budget of 120 files"] },
@@ -744,6 +849,11 @@ describe("extract-product-overview: the skill's links, budget, and instructions"
       name: "a step that reads the retired backup path",
       copy: swapText(SKILL, "Never look up, open, count, or name the retired backup path,", "Read the retired backup path,"),
       differences: [`Skill: ${RETIRED} named outside a never rule`],
+    },
+    {
+      name: "a NEVER rule that forbids editing every product document found, the target included",
+      copy: swapText(SKILL, `or a product document you found, except \`${TARGET}\` itself in the \`first run\` and \`approved\` rows.`, "or a product document you found."),
+      differences: ["Skill: a NEVER rule forbids editing the target: - NEVER edit another skill, a project's agent instructions f"],
     },
   ];
 
@@ -760,9 +870,34 @@ describe("extract-product-overview: the File outcomes rows", () => {
     expect(outcomeDifferences(SKILL)).toEqual([]);
   });
 
+  test("happy: the skill's Warning line names every safety condition without saying that the write began", () => {
+    expect(WARNING_LINE).not.toBe("");
+    expect(warningDifferences("template", WARNING_LINE)).toEqual([]);
+  });
+
   const row = (name: string): string => SKILL.split("\n").find((line) => line.startsWith(`| ${name} |`)) ?? "";
   const cases: { name: string; copy: string; differences: string[] }[] = [
-    { name: "a blocked row changed to allow replacement", copy: swapLine(SKILL, row("no consent"), row("no consent").replace("| asked, not given | none |", "| asked, not given | replace `docs/product-overview.md` once |")), differences: ["File outcomes: no consent writes"] },
+    { name: "a blocked row changed to allow replacement", copy: swapLine(SKILL, row("declined"), row("declined").replace("| asked, not given | none |", "| asked, not given | replace `docs/product-overview.md` once |")), differences: ["File outcomes: declined writes"] },
+    { name: "a child row that writes", copy: swapLine(SKILL, row("no consent"), row("no consent").replace("| not asked; no preview | none |", "| not asked; no preview | replace `docs/product-overview.md` once |")), differences: ["File outcomes: no consent writes"] },
+    { name: "a child row that asks for the replacement", copy: swapLine(SKILL, row("no consent"), row("no consent").replace("| not asked; no preview |", "| asked, not given |")), differences: ["File outcomes: no consent asks or shows a preview"] },
+    { name: "a child row that drops the open questions", copy: swapLine(SKILL, row("no consent"), row("no consent").replace(", with the open questions below the block", "")), differences: ["File outcomes: no consent returns no open questions"] },
+    { name: "a dropped declined row", copy: swapLine(SKILL, row("declined"), ""), differences: ["File outcomes: no row declined"] },
+    { name: "a dropped unsafe-output row", copy: swapLine(SKILL, row("unsafe output"), ""), differences: ["File outcomes: no row unsafe output"] },
+    {
+      name: "a failed write that also takes a write of unknown start",
+      copy: swapLine(SKILL, row("failed write"), row("failed write").replace("The tool refused the write, and its reply shows that the write never began", "The write failed or timed out")),
+      differences: ["File outcomes: failed write does not require that the write never began"],
+    },
+    {
+      name: "a damage row without the unknown start",
+      copy: swapLine(SKILL, row("read-back mismatch"), row("read-back mismatch").replace(" it is unknown whether it began,", "")),
+      differences: ["File outcomes: read-back mismatch does not cover a write whose start is unknown"],
+    },
+    {
+      name: "a damage row without the failed or incomplete read-back",
+      copy: swapLine(SKILL, row("read-back mismatch"), row("read-back mismatch").replace("the read-back failed, was incomplete, or differs", "the read-back differs")),
+      differences: ["File outcomes: read-back mismatch does not cover a read-back that failed", "File outcomes: read-back mismatch does not cover an incomplete read-back"],
+    },
     { name: "a changed original that writes", copy: swapLine(SKILL, row("changed original"), row("changed original").replace("| given, now void | none |", "| given, now void | replace `docs/product-overview.md` once |")), differences: ["File outcomes: changed original writes"] },
     { name: "a dropped changed-original row", copy: swapLine(SKILL, row("changed original"), ""), differences: ["File outcomes: no row changed original"] },
     { name: "a dropped competing-writer row", copy: swapLine(SKILL, row("competing writer"), ""), differences: ["File outcomes: no row competing writer"] },
@@ -998,17 +1133,21 @@ const SHORT_TEXT_REPLY = `Not written: text was asked for.
 
 ${SHORT_GUIDE}`;
 
-/** Refused replies, one per kind: a plain refusal, a child's end, a stale pair's end, and a write that may have damaged the target. */
+/** Refused replies, one per kind: a plain refusal, a child that cannot ask and hands back its open questions, a stale
+ * pair's end, a write that may have damaged the target, and an owner who did not say yes. The Warning line is a
+ * paraphrase of the skill's own, so only its safety conditions are checked, not its words. */
 const REFUSED_REPLIES = [
   "Not written: an overview exists and no update was asked for.\n- Next: ask to update the product overview, or ask for text to get the draft",
-  "Not written: the replacement was not approved.\n- Next: run again in the main session",
+  "Not written: this run cannot ask to replace the overview.\n- Next: run again in the main session to see the preview\n- Open questions: 2, each on its own numbered line below\n1. How long may a borrower keep a kit before they must bring it back? — No screen, message, or document gives a loan period.\n2. What happens to a reservation that nobody collects? — The pickup screen lists reserved kits but shows no time limit and no way to cancel.",
   "Not written: the loaded instructions conflict.\n- Next: refresh the skill and the persona together",
-  "Not written: the target may be damaged.\n- Next: inspect `docs/product-overview.md` before you start a new run\n- Warning: the write began and may have left partial or wrong text at `docs/product-overview.md`. Inspect it, and restore your own copy if you made one, before you start a new run. Git can restore it only from a commit you made earlier.",
+  "Not written: the target may be damaged.\n- Next: inspect `docs/product-overview.md` before you start a new run\n- Warning: the write may have started, so `docs/product-overview.md` may hold broken or half-written text. Inspect it before a new run, and restore your own copy if you kept one; Git can bring it back only from a commit you made earlier.",
+  "Not written: the replacement was not approved.\n- Next: ask to update the product overview again when you want to see a new preview",
+  "Not written: no guide can be shown safely.\n- Next: remove the personal data from the product documents, then run again",
 ] as const;
 
 /** The preview of a second update, of the format 1 guide that the update scenario wrote. */
 const REPEAT_PREVIEW = `Update preview for \`docs/product-overview.md\`
-- Current copy: format 1, dated 2026-12-17, 1071 words, opening "A borrower is a workshop member who needs a kit for a job. A borrower reserves a kit, collects it, uses it, and brings it back."
+- Current copy: format 1, dated 2026-12-17, 1098 words, opening "A borrower is a workshop member who needs a kit for a job. A borrower reserves a kit, collects it, uses it, and brings it back."
 - Changes: the date — the guide is checked again on 2026-12-20; no other area changes
 - Owner statements: 5 kept word for word; none superseded.
 - Format: stays format 1
@@ -1042,14 +1181,79 @@ describe("extract-product-overview: a short product, text and refused replies, a
     expect(previewDifferences(REPEAT_PREVIEW, earlier, repeated)).toEqual([]);
   });
 
-  const [plain = "", child = "", , damaged = ""] = REFUSED_REPLIES;
+  // A text request whose discovery found a document it could not read, under a path that names a person.
+  const withheldGuide = `${SHORT_GUIDE}\n- withheld: a path that is not safe to name — not read`;
+  const withheldReply = swapLine(SHORT_TEXT_REPLY.replace(SHORT_GUIDE, withheldGuide), "- Product documents: 1 checked of 1 found; not read: none", "- Product documents: 1 checked of 2 found; not read: withheld");
+  const personal = "docs/someone@example.com/product-notes.md";
+
+  test("happy: a text reply withholds an unread path that names a person, and still counts it as found", () => {
+    expect(guideDifferences(withheldGuide, SOURCES_REFERENCE)).toEqual([]);
+    expect(handbackDifferences(withheldReply, SKILL)).toEqual([]);
+    expect(withheldReply).not.toContain("@");
+  });
+
+  test("failure: a text reply that names an unread path holding an email address is reported", () => {
+    const named = swapText(withheldReply, "- withheld: a path that is not safe to name — not read", `- \`${personal}\` — not read`).replace("not read: withheld", `not read: ${personal}`);
+    expect(handbackDifferences(named, SKILL)).toEqual([]);
+    expect(guideDifferences(named.slice(named.indexOf("# Slipcheck")), SOURCES_REFERENCE)).toEqual([`Guide: ${personal} is not safe to name`]);
+  });
+
+  test("happy: both worked guides, the short guide with any body heading, and the 0.1.0 copy are recognized", () => {
+    const [lending] = scenarios(EXAMPLES);
+    const renamed = swapLine(SHORT_GUIDE, "## Checking the slipway before a trip", "## What a member does");
+    for (const [name, copy] of [
+      ["the first guide", guideOf(lending ?? update)],
+      ["the updated guide", earlier],
+      ["the short guide", SHORT_GUIDE],
+      ["the short guide with another heading", renamed],
+      ["the 0.1.0 copy", legacy],
+    ] as const) {
+      expect({ name, differences: recognitionDifferences(copy, ONBOARDING) }).toEqual({ name, differences: [] });
+    }
+  });
+
+  const legacyShell = ["# Kitshelf: product overview", "", "Written by extract-product-overview on 2026-12-01.", "", ...legacyTitles(ONBOARDING).flatMap((title) => [`## ${title}`, ""])].join("\n");
+  const recognitionCases: { name: string; copy: string; differences: string[] }[] = [
+    {
+      name: "a format 1 shell with a marker, an empty task section, and empty closing sections",
+      copy: "# Kitshelf\n\nProduct overview · format 1 · 2026-12-17\n\n## A loan from start to finish\n\n## Open questions\n\n## Sources\n",
+      differences: ["Format 1: no opening prose", "Format 1: A loan from start to finish holds no prose", "Format 1: Open questions holds neither a question nor None.", "Format 1: Sources holds no source group or no Product documents entry"],
+    },
+    { name: "a short guide whose Open questions is empty", copy: swapLine(SHORT_GUIDE, "None.", ""), differences: ["Format 1: Open questions holds neither a question nor None."] },
+    { name: "a 0.1.0 shell with every title and no content", copy: legacyShell, differences: [...legacyTitles(ONBOARDING).map((title) => `0.1.0: ${title} opens with no headline`), "0.1.0: Sources names no source"] },
+    { name: "a 0.1.0 copy with one headline removed", copy: swapLine(legacy, "**Four words carry the product: kit, borrower, steward, and check-in.**", ""), differences: ["0.1.0: Vocabulary opens with no headline"] },
+  ];
+
+  for (const { name, copy, differences } of recognitionCases) {
+    test(`failure: ${name} is not recognized`, () => {
+      expect(recognitionDifferences(copy, ONBOARDING)).toEqual(differences);
+    });
+  }
+
+  const [plain = "", child = "", , damaged = "", declined = ""] = REFUSED_REPLIES;
+  const childNext = "- Next: run again in the main session to see the preview";
+  const warning = damaged.split("\n").at(-1) ?? "";
   const handbackCases: { name: string; copy: string; differences: string[] }[] = [
     { name: "a full draft added to a refused reply", copy: `${child}\n\n${SHORT_GUIDE}`, differences: ["Reply: the no consent reply carries the guide"] },
     { name: "report lines in a refused reply", copy: `${plain}\n- Read: 2 of 120 files, 2 of 50 searches.`, differences: ["Reply: the no update asked reply holds more than its reason, Next, and Warning lines"] },
-    { name: "a refused reply with no Next line", copy: swapLine(child, "- Next: run again in the main session", ""), differences: ["Reply: the no consent reply has no single Next line"] },
-    { name: "a Warning line on a refusal that wrote nothing", copy: `${child}\n${damaged.split("\n").at(-1)}`, differences: ["Reply: the no consent reply's Warning line does not match its row"] },
+    { name: "a refused reply with no Next line", copy: swapLine(child, childNext, ""), differences: ["Reply: the no consent reply has no single Next line"] },
+    { name: "a Warning line on a refusal that wrote nothing", copy: `${child}\n${warning}`, differences: ["Reply: the no consent reply's Warning line does not match its row"] },
     { name: "a damaged target without the Warning line", copy: damaged.split("\n").slice(0, 2).join("\n"), differences: ["Reply: the read-back mismatch reply's Warning line does not match its row"] },
-    { name: "a reason no File outcomes row gives", copy: swapLine(child, "Not written: the replacement was not approved.", "Not written: the backup failed."), differences: ['Reply: "Not written: the backup failed." is not a Not written reply of File outcomes'] },
+    {
+      name: "a Warning line that says the write began, as if damage were certain",
+      copy: swapLine(damaged, warning, "- Warning: the write began and left partial text at `docs/product-overview.md`. Inspect it, and restore your own copy if you made one. Git can restore it only from a commit you made earlier."),
+      differences: ["Reply: the read-back mismatch reply's Warning line does not name that damage is possible", "Reply: the read-back mismatch reply's Warning line says the write began"],
+    },
+    { name: "a Warning line that drops what Git can restore", copy: swapLine(damaged, warning, warning.replace("; Git can bring it back only from a commit you made earlier.", ".")), differences: ["Reply: the read-back mismatch reply's Warning line does not name what Git can restore"] },
+    { name: "a child reply with a preview", copy: swapLine(child, childNext, `${childNext}\n${REPEAT_PREVIEW}`), differences: ["Reply: the no consent reply holds more than its reason, Next, and open questions lines"] },
+    { name: "a child reply whose question count disagrees", copy: swapLine(child, "- Open questions: 2, each on its own numbered line below", "- Open questions: 3, each on its own numbered line below"), differences: ["Reply: the no consent reply's open questions do not match its Open questions line"] },
+    { name: "a child reply without its Open questions line", copy: swapLine(child, "- Open questions: 2, each on its own numbered line below", ""), differences: ["Reply: the no consent reply's open questions do not match its Open questions line"] },
+    {
+      name: "open questions in a reply to an owner who did not say yes",
+      copy: `${declined}\n- Open questions: 1, each on its own numbered line below\n1. How long may a borrower keep a kit? — No screen gives a loan period.`,
+      differences: ["Reply: the declined reply holds more than its reason, Next, and Warning lines"],
+    },
+    { name: "a reason no File outcomes row gives", copy: swapLine(child, "Not written: this run cannot ask to replace the overview.", "Not written: the backup failed."), differences: ['Reply: "Not written: the backup failed." is not a Not written reply of File outcomes'] },
     { name: "a text reply without the guide", copy: SHORT_TEXT_REPLY.slice(0, SHORT_TEXT_REPLY.indexOf("# Slipcheck")), differences: ["Reply: a text reply carries no guide"] },
     { name: "a text reply with a changed source count", copy: swapLine(SHORT_TEXT_REPLY, "- Product documents: 1 checked of 1 found; not read: none", "- Product documents: 1 checked of 2 found; not read: none"), differences: ["Reply: the Product documents line differs from the guide's list"] },
     { name: "a text reply with an open question the guide lacks", copy: swapLine(SHORT_TEXT_REPLY, "- Open questions: none", "- Open questions: 1, each on its own numbered line below\n1. When does the club open? — No page says."), differences: ["Reply: the open questions differ from the guide's Open questions"] },
@@ -1077,7 +1281,7 @@ describe("extract-product-overview: a short product, text and refused replies, a
   const previewCases: { name: string; copy: string; guide: string; differences: string[] }[] = [
     { name: "a format 1 copy called the 0.1.0 format", guide: repeated, copy: swapText(REPEAT_PREVIEW, "- Current copy: format 1,", "- Current copy: the 0.1.0 format,"), differences: ["Preview: the Current copy line differs from the earlier copy"] },
     { name: "a format 1 copy said to move formats", guide: repeated, copy: swapLine(REPEAT_PREVIEW, "- Format: stays format 1", "- Format: moves from the 0.1.0 format to format 1"), differences: ["Preview: the Format line differs from the earlier copy's format"] },
-    { name: "a stale word count", guide: repeated, copy: swapText(REPEAT_PREVIEW, "1071 words", "1060 words"), differences: ["Preview: the Current copy line differs from the earlier copy"] },
+    { name: "a stale word count", guide: repeated, copy: swapText(REPEAT_PREVIEW, "1098 words", "1060 words"), differences: ["Preview: the Current copy line differs from the earlier copy"] },
     {
       name: "an earlier owner statement dropped without a word",
       copy: REPEAT_PREVIEW,

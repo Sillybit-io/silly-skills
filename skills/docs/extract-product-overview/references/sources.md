@@ -17,7 +17,7 @@ A path without a folder, such as `README.md`, means the file at the repository r
 
 Nothing under `node_modules/`, `vendor/`, `dist/`, `build/`, or `.git/` counts. The retired backup path, `docs/product-overview.previous.md`, never counts, whether or not it exists and even when the request names it: never look it up, open it, count it, or name it in the guide or the reply.
 
-A file at the target path is always read first, unless the request or an answer calls it a link.
+A file at the target path is always read first, unless the read gate of the Workflow's step 3 skips it: the request or an answer calls it, or a folder above it, a link. The gate runs before every read in every mode, a request for text included, so a path it skips is never opened. A document whose path is not safe to name still counts as found; the guide lists it as `withheld`.
 
 ## Reading budget
 

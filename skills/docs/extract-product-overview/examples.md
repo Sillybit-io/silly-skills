@@ -406,7 +406,7 @@ The owner answers "yes".
 **Steps 16 and 18.** The run reads the whole target again; it is the copy it previewed. This is the `approved` row. The run replaces the file in one write, reads it back in full, and the read-back equals the draft. The reply is the handback block:
 
 ```markdown
-Written: `docs/product-overview.md` — 1071 words.
+Written: `docs/product-overview.md` — 1098 words.
 - Read: 6 of 120 files, 6 of 50 searches.
 - Product documents: 3 checked of 3 found; not read: none
 - Journeys traced: 1: a loan from reservation to check-in
@@ -467,7 +467,7 @@ flowchart LR
 
 The diagram shows the three states a kit moves through, and who moves it at each arrow. Only the first arrow belongs to the borrower. The other two happen at the steward desk, with the kit in hand.
 
-A reservation that nobody collects stays in the Ready for pickup list. The pickup screen shows no time limit and no way to cancel it.
+The pickup screen lists each reserved kit under Ready for pickup. It shows no time limit on a reservation and no way to cancel one, so what the product does with a reservation that nobody collects is not known. (open question 3)
 
 Owner: Stewards cancel a reservation that nobody collects within two days.
 
@@ -483,7 +483,7 @@ A blocked borrower has one way forward: finish the job, bring the kit back to th
 
 Owner: Nobody keeps a kit for more than two weeks
 
-No screen shows a loan period or a due date, so the product does not hold a borrower to the two weeks today. (open question 1)
+No screen shows a loan period or a due date. Whether Kitshelf enforces the two weeks in some way the screens do not show, or stewards keep it by hand, is not known. (open question 1)
 
 ## Renewals are planned, not built
 

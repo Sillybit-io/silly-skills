@@ -71,7 +71,7 @@ Product documents:
 - The body has at least one H2 section before Open questions. Its headings describe what the section teaches; no heading is required.
 - `## Open questions` and `## Sources` are the last two H2 sections, in that order. With no open question, Open questions says `None.`
 - Sources groups the evidence by topic, so a reader finds what each part rests on without a source after every sentence. Each group ends with the kinds of evidence behind it: `stated` (a document or user-facing copy says it), `observed` (the product's screens or reachable paths show it), `owner` (an owner answer), or `inferred`.
-- The `Product documents:` list names every product document found, by path, once each, as `read` or `not read`. It is the only place in the guide that names a file.
+- The `Product documents:` list names every product document found, once each, as `read` or `not read`. It names a document by its path only when the path is safe to name: no part of it holds a person's name, a personal folder such as one under `home/` or `Users/`, an email address, or text that looks like a secret. Any other document is listed as `- withheld: a path that is not safe to name — read | not read`. The list is the only place in the guide that names a file.
 - No code-level detail anywhere: no code file path, framework, endpoint, or schema name.
 - Use roles, never a person's name, personal folder, or contact detail.
 - No notes block, no speaker notes, no source list per sentence, and no quota of bullets, words, sections, examples, or diagrams.
@@ -88,9 +88,12 @@ The copy is format 1 when all of these hold:
 - the first non-empty line after it is `Product overview · format 1 · <YYYY-MM-DD>`, with a real date;
 - that is the only marker line outside code blocks;
 - at least one H2 section comes before Open questions;
-- `## Open questions` and `## Sources` are its last two H2 sections, in that order.
+- `## Open questions` and `## Sources` are its last two H2 sections, in that order;
+- the opening and each H2 section before Open questions hold prose of their own, outside headings, lists, quote blocks, and code blocks;
+- Open questions holds at least one numbered question, or says `None.`;
+- Sources holds at least one source group and the `Product documents:` list with at least one entry.
 
-Its owner statements are its `Owner:` paragraphs. Everything else is prior material to reconcile.
+The headings of the body may say anything; recognition never asks for a particular chapter. Its owner statements are its `Owner:` paragraphs. Everything else is prior material to reconcile.
 
 ### The 0.1.0 format
 
@@ -101,7 +104,9 @@ The copy is in the 0.1.0 format when all of these hold:
 - the first line is `# <Product name>: product overview`;
 - the first non-empty line after it is `Written by extract-product-overview on <YYYY-MM-DD>.`, with a real date;
 - its H2 titles are, in this order: `The product in one sentence`, `The problem`, `Who it is for`, `What people can do`, `How the product is organized`, `Product principles`, `Vocabulary`, `Business model`, `Where it stands today`, `Open questions`, `Sources`;
-- the only other H2 titles are `What people can do: <area>`, at most three of them, right after `What people can do`.
+- the only other H2 titles are `What people can do: <area>`, at most three of them, right after `What people can do`;
+- each section opens with a bold headline that holds text;
+- Sources holds at least one bullet or note that names a source.
 
 In that format, each section held a bold headline, bullets, and a `> Notes:` block that could end with a `> Basis:` list. A Basis entry pointed at the headline as `H` and at bullet `<n>` by its number. Map each owner reference to its words before you drop the old formatting:
 
@@ -116,7 +121,7 @@ The attribution must be plain. When a Basis entry points at no headline or bulle
 
 ### Neither format
 
-A copy that matches neither format is not recognized: a mix of both, a missing closing section, two marker lines, a date that is not a real date, or any other shape. A marker alone never makes a copy recognized. Do not replace a copy that is not recognized.
+A copy that matches neither format is not recognized: a mix of both, a missing closing section, two marker lines, a date that is not a real date, or any other shape. A shell is not recognized either: a copy whose headings are in place but whose sections are empty or hold only headings, such as a body section with no prose, an Open questions section with neither a question nor `None.`, a Sources section with no source, or a 0.1.0 section with no headline. A marker and the right headings alone never make a copy recognized. Do not preview or replace a copy that is not recognized; the run ends in the `unrecognized` row.
 
 ## Reconciling the earlier guide
 

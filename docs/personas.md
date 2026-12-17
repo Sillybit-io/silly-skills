@@ -91,7 +91,7 @@ Each tool has its own rules for whether a launched agent may launch more agents.
 1. You ask to update the product overview. Without that, a run that finds the file ends in the `no update asked` row.
 2. The run recognizes the current file and finds a place for everything in it. Each earlier owner statement is kept word for word, unless the preview names it as replaced, with the reason.
 3. The run shows the update preview: the current copy, what changes and why, the owner statements it keeps, and how the write works.
-4. You answer the preview with a plain yes, in the same session. A yes in your request, or one passed on by another agent, does not count; that run ends in the `no consent` row.
+4. You answer the preview with a plain yes, in the same session. A yes in your request, or one passed on by another agent, does not count. Any other answer ends in the `declined` row, and a run that cannot ask ends in the `no consent` row without a preview.
 5. Just before the write, the run reads the file again, and it is still the copy it previewed. If it changed, the run ends in the `changed original` row and writes nothing.
 
 So run updates where the run can ask you: in OpenCode, switch to `product-analyst`; in Claude Code and Grok Build, load the skill in the main session.
@@ -103,9 +103,9 @@ So run updates where the run can ask you: in OpenCode, switch to `product-analys
 - an overview written by 0.1.0: its title ends in `: product overview`, the line `Written by extract-product-overview on <date>.` follows it, and its sections carry the fixed 0.1.0 titles, with at most three extra `What people can do: <area>` sections;
 - an overview written by 1.0.0 or later: it has the line `Product overview · format 1 · <date>` under the title.
 
-A file in neither format, or one that mixes both, ends in the `unrecognized` row. Earlier text with no clear author or place ends in the `unresolved` row. In both cases nothing is written; edit the file, or move it away, and run again. Version 0.1.0 may have left `docs/product-overview.previous.md`. Version 1.0.0 never opens, names, or removes that file. Delete it yourself when you no longer need it.
+A file in neither format, one that mixes both, or one whose sections are empty, ends in the `unrecognized` row. Earlier text with no clear author or place ends in the `unresolved` row. In both cases nothing is written; edit the file, or move it away, and run again. Version 0.1.0 may have left `docs/product-overview.previous.md`. Version 1.0.0 never opens, names, or removes that file. Delete it yourself when you no longer need it.
 
-**When another agent launches the persona.** A launched `product-analyst` cannot ask you anything. Neither can the persona in Claude Code and Grok Build: its prompt says it runs as a subagent and never asks. It lists every gap under Open questions and returns them in its reply. It may write a first overview when no file exists yet. It never replaces an existing overview: that run ends in the `no consent` row. To update, run in the main session as above.
+**When another agent launches the persona.** A launched `product-analyst` cannot ask you anything. Neither can the persona in Claude Code and Grok Build: its prompt says it runs as a subagent and never asks. It lists every gap under Open questions and returns them in its reply, the `no consent` reply included, and it shows no preview. It may write a first overview when no file exists yet. It never replaces an existing overview: that run ends in the `no consent` row. To update, run in the main session as above.
 
 **Refreshing the skill and the persona together.** The persona's prompt and the skill must come from the same release. When they disagree, the run opens no product file and ends in the `conflict` row, whose next step is to refresh both. That happens when the persona loads an older skill copy that asks for a backup, a second file, slides, or a replacement on a yes from the request or another agent, and when an older persona prompt asks the new skill for one of those. Update the skill, then install the persona again with `--force`:
 
