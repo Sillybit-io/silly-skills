@@ -12,6 +12,15 @@
  * The `scout fan-out` tests check that plan-writer's Delegating discovery
  * paragraph caps parallel scouts at three and forbids a repeated search.
  *
+ * The `research note`, `sending research to plan-researcher`, and `worked
+ * research traces` tests check plan-writer's external-research reference: each
+ * rule by its text, each against a broken copy, and each shipped trace parsed
+ * into launches, allowances, loads, accepts, rejects, and direct lookups. The
+ * `cedar fixture` tests replay those traces in a disposable workspace, so the
+ * notes, the names, and the directories can be checked on disk. The `three
+ * wrappers` tests check that every plan-writer wrapper holds the same research
+ * sentence and no single-launch rule.
+ *
  * The `suggested effort` test checks each planning skill's suggested effort
  * against its docs/personas.md row and its persona's OpenCode model variant.
  *
@@ -52,7 +61,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CATEGORIES, FOOTER, parseFrontmatter, validate } from "./validate.ts";
@@ -187,28 +196,35 @@ describe("plan-writer: scout fan-out", () => {
 /** Each rule the `## A research note` section must hold, with the text that states it. */
 const RESEARCH_NOTE_RULES: [string, RegExp][] = [
   ["no-note", /Without a note, the rest of this file applies as written/],
+  ["accepted-notes", /and for each note you accepted from a child/],
   ["verified-cited", /`verified` and its handle names the version the project uses\. Cite a matching row as an `external` citation with the ledger's link, read time, and quote/],
   ["no-second-fetch", /A matching row that no todo's Acceptance depends on needs no second fetch/],
   ["version-unverified", /handle names no version, such as `rolling <date>`, or a version other than the one the project uses, as `unverified`/],
-  ["reopen", /Open a source again only for a claim that a todo's Acceptance depends on, and for every `unverified` row/],
+  ["reopen", /Open a source again only for a row the plan relies on: when a todo's Acceptance depends on its claim, or when the row is `unverified`/],
   ["no-search-rerun", /Never rerun a search the note lists/],
   ["named", /Name the note under `## Research`/],
   ["code-citation", /A ledger row never stands in for a code citation/],
 ];
 
+/** The text of one `## ` section of a markdown file, up to the next `## ` heading. */
+function sectionOf(text: string, heading: string): string | null {
+  const start = text.indexOf(`## ${heading}`);
+  if (start < 0) return null;
+  const end = text.indexOf("\n## ", start + 1);
+  return text.slice(start, end < 0 ? undefined : end);
+}
+
 /** Returns the rules the `## A research note` section of an external-research reference lacks. */
 function researchNoteGaps(reference: string): string[] {
-  const start = reference.indexOf("## A research note");
-  if (start < 0) return ["section"];
-  const end = reference.indexOf("\n## ", start + 1);
-  const section = reference.slice(start, end < 0 ? undefined : end);
+  const section = sectionOf(reference, "A research note");
+  if (section === null) return ["section"];
   return RESEARCH_NOTE_RULES.filter(([, rule]) => !rule.test(section)).map(([id]) => id);
 }
 
 describe("plan-writer: research note", () => {
   const reference = readFileSync(join(repo, "skills/planning/plan-writer/references/external-research.md"), "utf8");
 
-  test("the section holds every rule: a matching verified row needs no second fetch, and a row with a missing or other version is opened again", () => {
+  test("the section holds every rule: a matching verified row needs no second fetch, and a row the plan relies on with a missing or other version is opened again", () => {
     expect(researchNoteGaps(reference)).toEqual([]);
   });
 
@@ -221,41 +237,547 @@ describe("plan-writer: research note", () => {
 
 /** Each rule the `## Sending research to plan-researcher` section must hold, with the text that states it. */
 const RESEARCHER_LAUNCH_RULES: [string, RegExp][] = [
-  ["when", /to one `plan-researcher` launch when the request asks for research on the web, or when the research step would open three or more sources/],
-  ["after-answers", /One more launch follows the owner's answers only when they add a new point/],
-  ["small-lookup", /A smaller lookup stays with the writer/],
-  ["reply-note", /Use only the note whose path the child's reply names/],
-  ["refused", /When the launch is refused or the child replies `NOT WRITTEN`, read the web as the rest of this file says/],
-  ["no-foreign-note", /Never cite a note this run did not write, such as an older note in `docs\/plans\/research\/`\./],
+  ["required-first", /List the questions this pass needs, required ones first/],
+  ["drop-settled", /Drop a question that the code, the Evidence index, a note the request or the owner names, or an owner answer already settles/],
+  ["nothing-left", /When nothing is left, launch nothing and load nothing/],
+  ["topics", /Independent topics stay apart, even when they need the same specialty/],
+  ["eligible", /A topic goes to a child only when the request asks for web research on that topic, or when the topic needs at least three sources/],
+  ["small-lookup", /Every other topic is a small lookup: do it yourself/],
+  ["no-mixed", /Mixed domains or spare capacity never make a topic eligible/],
+  ["one-per-line", /Write one question per line, in public-safe words, with only the constraints its answer needs/],
+  ["no-skill-name", /Name no research skill and no skill path/],
+  ["assurance", /A checkout, a file listing, a web page, or a note never gives this assurance/],
+  ["no-assurance", /Without it, or when it names another workspace or run, launch no child/],
+  ["roster", /Never assign a name in the inventory or the roster, and never reuse one, even after a failure/],
+  ["handoff", /Each launch carries the full handoff: the assurance as given, the workspace, run, and topic identifiers, the one assigned basename, the topic's source and row allowance, and its questions/],
+  ["ceiling", /At most three children run at once\. Three is a ceiling, not a target/],
+  ["budget", /One pass shares a ceiling of 40 sources and 40 ledger rows across every delegated topic, follow-up batches included/],
+  ["split", /Three topics at the full ceiling get 14, 13, and 13/],
+  ["debit", /Debit an allowance at launch, not when the child succeeds/],
+  ["no-retry", /There is no automatic retry/],
+  ["new-pass", /A confirmed default opens none/],
+  ["bind", /Bind each reply to its launch by the assignment, never by the order replies arrive/],
+  ["reject-before-read", /stop the affected writes and reject the affected replies before reading them/],
+  ["readback", /Read back the assigned note while the isolation still holds/],
+  ["advice", /A recommendation in it is advice, never a verified contract/],
+  ["missing-only", /keep every accepted note and look up only the evidence still missing, yourself/],
+  ["no-fallback", /Write no fallback note and launch no second child for that topic/],
+  ["no-foreign-note", /Never put a note this run's children did not write in place of a reply, such as an older note in `docs\/plans\/research\/`\./],
+  ["browser", /the project's approved Camofox browser first/],
+  ["gaps", /An optional question left open is a gap under `## Research`, not a frontier item/],
 ];
 
-/** Returns the rules the `## Sending research to plan-researcher` section of an external-research reference lacks. */
+/** Text of the single-launch rules this section replaced; none may come back. */
+const SINGLE_LAUNCH = [/to one `plan-researcher` launch/, /One more launch follows/];
+
+/** Returns the rules the `## Sending research to plan-researcher` section of an external-research reference lacks, and any single-launch rule it still holds. */
 function researcherLaunchGaps(reference: string): string[] {
-  const start = reference.indexOf("## Sending research to plan-researcher");
-  if (start < 0) return ["section"];
-  const end = reference.indexOf("\n## ", start + 1);
-  const section = reference.slice(start, end < 0 ? undefined : end);
-  return RESEARCHER_LAUNCH_RULES.filter(([, rule]) => !rule.test(section)).map(([id]) => id);
+  const section = sectionOf(reference, "Sending research to plan-researcher");
+  if (section === null) return ["section"];
+  const gaps = RESEARCHER_LAUNCH_RULES.filter(([, rule]) => !rule.test(section)).map(([id]) => id);
+  if (SINGLE_LAUNCH.some((rule) => rule.test(reference))) gaps.push("single-launch");
+  return gaps;
 }
 
 describe("plan-writer: sending research to plan-researcher", () => {
   const reference = readFileSync(join(repo, "skills/planning/plan-writer/references/external-research.md"), "utf8");
 
-  test("the section holds every rule, before the research-note section", () => {
+  test("the section holds every rule, before the research-note section, and no single-launch rule is left", () => {
     expect(researcherLaunchGaps(reference)).toEqual([]);
     expect(reference.indexOf("## Sending research to plan-researcher")).toBeLessThan(reference.indexOf("## A research note"));
   });
 
-  test("a copy without the refused-launch rule or the reply-note rule is reported", () => {
-    const broken = reference.replace("When the launch is refused or the child replies `NOT WRITTEN`, read the web as the rest of this file says", "When the launch is refused, stop").replace("Use only the note whose path the child's reply names", "Use any note in the research folder");
-    expect(researcherLaunchGaps(broken)).toEqual(["reply-note", "refused"]);
+  test("a copy that delegates every topic unconditionally, or by mixed domains, is reported", () => {
+    const broken = reference
+      .replace("A topic goes to a child only when the request asks for web research on that topic, or when the topic needs at least three sources.", "Send every topic to a child.")
+      .replace("Mixed domains or spare capacity never make a topic eligible.", "A topic that mixes domains always goes to a child.");
+    expect(broken).not.toBe(reference);
+    expect(researcherLaunchGaps(broken)).toEqual(["eligible", "no-mixed"]);
+  });
+
+  test("a copy that brings back one launch, retries a failed topic, or reads the whole web again after a failure is reported", () => {
+    const broken = reference
+      .replace("A new pass opens only", "One more launch follows the owner's answers. A new pass opens only")
+      .replace("There is no automatic retry", "A failed topic is retried")
+      .replace("keep every accepted note and look up only the evidence still missing, yourself", "read the web again for every topic");
+    expect(researcherLaunchGaps(broken)).toEqual(["no-retry", "missing-only", "single-launch"]);
     expect(researcherLaunchGaps(reference.replace("## Sending research to plan-researcher", "## Researcher"))).toEqual(["section"]);
   });
 
-  test("a copy that lets a refused launch cite an older note the request or the owner names is reported", () => {
+  test("a copy that lets a reply stand in for an older note the request or the owner names is reported", () => {
     const broken = reference.replace("such as an older note in `docs/plans/research/`.", "such as an older note in `docs/plans/research/`, unless the request or the owner names it.");
     expect(broken).not.toBe(reference);
     expect(researcherLaunchGaps(broken)).toEqual(["no-foreign-note"]);
+  });
+});
+
+/** The research skills a researcher child may load. */
+const RESEARCH_SKILLS = ["idea-research", "technical-research", "ui-ux-research"] as const;
+
+type TraceLaunch = { topic: number; batch: number; handoff: boolean; workspace: string; run: string; name: string; sources: number; rows: number };
+type TraceEvent =
+  | { kind: "assurance"; complete: boolean; workspace: string; run: string; inventory: string }
+  | { kind: "no-assurance" }
+  | { kind: "launch"; launch: TraceLaunch }
+  | { kind: "refused"; topic: number }
+  | { kind: "child"; topic: number; loads: string[]; path: string | null }
+  | { kind: "accept"; topic: number; path: string }
+  | { kind: "reject"; topic: number }
+  | { kind: "direct"; target: string }
+  | { kind: "drop"; target: string }
+  | { kind: "frontier" }
+  | { kind: "open" }
+  | { kind: "isolation-lost" }
+  | { kind: "stop" }
+  | { kind: "list"; topics: number }
+  | { kind: "confirmed" }
+  | { kind: "names-notes" }
+  | { kind: "never-cites"; path: string }
+  | { kind: "other"; line: string };
+type Trace = { id: string; events: TraceEvent[] };
+
+const ASSURANCE = /^operator: assurance workspace (\S+), run (\S+), dir docs\/plans\/research\/, inventory (\S+), link-free, regular text only, sole assigner writer$/;
+
+/** Each action a trace line may name: its pattern and the event it reads as. */
+const TRACE_ACTIONS: readonly (readonly [RegExp, (m: RegExpExecArray) => TraceEvent])[] = [
+  [
+    /^operator: assurance(.*)$/,
+    (m) => {
+      const full = ASSURANCE.exec(`operator: assurance${m[1]}`);
+      return { kind: "assurance", complete: full !== null, workspace: full?.[1] ?? "", run: full?.[2] ?? "", inventory: full?.[3] ?? "" };
+    },
+  ],
+  [/^operator: no assurance/, () => ({ kind: "no-assurance" })],
+  [/^operator: a link replaces/, () => ({ kind: "isolation-lost" })],
+  [
+    /^writer: launch topic (\d+), batch (\d+), (.*): "[^"]+"$/,
+    (m) => {
+      const fields = m[3] as string;
+      const field = (re: RegExp) => re.exec(fields)?.[1] ?? "";
+      return {
+        kind: "launch",
+        launch: { topic: Number(m[1]), batch: Number(m[2]), handoff: fields.includes("assurance as given"), workspace: field(/workspace (\S+?),/), run: field(/run (\S+?),/), name: field(/name (\S+?),/), sources: Number(field(/(\d+) sources/) || 0), rows: Number(field(/(\d+) rows/) || 0) },
+      };
+    },
+  ],
+  [/^host: refuses topic (\d+)$/, (m) => ({ kind: "refused", topic: Number(m[1]) })],
+  [/^child (\d+): loads ([a-z, -]+); replies (.*)$/, (m) => ({ kind: "child", topic: Number(m[1]), loads: (m[2] as string).split(/,\s*/), path: /^WRITTEN (\S+)$/.exec(m[3] as string)?.[1] ?? null })],
+  [/^writer: accept topic (\d+) (\S+)$/, (m) => ({ kind: "accept", topic: Number(m[1]), path: m[2] as string })],
+  [/^writer: reject topic (\d+) — /, (m) => ({ kind: "reject", topic: Number(m[1]) })],
+  [/^writer: direct (topic \d+|"[^"]+") — /, (m) => ({ kind: "direct", target: m[1] as string })],
+  [/^writer: drop (topic \d+|"[^"]+") — /, (m) => ({ kind: "drop", target: m[1] as string })],
+  [/^writer: frontier "/, () => ({ kind: "frontier" })],
+  [/^writer: open "/, () => ({ kind: "open" })],
+  [/^writer: stop — /, () => ({ kind: "stop" })],
+  [/^writer: list (\d+) topics?, /, (m) => ({ kind: "list", topics: Number(m[1]) })],
+  [/^owner: confirms the recorded default$/, () => ({ kind: "confirmed" })],
+  [/^writer: research names the \w+ notes? beside their sources$/, () => ({ kind: "names-notes" })],
+  [/^writer: never cites (\S+) in place of topic \d+$/, (m) => ({ kind: "never-cites", path: m[1] as string })],
+];
+
+/** Reads one action line of a worked trace, without its number. */
+function traceEvent(action: string): TraceEvent {
+  for (const [pattern, read] of TRACE_ACTIONS) {
+    const m = pattern.exec(action);
+    if (m) return read(m);
+  }
+  return { kind: "other", line: action };
+}
+
+/** Parses every fenced block of the `## Worked traces` section into a trace. */
+function tracesOf(reference: string): Trace[] {
+  const section = sectionOf(reference, "Worked traces") ?? "";
+  return fencedBlocks(section).map((block) => ({
+    id: (block.lines[0] ?? "").split(" — ")[0] as string,
+    events: block.lines.slice(1).map((line) => traceEvent(line.replace(/^\d+\. /, ""))),
+  }));
+}
+
+const NOTE_DIR = "docs/plans/research/";
+
+/**
+ * Checks one trace against the reference's rules: launches only under a
+ * complete assurance for the same workspace and run, the full handoff on every
+ * launch, at most three per batch, a shared 40/40 budget with positive
+ * allowances, unique names that hold the run, one research skill per child,
+ * no second launch of a topic, an accept only for the assigned path while the
+ * isolation holds, and a direct lookup for every launched topic not accepted.
+ * Returns one line per difference.
+ */
+function traceDifferences(trace: Trace): string[] {
+  const differences: string[] = [];
+  const assurance = trace.events.find((e) => e.kind === "assurance" || e.kind === "no-assurance");
+  const launches = trace.events.flatMap((e) => (e.kind === "launch" ? [e.launch] : []));
+  const assigned = new Map<number, string>();
+  const batches = new Map<number, number>();
+  for (const launch of launches) {
+    const { topic } = launch;
+    if (assurance?.kind !== "assurance" || !assurance.complete) differences.push(`topic ${topic} launches without an assurance`);
+    else if (launch.workspace !== assurance.workspace || launch.run !== assurance.run) differences.push(`topic ${topic} launches outside the assured workspace and run`);
+    if (!launch.handoff || !launch.workspace || !launch.run || !launch.name || !launch.sources || !launch.rows) differences.push(`topic ${topic} launches without the full handoff`);
+    if (launch.sources <= 0 || launch.rows <= 0) differences.push(`topic ${topic} launches without a positive allowance`);
+    if (assigned.has(topic)) differences.push(`topic ${topic} is launched twice`);
+    if ([...assigned.values()].includes(launch.name)) differences.push(`name ${launch.name} is assigned twice`);
+    if (!launch.name.includes(`-${launch.run}-`)) differences.push(`name ${launch.name} does not hold the run`);
+    assigned.set(topic, launch.name);
+    batches.set(launch.batch, (batches.get(launch.batch) ?? 0) + 1);
+  }
+  for (const [batch, count] of batches) if (count > 3) differences.push(`batch ${batch} launches ${count} children`);
+  const sources = launches.reduce((sum, l) => sum + l.sources, 0);
+  const rows = launches.reduce((sum, l) => sum + l.rows, 0);
+  if (sources > 40) differences.push(`the pass assigns ${sources} sources, over 40`);
+  if (rows > 40) differences.push(`the pass assigns ${rows} rows, over 40`);
+  const accepted = new Set<number>();
+  const replies = new Map<number, string | null>();
+  let isolated = true;
+  let confirmed = false;
+  const listed = trace.events.find((e) => e.kind === "list");
+  for (const launch of launches) if (listed?.kind === "list" && launch.topic > listed.topics) differences.push(`topic ${launch.topic} is not on the list`);
+  const foreign = trace.events.flatMap((e) => (e.kind === "never-cites" ? [e.path] : []));
+  for (const event of trace.events) {
+    if (event.kind === "isolation-lost") isolated = false;
+    if (event.kind === "confirmed") confirmed = true;
+    if (event.kind === "launch" && confirmed) differences.push(`topic ${event.launch.topic} launches after a confirmed default`);
+    if (event.kind === "accept" && foreign.includes(event.path)) differences.push(`topic ${event.topic} accepts an older note`);
+    if (event.kind === "child") {
+      replies.set(event.topic, event.path);
+      if (event.loads.length !== 1 || !RESEARCH_SKILLS.includes(event.loads[0] as (typeof RESEARCH_SKILLS)[number])) differences.push(`child ${event.topic} loads ${event.loads.join(", ")}, not one research skill`);
+    }
+    if (event.kind === "accept") {
+      const name = assigned.get(event.topic);
+      if (name === undefined || event.path !== `${NOTE_DIR}${name}` || replies.get(event.topic) !== event.path) differences.push(`topic ${event.topic} accepts a path not assigned to it`);
+      else if (!isolated) differences.push(`topic ${event.topic} is accepted after the isolation was lost`);
+      accepted.add(event.topic);
+    }
+  }
+  const direct = new Set(trace.events.flatMap((e) => (e.kind === "direct" ? [e.target] : [])));
+  for (const topic of assigned.keys()) {
+    if (!accepted.has(topic) && !direct.has(`topic ${topic}`)) differences.push(`topic ${topic}'s missing evidence is not looked up`);
+  }
+  for (const event of trace.events) if (event.kind === "other") differences.push(`unread line: ${event.line}`);
+  return differences;
+}
+
+type TraceSummary = { batches: number[][]; allowances: string[]; loads: Record<string, string[]>; accepted: number[]; rejected: number[]; refused: number[]; direct: number; dropped: string[]; frontier: number; open: number; stop: boolean };
+
+/** What one trace does: launches by batch, allowances, the skill each topic's child loads, and the writer's results. */
+function summaryOf(trace: Trace): TraceSummary {
+  const launches = trace.events.flatMap((e) => (e.kind === "launch" ? [e.launch] : []));
+  const batches: number[][] = [];
+  for (const l of launches) {
+    batches[l.batch - 1] ??= [];
+    batches[l.batch - 1]?.push(l.topic);
+  }
+  const loads: Record<string, string[]> = {};
+  for (const e of trace.events) if (e.kind === "child") loads[`topic ${e.topic}`] = e.loads;
+  const count = (kind: TraceEvent["kind"]) => trace.events.filter((e) => e.kind === kind).length;
+  return {
+    batches,
+    allowances: launches.map((l) => `${l.sources}/${l.rows}`),
+    loads,
+    accepted: trace.events.flatMap((e) => (e.kind === "accept" ? [e.topic] : [])),
+    rejected: trace.events.flatMap((e) => (e.kind === "reject" ? [e.topic] : [])),
+    refused: trace.events.flatMap((e) => (e.kind === "refused" ? [e.topic] : [])),
+    direct: count("direct"),
+    dropped: trace.events.flatMap((e) => (e.kind === "drop" ? [e.target] : [])),
+    frontier: count("frontier"),
+    open: count("open"),
+    stop: count("stop") > 0,
+  };
+}
+
+const TECH = ["technical-research"];
+const NONE: TraceSummary = { batches: [], allowances: [], loads: {}, accepted: [], rejected: [], refused: [], direct: 0, dropped: [], frontier: 0, open: 0, stop: false };
+
+/** The worked traces the reference must ship, and what each must show. */
+const EXPECTED_TRACES: Record<string, TraceSummary> = {
+  B4: { ...NONE, batches: [[1, 2, 3], [4]], allowances: ["10/10", "10/10", "10/10", "10/10"], loads: { "topic 3": ["idea-research"], "topic 1": TECH, "topic 2": TECH, "topic 4": ["ui-ux-research"] }, accepted: [3, 1, 2, 4] },
+  "B4 answered": { ...NONE, batches: [[1, 2, 3]], allowances: ["10/10", "10/10", "10/10"], loads: { "topic 1": TECH, "topic 2": TECH, "topic 3": TECH }, accepted: [1, 2, 3], dropped: ["topic 4"], stop: true },
+  B5: { ...NONE, batches: [[1, 2, 3]], allowances: ["14/14", "13/13", "13/13"], loads: { "topic 1": TECH, "topic 3": TECH }, accepted: [1], refused: [2], direct: 2 },
+  B6: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, direct: 1, frontier: 1, open: 1, stop: true },
+  B7: { ...NONE, batches: [[1]], allowances: ["40/40"], loads: { "topic 1": TECH }, accepted: [1], dropped: ['"Does the retry page need a spinner?"'] },
+  "B7 settled": { ...NONE, dropped: ['"How does the queue API retry a failed job?"'], stop: true },
+  "Small lookup": { ...NONE, direct: 1 },
+  "No assurance": { ...NONE, direct: 2 },
+  "Rejected replies": { ...NONE, batches: [[1, 2, 3], [4]], allowances: ["10/10", "10/10", "10/10", "10/10"], loads: { "topic 1": TECH, "topic 2": TECH, "topic 3": TECH, "topic 4": ["ui-ux-research"] }, rejected: [1, 2, 3, 4], direct: 4 },
+};
+
+/** Compares each trace's summary with its expected one, field by field. Returns one line per difference. */
+function traceExpectationDifferences(traces: Trace[]): string[] {
+  const differences: string[] = [];
+  const ids = traces.map((t) => t.id);
+  if (ids.join(", ") !== Object.keys(EXPECTED_TRACES).join(", ")) differences.push(`the traces are ${ids.join(", ") || "missing"}`);
+  for (const trace of traces) {
+    const expected = EXPECTED_TRACES[trace.id];
+    if (expected === undefined) continue;
+    const actual = summaryOf(trace);
+    for (const key of Object.keys(expected) as (keyof TraceSummary)[]) {
+      if (JSON.stringify(actual[key]) !== JSON.stringify(expected[key])) differences.push(`${trace.id}: ${key} is ${JSON.stringify(actual[key])}, not ${JSON.stringify(expected[key])}`);
+    }
+  }
+  return differences;
+}
+
+describe("plan-writer: worked research traces", () => {
+  const reference = readFileSync(join(repo, "skills/planning/plan-writer/references/external-research.md"), "utf8");
+  const traces = tracesOf(reference);
+  const all = (copy: string) => [...traceExpectationDifferences(tracesOf(copy)), ...tracesOf(copy).flatMap((t) => traceDifferences(t).map((d) => `${t.id}: ${d}`))];
+
+  test("every shipped trace keeps the rules and shows what its behavior line needs", () => {
+    expect(traceExpectationDifferences(traces)).toEqual([]);
+    for (const trace of traces) expect({ id: trace.id, differences: traceDifferences(trace) }).toEqual({ id: trace.id, differences: [] });
+  });
+
+  test("B7 launches one child that loads technical-research alone, and a settled B7 makes no call at all", () => {
+    const b7 = summaryOf(traces.find((t) => t.id === "B7") as Trace);
+    expect(Object.values(b7.loads).flat()).toEqual(["technical-research"]);
+    const settled = summaryOf(traces.find((t) => t.id === "B7 settled") as Trace);
+    expect({ launches: settled.batches.flat().length, loads: Object.keys(settled.loads).length }).toEqual({ launches: 0, loads: 0 });
+    const small = summaryOf(traces.find((t) => t.id === "Small lookup") as Trace);
+    expect({ launches: small.batches.flat().length, direct: small.direct }).toEqual({ launches: 0, direct: 1 });
+  });
+
+  test("a UI load on B7, a fourth child in one batch, a broken handoff, a budget over 40, and a launch without an assurance are each reported", () => {
+    const b4Topic4 = 'launch topic 4, batch 2, assurance as given, workspace alpha, run cedar, name 2026-12-17-cedar-topic-4.md, 10 sources, 10 rows: "When should a retry dashboard show a paused job?"\n13. child 4';
+    const cases: readonly (readonly [string, (t: string) => string, string[]])[] = [
+      [
+        "a UI load on B7",
+        (t) =>
+          t.replace(
+            "5. child 1: loads technical-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md\n6. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n```\n\n```text\nB7 settled",
+            "5. child 1: loads ui-ux-research; replies WRITTEN docs/plans/research/2026-12-17-cedar-topic-1.md\n6. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-1.md\n```\n\n```text\nB7 settled",
+          ),
+        ['B7: loads is {"topic 1":["ui-ux-research"]}, not {"topic 1":["technical-research"]}'],
+      ],
+      ["a fourth child in one batch", (t) => t.replace(b4Topic4, b4Topic4.replace("batch 2", "batch 1")), ["B4: batches is [[1,2,3,4]], not [[1,2,3],[4]]", "B4: batch 1 launches 4 children"]],
+      ["a broken handoff", (t) => t.replace("launch topic 2, batch 1, assurance as given, workspace alpha, run cedar, name 2026-12-17-cedar-topic-2.md, 13 sources", "launch topic 2, batch 1, workspace alpha, run cedar, name 2026-12-17-cedar-topic-2.md, 13 sources"), ["B5: topic 2 launches without the full handoff"]],
+      ["a budget over 40", (t) => t.replace("name 2026-12-17-cedar-topic-1.md, 14 sources, 14 rows", "name 2026-12-17-cedar-topic-1.md, 24 sources, 14 rows"), ['B5: allowances is ["24/14","13/13","13/13"], not ["14/14","13/13","13/13"]', "B5: the pass assigns 50 sources, over 40"]],
+      [
+        "a launch without an assurance",
+        (t) =>
+          t.replace(
+            '2. writer: direct "Which retry options does queue client 4.2 support?" — no workspace assurance',
+            '2. writer: launch topic 1, batch 1, assurance as given, workspace alpha, run cedar, name 2026-12-17-cedar-topic-1.md, 20 sources, 20 rows: "Which retry options does queue client 4.2 support?"\n2. writer: direct topic 1 — no workspace assurance',
+          ),
+        ["No assurance: batches is [[1]], not []", 'No assurance: allowances is ["20/20"], not []', "No assurance: topic 1 launches without an assurance"],
+      ],
+    ];
+    for (const [what, change, expected] of cases) {
+      const copy = change(reference);
+      expect({ what, changed: copy !== reference }).toEqual({ what, changed: true });
+      expect({ what, differences: all(copy) }).toEqual({ what, differences: expected });
+    }
+  });
+
+  test("a swapped path, an accept after the isolation was lost, a launch after a confirmed default, a missing direct lookup, and a second launch of a failed topic are each reported", () => {
+    const cases: readonly (readonly [string, (t: string) => string, string[]])[] = [
+      [
+        "a swapped path",
+        (t) => t.replace("7. writer: reject topic 1 — the path is assigned to topic 2", "7. writer: accept topic 1 docs/plans/research/2026-12-17-cedar-topic-2.md"),
+        ["Rejected replies: accepted is [1], not []", "Rejected replies: rejected is [2,3,4], not [1,2,3,4]", "Rejected replies: topic 1 accepts a path not assigned to it"],
+      ],
+      [
+        "an accept after the isolation was lost",
+        (t) => t.replace("15. writer: reject topic 4 — the isolation was lost; the note is not read", "15. writer: accept topic 4 docs/plans/research/2026-12-17-cedar-topic-4.md"),
+        ["Rejected replies: accepted is [4], not []", "Rejected replies: rejected is [1,2,3], not [1,2,3,4]", "Rejected replies: topic 4 is accepted after the isolation was lost"],
+      ],
+      [
+        "a launch after a confirmed default",
+        (t) => t.replace("14. writer: stop — a confirmed default adds no new point", '14. writer: launch topic 4, batch 2, assurance as given, workspace alpha, run cedar, name 2026-12-17-cedar-topic-4.md, 10 sources, 10 rows: "When should a retry dashboard show a paused job?"'),
+        ["B4 answered: batches is [[1,2,3],[4]], not [[1,2,3]]", 'B4 answered: allowances is ["10/10","10/10","10/10","10/10"], not ["10/10","10/10","10/10"]', "B4 answered: stop is false, not true", "B4 answered: topic 4 launches after a confirmed default", "B4 answered: topic 4's missing evidence is not looked up"],
+      ],
+      ["a missing direct lookup", (t) => t.replace("11. writer: direct topic 3 — only its missing evidence\n", ""), ["B5: direct is 1, not 2", "B5: topic 3's missing evidence is not looked up"]],
+      [
+        "a second launch of a failed topic",
+        (t) =>
+          t.replace(
+            "10. writer: direct topic 2 — only its missing evidence",
+            '10. writer: launch topic 2, batch 2, assurance as given, workspace alpha, run cedar, name 2026-12-17-cedar-topic-5.md, 1 sources, 1 rows: "How does queue client 4.2 order acknowledgements?"\n10. writer: direct topic 2 — only its missing evidence',
+          ),
+        ["B5: batches is [[1,2,3],[2]], not [[1,2,3]]", 'B5: allowances is ["14/14","13/13","13/13","1/1"], not ["14/14","13/13","13/13"]', "B5: topic 2 is launched twice", "B5: the pass assigns 41 sources, over 40", "B5: the pass assigns 41 rows, over 40"],
+      ],
+    ];
+    for (const [what, change, expected] of cases) {
+      const copy = change(reference);
+      expect({ what, changed: copy !== reference }).toEqual({ what, changed: true });
+      expect({ what, differences: all(copy) }).toEqual({ what, differences: expected });
+    }
+  });
+});
+
+type ReplayResult = { launched: number[]; written: string[]; accepted: number[]; reads: string[] };
+type ReplayHooks = { beforeWrite?: (topic: number) => void; beforeAccept?: (topic: number) => void };
+
+/** True when every directory from the root through the note directory is a real directory, not a link. */
+function realNoteDir(root: string): boolean {
+  let path = root;
+  for (const part of NOTE_DIR.split("/").filter(Boolean)) {
+    path = join(path, part);
+    try {
+      const st = lstatSync(path);
+      if (!st.isDirectory() || st.isSymbolicLink()) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Replays a shipped trace in a fixture workspace: the writer checks the
+ * assurance against the active workspace, run, and real inventory before any
+ * launch; keeps one roster; each child writes only its assigned name, after it
+ * checks the directories and the absent target, as a new regular file; the
+ * writer accepts only the assigned path while the directories are still real,
+ * and reads it back only then. The hooks change the fixture mid-run.
+ */
+function replay(trace: Trace, root: string, active: { workspace: string; run: string }, hooks: ReplayHooks = {}): ReplayResult {
+  const result: ReplayResult = { launched: [], written: [], accepted: [], reads: [] };
+  const dir = join(root, NOTE_DIR);
+  let assured = false;
+  const roster = new Map<number, string>();
+  const claimed = new Map<number, string | null>();
+  for (const event of trace.events) {
+    if (event.kind === "assurance") {
+      const inventoryHolds = event.inventory === "empty" && realNoteDir(root) && readdirSync(dir).length === 0;
+      assured = event.complete && event.workspace === active.workspace && event.run === active.run && inventoryHolds;
+    } else if (event.kind === "launch") {
+      const { topic, name } = event.launch;
+      if (!assured || event.launch.run !== active.run || [...roster.values()].includes(name) || existsSync(join(dir, name))) continue;
+      roster.set(topic, name);
+      result.launched.push(topic);
+    } else if (event.kind === "refused") {
+      roster.delete(event.topic);
+    } else if (event.kind === "child") {
+      const name = roster.get(event.topic);
+      if (name === undefined) continue;
+      claimed.set(event.topic, event.path);
+      if (event.path === null) continue;
+      hooks.beforeWrite?.(event.topic);
+      const target = join(dir, name);
+      if (!realNoteDir(root) || existsSync(target)) {
+        claimed.set(event.topic, null);
+        continue;
+      }
+      writeFileSync(target, `# Research: topic ${event.topic}\n`, { flag: "wx" });
+      result.written.push(name);
+    } else if (event.kind === "isolation-lost") {
+      renameSync(join(root, "docs/plans"), join(root, "docs/plans-moved"));
+      symlinkSync(join(root, "docs/plans-moved"), join(root, "docs/plans"));
+    } else if (event.kind === "accept") {
+      hooks.beforeAccept?.(event.topic);
+      const name = roster.get(event.topic);
+      if (name === undefined || event.path !== `${NOTE_DIR}${name}` || claimed.get(event.topic) !== event.path || !realNoteDir(root)) continue;
+      const st = lstatSync(join(root, event.path));
+      if (!st.isFile() || st.isSymbolicLink()) continue;
+      result.reads.push(readFileSync(join(root, event.path), "utf8"));
+      result.accepted.push(event.topic);
+    }
+  }
+  return result;
+}
+
+describe("plan-writer: the cedar fixture replays the shipped traces", () => {
+  const reference = readFileSync(join(repo, "skills/planning/plan-writer/references/external-research.md"), "utf8");
+  const trace = (id: string) => tracesOf(reference).find((t) => t.id === id) as Trace;
+  const active = { workspace: "alpha", run: "cedar" };
+  const names = [1, 2, 3, 4].map((n) => `2026-12-17-cedar-topic-${n}.md`);
+  function workspace(): string {
+    const root = mkdtempSync(join(tmpdir(), "cedar-alpha-"));
+    dirs.push(root);
+    mkdirSync(join(root, NOTE_DIR), { recursive: true });
+    return root;
+  }
+
+  test("happy: B4 runs two batches and accepts four new regular notes by assignment, and the directories keep their permissions", () => {
+    const root = workspace();
+    const modes = ["docs", "docs/plans", NOTE_DIR].map((p) => statSync(join(root, p)).mode);
+    const result = replay(trace("B4"), root, active);
+    expect(result).toMatchObject({ launched: [1, 2, 3, 4], written: [names[2], names[0], names[1], names[3]], accepted: [3, 1, 2, 4] });
+    expect(readdirSync(join(root, NOTE_DIR)).sort()).toEqual(names);
+    for (const name of names) expect({ name, regular: lstatSync(join(root, NOTE_DIR, name)).isFile() }).toEqual({ name, regular: true });
+    expect(["docs", "docs/plans", NOTE_DIR].map((p) => statSync(join(root, p)).mode)).toEqual(modes);
+  });
+
+  test("happy: when the first batch answers the fourth topic, it is dropped and nothing more runs", () => {
+    const root = workspace();
+    const result = replay(trace("B4 answered"), root, active);
+    expect(result).toMatchObject({ launched: [1, 2, 3], accepted: [1, 2, 3] });
+    expect(readdirSync(join(root, NOTE_DIR)).sort()).toEqual(names.slice(0, 3));
+  });
+
+  test("failure: no assurance, a bare listing, a wrong run, or a linked ancestor launches nothing and writes nothing", () => {
+    const bare = replay(trace("No assurance"), workspace(), active);
+    expect(bare).toEqual({ launched: [], written: [], accepted: [], reads: [] });
+    const wrongRun = workspace();
+    expect(replay(trace("B4"), wrongRun, { workspace: "alpha", run: "birch" })).toEqual({ launched: [], written: [], accepted: [], reads: [] });
+    expect(readdirSync(join(wrongRun, NOTE_DIR))).toEqual([]);
+    const linked = mkdtempSync(join(tmpdir(), "cedar-linked-"));
+    dirs.push(linked);
+    const elsewhere = join(linked, "elsewhere");
+    mkdirSync(join(elsewhere, "research"), { recursive: true });
+    mkdirSync(join(linked, "docs"));
+    symlinkSync(elsewhere, join(linked, "docs/plans"));
+    expect(replay(trace("B4"), linked, active)).toEqual({ launched: [], written: [], accepted: [], reads: [] });
+    expect(readdirSync(join(elsewhere, "research"))).toEqual([]);
+  });
+
+  test("failure: an occupied name or a duplicate assignment writes nothing for that topic and keeps the others", () => {
+    const occupied = workspace();
+    const result = replay(trace("B4"), occupied, active, { beforeWrite: (topic) => topic === 2 && writeFileSync(join(occupied, NOTE_DIR, names[1] as string), "owner text\n") });
+    expect(result).toMatchObject({ written: [names[2], names[0], names[3]], accepted: [3, 1, 4] });
+    expect(readFileSync(join(occupied, NOTE_DIR, names[1] as string), "utf8")).toBe("owner text\n");
+    const duplicate = workspace();
+    const twice = { ...trace("B4"), events: trace("B4").events.map((e) => (e.kind === "launch" && e.launch.topic === 2 ? { ...e, launch: { ...e.launch, name: names[0] as string } } : e)) };
+    expect(traceDifferences(twice)).toContain(`name ${names[0]} is assigned twice`);
+    const dup = replay(twice, duplicate, active);
+    expect(dup).toMatchObject({ launched: [1, 3, 4], accepted: [3, 1, 4] });
+  });
+
+  test("failure: swapped, stale, and partial replies are rejected, and an isolation lost before the readback leaves the note unread", () => {
+    const root = workspace();
+    const result = replay(trace("Rejected replies"), root, active);
+    expect(result).toEqual({ launched: [1, 2, 3, 4], written: names, accepted: [], reads: [] });
+    const lost = workspace();
+    const before = replay(trace("B4"), lost, active, {
+      beforeAccept: (topic) => {
+        if (topic !== 4) return;
+        renameSync(join(lost, "docs/plans"), join(lost, "docs/plans-moved"));
+        symlinkSync(join(lost, "docs/plans-moved"), join(lost, "docs/plans"));
+      },
+    });
+    expect(before).toMatchObject({ accepted: [3, 1, 2] });
+    expect(before.reads.length).toBe(3);
+  });
+});
+
+/** The research sentence every plan-writer wrapper holds word for word. */
+const WRITER_RESEARCH_RULE =
+  "For web research you may launch the `plan-researcher` subagent only as the skill's external-research reference says: one outstanding topic per launch, at most three at once, only with the operator's trusted workspace assurance and a note name you assigned, and never for a settled question or a small lookup. Accept only the note at the name you assigned to that topic. When a launch is refused or a note is not accepted, keep the accepted notes and look up only the missing evidence yourself.";
+
+/** Returns what a plan-writer wrapper lacks or still holds of the research rule. */
+function writerPromptDifferences(file: string, text: string): string[] {
+  const differences: string[] = [];
+  if (!text.includes(WRITER_RESEARCH_RULE)) differences.push(`${file}: the research rule differs`);
+  if (/one launch when the rule|one `plan-researcher` launch|When that launch is refused, read the web yourself/.test(text)) differences.push(`${file}: a single-launch rule is left`);
+  return differences;
+}
+
+describe("plan-writer: the three wrappers share the research rule", () => {
+  const files = ["opencode.md", "claude-code.md", "grok-build.md"];
+  const read = (file: string) => readFileSync(join(repo, "agents/plan-writer", file), "utf8");
+
+  test("every wrapper holds the same research rule and no single-launch rule", () => {
+    for (const file of files) expect({ file, differences: writerPromptDifferences(file, read(file)) }).toEqual({ file, differences: [] });
+  });
+
+  test("a wrapper without the three-at-once ceiling or with the old single launch is reported", () => {
+    for (const file of files) {
+      const text = read(file);
+      expect(writerPromptDifferences(file, text.replace("at most three at once, ", ""))).toEqual([`${file}: the research rule differs`]);
+      const old = text.replace(WRITER_RESEARCH_RULE, "For web research you may launch the `plan-researcher` subagent, one launch when the rule in the skill's external-research reference calls for it.");
+      expect(writerPromptDifferences(file, old)).toEqual([`${file}: the research rule differs`, `${file}: a single-launch rule is left`]);
+    }
   });
 });
 
