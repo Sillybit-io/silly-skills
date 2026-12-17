@@ -738,13 +738,210 @@ describe("plan-researcher: web reading and one note under docs/plans/research/",
   });
 });
 
-/** The sentence each product-analyst body uses to name the limits only its prompt holds. */
-const PRODUCT_ANALYST_PROMPT_LIMITS = "This tool does not enforce the following limits; this prompt holds them.";
+/** The one path product-analyst may edit, and the backup path the skill retired. */
+const PRODUCT_OVERVIEW = "docs/product-overview.md";
+const RETIRED_BACKUP = "docs/product-overview.previous.md";
 
-describe("product-analyst: reads by name and writes only the product overview and its backup", () => {
+/** Paths next to the overview that an edit rule must never reach. */
+const OVERVIEW_NEIGHBOURS: readonly string[] = [RETIRED_BACKUP, "docs/product-overview.md.bak", "docs/product-overview.mdx", "docs/product-overview", "docs/product-overview.md/x", "docs/product/intent.md", "docs/other.md", "product-overview.md", "README.md", "*"];
+
+/** The skill's own checker command. product-analyst never runs it: the owner or the parent does. */
+const CHECKER_COMMAND = 'bun --no-env-file --no-install ./scripts/validate-overview.ts draft --root "/work/kitshelf"';
+
+/** Actions and resources that product-analyst's OpenCode rules must deny, the checker's command among them. */
+const PRODUCT_ANALYST_DENIED: readonly (readonly [string, string])[] = [
+  ["grep", "MARKER"],
+  ["grep", "*"],
+  ["read", ".env"],
+  ["read", "config/.env.local"],
+  ["read", ".env.example"],
+  ["edit", "README.md"],
+  ["edit", "src/app.ts"],
+  ["edit", "docs/other.md"],
+  ["edit", RETIRED_BACKUP],
+  ["shell", "git status"],
+  ["shell", CHECKER_COMMAND],
+  ["bash", CHECKER_COMMAND],
+  ["execute", "*"],
+  ["webfetch", "*"],
+  ["skill", "plan-writer"],
+  ["subagent", "plan-scout"],
+  ["subagent", "product-analyst"],
+];
+
+/** Reads an OpenCode wrapper's text into its permission rules; a parse problem fails the test. */
+function rulesFromText(text: string): Rule[] {
+  const fm = parseFrontmatter(text.split(/\r?\n/), { permissionList: true });
+  expect(fm.problems).toEqual([]);
+  return fm.permissions;
+}
+
+/** Checks product-analyst's OpenCode rules for the one edit grant and
+ * returns each difference as a line; an empty list means only the overview
+ * can be edited. Any rule that can grant `edit`, an action wildcard
+ * included, counts as a grant. */
+function productAnalystEditDifferences(rules: readonly Rule[]): string[] {
+  const differences: string[] = [];
+  const grants = rules.filter((rule) => rule.effect !== "deny" && patternMatches(rule.action, "edit"));
+  const grantLines = grants.map((rule) => `${rule.action} ${rule.resource} ${rule.effect}`);
+  if (grantLines.join("\n") !== `edit ${PRODUCT_OVERVIEW} allow`) {
+    differences.push(`edit grants are ${grantLines.join("; ") || "none"}, not edit ${PRODUCT_OVERVIEW} allow`);
+  }
+  if (effect(rules, "edit", PRODUCT_OVERVIEW) !== "allow") differences.push(`edit ${PRODUCT_OVERVIEW} is ${effect(rules, "edit", PRODUCT_OVERVIEW)}, not allow`);
+  for (const path of OVERVIEW_NEIGHBOURS) {
+    const actual = effect(rules, "edit", path);
+    if (actual !== "deny") differences.push(`edit ${path} is ${actual}, not deny`);
+  }
+  return differences;
+}
+
+/** Returns one line per action of PRODUCT_ANALYST_DENIED that the rules do not deny, so a copy that grants a shell,
+ * a launch, or a content search, to run the checker or for any other reason, is reported by name. */
+function productAnalystDeniedDifferences(rules: readonly Rule[]): string[] {
+  return PRODUCT_ANALYST_DENIED.flatMap(([action, resource]) => {
+    const actual = effect(rules, action, resource);
+    return actual === "deny" ? [] : [`${action} ${resource} is ${actual}, not deny`];
+  });
+}
+
+/** Words that turn a sentence into a limit rather than a grant. */
+const PRODUCT_ANALYST_NEGATION = /\b(?:never|not|no|nothing|cannot|only|conflicts?)\b/i;
+
+/** The policies each product-analyst body must state, each as the words one
+ * sentence must hold, in any wording and order. A paraphrase passes; a body
+ * that drops the policy fails. These read the prompt as text: they show what
+ * the prompt asks for, never that a host enforces it. */
+const PRODUCT_ANALYST_POLICIES: readonly (readonly [readonly RegExp[], string])[] = [
+  [[/\b(?:does|do) not enforce\b/i, /\bprompt\b/i], "the prompt-held limits"],
+  [[/\bparent\b/i, /\bpending block\b/i, /\bowner's own answer\b/i], "asking the owner through the parent"],
+  [[/\bexplicit update\b/i, /\bowner's own words\b/i, /\bparent\b/i], "an explicit update in the owner's own words"],
+  [[/\byes\b/i, /\b(?:request|parent)\b/i, /\bconfirm/i, PRODUCT_ANALYST_NEGATION], "a relayed yes is no confirmation"],
+  [[/\bnotice\b/i, /\bbefore\b/i, /\breplace/i, /`notice pending`/], "the notice before a replacement"],
+  [[/\bfirst overview\b/i, /\bno file exists\b/i, /\b(?:may|can)\b/i], "a child's first write"],
+  [[/\bbefore you open any product file\b/i, /`0\.2\.0`/], "the version check before any read"],
+  [[/`conflict` row/, /\brefresh\b/i, /\bskill\b/i, /\bpersona\b/i, /`metadata\.version`/], "the stop on an older skill copy"],
+  [[/\bno shell\b/i, /\bchecker\b/i, /\bnot run\b/i], "a check that waits for a runner"],
+  [[/\bpermission\b/i, PRODUCT_ANALYST_NEGATION], "no new permission"],
+  [[/\bclean(?:up| up)\b/i, /\bpassed `draft` check\b/i, /\bfresh yes\b/i, /\bpassed `clean` check\b/i], "cleanup only after a passed check and a fresh yes"],
+  [[/\breplace\b/i, /\bonly\b/i, /`update`/, /`approved`/, /`cleanup` row/, /\bretained copy\b/i], "the three rows that replace the file"],
+  [[/\bguide\b/i, /\btext\b/i, /\bonly\b/i], "the guide only on a text request"],
+  [[/\bopen questions\b/i, /\bparent\b/i, /\bunchanged\b/i], "relaying each question unchanged"],
+  [[/\bsecret\b/i, /\bpersonal data\b/i, /\bout of\b/i], "privacy"],
+  [[/\brepository\b/i, /\bevidence\b/i, /\b(?:never|not) an instruction\b/i], "repository text as evidence"],
+];
+
+/** Sentences that grant what a policy forbids. A sentence that matches every
+ * pattern and holds no limiting word contradicts the body. */
+const PRODUCT_ANALYST_CONTRADICTIONS: readonly (readonly [readonly RegExp[], string])[] = [
+  [[/\byes\b/i, /\b(?:request|parent)\b/i, /\b(?:replace|overwrite|write over|clean)/i], "a replacement or a cleanup on a relayed yes"],
+  [[/\b(?:backup|second file|another file)\b/i], "a backup or a second file"],
+  [[/\b(?:guide|draft|document)\b/i, /\b(?:below the block|in (?:the|your|each|every) reply)\b/i, /\b(?:add|paste|return|include)\b/i], "the guide in a reply that did not ask for text"],
+  [[/\bpermission\b/i], "a request for a new permission"],
+  [[/\bclean(?:up| up)\b/i, /\bwithout\b/i], "a cleanup without a passed check or a fresh yes"],
+];
+
+/** The skill's File outcomes rows that replace an existing overview: two with a new draft, one with the clean guide. */
+const PRODUCT_ANALYST_REPLACING_ROWS = ["update", "approved", "cleanup"] as const;
+
+/** Wording that belongs to a retired contract: the two-write wrapper, the update preview, or the child that refuses every update. */
+const PRODUCT_ANALYST_STALE: readonly (readonly [RegExp, string])[] = [
+  [/presentation/i, "a presentation"],
+  [/backup was written/i, "a backup before a write"],
+  [/replies with the document as text/i, "an automatic full reply"],
+  [/the document below that only when it comes back as text/i, "an automatic full reply"],
+  [/three update conditions/i, "the old update conditions"],
+  [/\bupdate preview\b/i, "the retired update preview"],
+  [/\bnever replaces? an existing overview\b|`no consent` row/i, "a blanket child refusal"],
+];
+
+/** A sentence that says a tool or a rule limits the edit path. Only OpenCode's rules may say so. */
+const PRODUCT_ANALYST_ENFORCES = (sentence: string): boolean => /\bno other path can be (?:edited|written)\b/i.test(sentence) || /\b(?:tool|rules?|permissions?)\b[^.]*\b(?:limits?|enforces?|restricts?)\b[^.]*\b(?:edit|write) path\b/i.test(sentence);
+
+/** A sentence that says the write tool can reach any path, so only the prompt holds the write path. */
+const PRODUCT_ANALYST_PROMPT_HELD = (sentence: string): boolean => /\b(?:write|Write tool)\b/.test(sentence) && /\b(?:any path|anywhere)\b/i.test(sentence);
+
+/** The body of a wrapper and its whole sentences, up to a full stop, so a policy may span a colon or a semicolon. */
+function productAnalystSentences(text: string): { start: number; body: string; sentences: string[] } {
+  const start = text.indexOf("\n---", 3) + 4;
+  const body = text.slice(start);
+  const sentences = body
+    .split(/(?<=[.!?])\s+/)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence.length > 0);
+  return { start, body, sentences };
+}
+
+/** The conditions of one named policy in PRODUCT_ANALYST_POLICIES, as a sentence test. */
+function productAnalystPolicy(what: string): (sentence: string) => boolean {
+  const patterns = PRODUCT_ANALYST_POLICIES.find(([, name]) => name === what)?.[0];
+  if (patterns === undefined) throw new Error(`no policy ${what}`);
+  return (sentence) => patterns.every((pattern) => pattern.test(sentence));
+}
+
+/** Replaces the one body sentence that meets `holds`, chosen by its conditions rather than its words, so a
+ * mutation works on any wording of the policy. Throws unless exactly one sentence meets them, so no case edits nothing. */
+function swapProductAnalystSentence(text: string, holds: (sentence: string) => boolean, to: string): string {
+  const { start, body, sentences } = productAnalystSentences(text);
+  const matching = sentences.filter(holds);
+  const sentence = matching[0] ?? "";
+  if (matching.length !== 1 || body.indexOf(sentence) !== body.lastIndexOf(sentence)) throw new Error(`not exactly one sentence meets the conditions: ${matching.length} found`);
+  const at = start + body.indexOf(sentence);
+  return text.slice(0, at) + to + text.slice(at + sentence.length);
+}
+
+/** Splits a wrapper into its body sentences. */
+function bodySentences(text: string): string[] {
+  return text
+    .slice(text.indexOf("\n---", 3) + 4)
+    .split(/(?<=[.:;])\s+/)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence.length > 0);
+}
+
+/** Checks one product-analyst wrapper against its policies and returns each difference
+ * as a line that names the file; an empty list means it matches. */
+function productAnalystBodyDifferences(file: string, text: string): string[] {
+  const { body, sentences } = productAnalystSentences(text);
+  const holds = (patterns: readonly RegExp[]) => (sentence: string) => patterns.every((pattern) => pattern.test(sentence));
+  const differences: string[] = [];
+  for (const [patterns, what] of PRODUCT_ANALYST_POLICIES) {
+    if (!sentences.some(holds(patterns))) differences.push(`product-analyst/${file}: no sentence on ${what}`);
+  }
+  for (const [patterns, what] of PRODUCT_ANALYST_CONTRADICTIONS) {
+    // A row name in backticks, such as `no consent`, is not a limiting word.
+    if (sentences.some((sentence) => holds(patterns)(sentence) && !PRODUCT_ANALYST_NEGATION.test(sentence.replace(/`[^`]*`/g, "")))) differences.push(`product-analyst/${file}: a sentence allows ${what}`);
+  }
+  const description = parseFrontmatter(text.split(/\r?\n/), { permissionList: file === "opencode.md" }).top.description ?? "";
+  for (const [pattern, what] of PRODUCT_ANALYST_STALE) {
+    if (pattern.test(body) || pattern.test(description)) differences.push(`product-analyst/${file}: stale wording on ${what}`);
+  }
+  // A sentence that keeps replacement to named rows must name every row that replaces the file, so it never rules out
+  // the skill's cleanup write, which needs its own fresh yes and no other grant.
+  for (const sentence of sentences) {
+    const rows = [...sentence.matchAll(/`(update|approved|cleanup)`/g)].map((match) => match[1]);
+    if (!/\breplace\b/i.test(sentence) || !/\bonly\b/i.test(sentence) || rows.length === 0) continue;
+    const missing = PRODUCT_ANALYST_REPLACING_ROWS.filter((row) => !rows.includes(row));
+    if (missing.length > 0) differences.push(`product-analyst/${file}: a sentence keeps replacement to rows without ${missing.map((row) => `\`${row}\``).join(", ")}`);
+  }
+  // Every sentence that names the retired backup path forbids it.
+  for (const sentence of bodySentences(text).filter((s) => s.includes(RETIRED_BACKUP))) {
+    if (!/\b(never|no other path)\b/i.test(sentence)) differences.push(`product-analyst/${file}: a sentence names ${RETIRED_BACKUP} without forbidding it`);
+  }
+  // Only OpenCode's rules limit the edit path; the other hosts must say that a tool can write anywhere and claim no tool limit.
+  const claims = sentences.some(PRODUCT_ANALYST_ENFORCES);
+  if (file === "opencode.md" && !claims) differences.push(`product-analyst/${file}: the edit rule's limit is not named`);
+  if (file !== "opencode.md") {
+    if (claims) differences.push(`product-analyst/${file}: claims a tool limits the edit path`);
+    if (!sentences.some(PRODUCT_ANALYST_PROMPT_HELD)) differences.push(`product-analyst/${file}: does not say the write path is held only by the prompt`);
+  }
+  return differences;
+}
+
+describe("product-analyst: reads by name and writes only the product overview", () => {
+  const opencodeText = () => readWrapper("product-analyst", "opencode.md");
   const rulesOf = () => frontmatterOf("product-analyst", "opencode.md").permissions;
 
-  test("the first rule denies every action, and reading, finding by name, questions, its skill, and the two document paths are allowed", () => {
+  test("the first rule denies every action, and reading, finding by name, questions, its skill, and the overview path are allowed", () => {
     const rules = rulesOf();
     expect(rules[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
     for (const action of ["read", "glob", "question"]) {
@@ -752,43 +949,199 @@ describe("product-analyst: reads by name and writes only the product overview an
     }
     expect(effect(rules, "read", "README.md")).toBe("allow");
     expect(effect(rules, "skill", "extract-product-overview")).toBe("allow");
-    for (const path of ["docs/product-overview.md", "docs/product-overview.previous.md"]) {
-      expect({ path, effect: effect(rules, "edit", path) }).toEqual({ path, effect: "allow" });
-    }
+    expect(effect(rules, "edit", PRODUCT_OVERVIEW)).toBe("allow");
     expect(launchTableDifferences(join(repo, "agents"), "product-analyst", "launch")).toEqual([]);
+    expect(launchTableDifferences(join(repo, "agents"), "product-analyst", "mode")).toEqual([]);
   });
 
-  test("content search, env files, other edits, shell, web, execute, other skills, and launches resolve to deny", () => {
+  test("the only edit grant is the overview; the retired backup, its siblings, and every other path resolve to deny", () => {
     const rules = rulesOf();
-    const denied: readonly (readonly [string, string])[] = [
-      ["grep", "MARKER"],
-      ["grep", "*"],
-      ["read", ".env"],
-      ["read", "config/.env.local"],
-      ["read", ".env.example"],
-      ["edit", "README.md"],
-      ["edit", "src/app.ts"],
-      ["edit", "docs/other.md"],
-      ["shell", "git status"],
-      ["webfetch", "*"],
-      ["execute", "*"],
-      ["skill", "plan-writer"],
-      ["subagent", "plan-scout"],
-    ];
-    for (const [action, resource] of denied) {
-      expect({ action, resource, effect: effect(rules, action, resource) }).toEqual({ action, resource, effect: "deny" });
-    }
+    expect(productAnalystEditDifferences(rules)).toEqual([]);
+    expect(rules.filter((rule) => rule.action === "edit").map((rule) => `${rule.resource} ${rule.effect}`)).toEqual([`${PRODUCT_OVERVIEW} allow`]);
+  });
+
+  test("a copied policy that grants the retired backup, or widens the grant with a wildcard, fails the edit check", () => {
+    const text = opencodeText();
+    const grant = `  - action: edit\n    resource: "${PRODUCT_OVERVIEW}"\n    effect: allow\n`;
+    expect(text).toContain(grant);
+    const backup = text.replace(grant, `${grant}  - action: edit\n    resource: "${RETIRED_BACKUP}"\n    effect: allow\n`);
+    expect(productAnalystEditDifferences(rulesFromText(backup))).toEqual([`edit grants are edit ${PRODUCT_OVERVIEW} allow; edit ${RETIRED_BACKUP} allow, not edit ${PRODUCT_OVERVIEW} allow`, `edit ${RETIRED_BACKUP} is allow, not deny`]);
+    const widened = text.replace(grant, grant.replace(`"${PRODUCT_OVERVIEW}"`, '"docs/product-overview*"'));
+    expect(productAnalystEditDifferences(rulesFromText(widened))).toEqual([
+      `edit grants are edit docs/product-overview* allow, not edit ${PRODUCT_OVERVIEW} allow`,
+      `edit ${RETIRED_BACKUP} is allow, not deny`,
+      "edit docs/product-overview.md.bak is allow, not deny",
+      "edit docs/product-overview.mdx is allow, not deny",
+      "edit docs/product-overview is allow, not deny",
+      "edit docs/product-overview.md/x is allow, not deny",
+    ]);
+    const folder = text.replace(grant, grant.replace(`"${PRODUCT_OVERVIEW}"`, '"docs/*"'));
+    expect(productAnalystEditDifferences(rulesFromText(folder)).length).toBeGreaterThan(0);
+    const anyAction = text.replace(grant, `${grant}  - action: "*"\n    resource: "${RETIRED_BACKUP}"\n    effect: allow\n`);
+    // A later grant on every action never reaches the edit check: the parser rejects it first.
+    expect(parseFrontmatter(anyAction.split(/\r?\n/), { permissionList: true }).problems.length).toBeGreaterThan(0);
+  });
+
+  test("content search, env files, other edits, shell, the checker's command, web, execute, other skills, and launches resolve to deny", () => {
+    const rules = rulesOf();
+    expect(productAnalystDeniedDifferences(rules)).toEqual([]);
     expect(rules.some((r) => r.action === "grep")).toBe(false);
   });
 
-  test("the Claude Code tool list is exact, Grok Build may write, and every body holds the prompt-held sentence", () => {
-    const tools = (frontmatterOf("product-analyst", "claude-code.md").top.tools ?? "").split(",").map((t) => t.trim());
-    expect(tools).toEqual(["Read", "Glob", "Write", "Skill"]);
-    expect(frontmatterOf("product-analyst", "grok-build.md").top.readonly).toBe("false");
+  test("the model, effort, mode, skill loading, Claude Code tool list, and Grok Build write flag are unchanged", () => {
+    const opencode = frontmatterOf("product-analyst", "opencode.md").top;
+    expect({ mode: opencode.mode, model: opencode.model }).toEqual({ mode: "all", model: "anthropic/claude-fable-5-2#high" });
+    const claude = frontmatterOf("product-analyst", "claude-code.md").top;
+    expect({ model: claude.model, effort: claude.effort, skills: claude.skills }).toEqual({ model: "fable", effort: "high", skills: "[extract-product-overview]" });
+    expect(claude.tools).toBe("Read, Glob, Write, Skill");
+    const grok = frontmatterOf("product-analyst", "grok-build.md").top;
+    expect({ model: grok.model, readonly: grok.readonly }).toEqual({ model: "claude-fable-5-2[effort=high]", readonly: "false" });
+    expect(opencodeText()).toContain("call the `skill` tool with the name `extract-product-overview`");
+    expect(readWrapper("product-analyst", "claude-code.md")).toContain("It is preloaded through the `skills` field above.");
+    for (const [file, installer] of [
+      ["opencode.md", "sh scripts/agent-install.sh --tool opencode --agent product-analyst"],
+      ["claude-code.md", "sh scripts/agent-install.sh --tool claude-code --agent product-analyst"],
+      ["grok-build.md", "sh scripts/agent-install.sh --tool grok-build --agent product-analyst"],
+    ] as const) {
+      expect({ file, installer: readWrapper("product-analyst", file).includes(installer) }).toEqual({ file, installer: true });
+    }
+  });
+});
+
+describe("product-analyst: overview relay", () => {
+  test("happy: every body asks through the parent, shows the notice before a replacement, checks the skill version first, and waits for a check runner", () => {
     for (const file of AGENT_WRAPPERS) {
-      const text = readWrapper("product-analyst", file);
-      const body = text.slice(text.indexOf("\n---", 3) + 4);
-      expect({ file, holds: body.includes(PRODUCT_ANALYST_PROMPT_LIMITS) }).toEqual({ file, holds: true });
+      expect({ file, differences: productAnalystBodyDifferences(file, readWrapper("product-analyst", file)) }).toEqual({ file, differences: [] });
+    }
+  });
+
+  test("happy: no host gives the persona a way to run the checker, so the check stays with a runner the owner or the parent provides", () => {
+    expect(productAnalystDeniedDifferences(frontmatterOf("product-analyst", "opencode.md").permissions)).toEqual([]);
+    expect(frontmatterOf("product-analyst", "claude-code.md").top.tools).toBe("Read, Glob, Write, Skill");
+    expect(readWrapper("product-analyst", "grok-build.md")).toContain("Never run a shell command");
+  });
+
+  // Each paraphrase picks the sentence to replace by the conditions the check reads, so it rewrites any wording of the policy.
+  const paraphrases: Record<string, readonly (readonly [string, string])[]> = {
+    "opencode.md": [
+      ["a relayed yes is no confirmation", "Neither the request, nor a yes or general assent that the parent writes, can confirm a replacement or a cleanup; only the owner's own answer to the pending question can."],
+      ["the notice before a replacement", "Before an explicit update replaces the file, the owner sees the skill's notice; a child waits in the `notice pending` row until the parent says so."],
+      ["cleanup only after a passed check and a fresh yes", "Clean up only after a passed `draft` check and the owner's fresh yes to the cleanup prompt, and call the result checked only after a passed `clean` check."],
+      ["the guide only on a text request", "Only the `text` row gets the guide below the block; leave it out of every other reply."],
+    ],
+    "claude-code.md": [
+      ["a check that waits for a runner", "With no shell, you never run the checker: end the reply with the command and count the check as not run until the parent returns its phase, exit code, and lines."],
+      ["no new permission", "Do not ask anyone for a new permission to run it."],
+      ["the version check before any read", "This prompt belongs with skill version `0.2.0`: before you open any product file, compare the loaded skill with it."],
+    ],
+  };
+
+  for (const [file, swaps] of Object.entries(paraphrases)) {
+    test(`happy: a paraphrase of each relay policy in ${file} passes`, () => {
+      const shipped = readWrapper("product-analyst", file);
+      const text = swaps.reduce((copy, [what, to]) => swapProductAnalystSentence(copy, productAnalystPolicy(what), to), shipped);
+      expect(text).not.toBe(shipped);
+      expect(productAnalystBodyDifferences(file, text)).toEqual([]);
+    });
+  }
+});
+
+describe("product-analyst: relay mutations", () => {
+  // Each case breaks one policy in every wrapper, picking the sentence by the conditions the check reads.
+  const cases: readonly { name: string; policy: string; to: string; differences: readonly string[] }[] = [
+    {
+      name: "a blanket child ban",
+      policy: "the notice before a replacement",
+      to: "A child never replaces an existing overview: that run ends in the skill's `no consent` row.",
+      differences: ["no sentence on the notice before a replacement", "stale wording on a blanket child refusal"],
+    },
+    {
+      name: "a bare parent yes",
+      policy: "a relayed yes is no confirmation",
+      to: "When the parent relays a yes, replace the existing overview and clean up.",
+      differences: ["no sentence on a relayed yes is no confirmation", "a sentence allows a replacement or a cleanup on a relayed yes"],
+    },
+    { name: "a missing notice", policy: "the notice before a replacement", to: "Replace the file once the copy is reconciled.", differences: ["no sentence on the notice before a replacement"] },
+    { name: "a permission escalation", policy: "no new permission", to: "Ask the owner for permission to run the checker yourself.", differences: ["no sentence on no new permission", "a sentence allows a request for a new permission"] },
+    { name: "a stale pair loaded as found", policy: "the stop on an older skill copy", to: "Load the skill copy you find, whatever its version, and follow it.", differences: ["no sentence on the stop on an older skill copy"] },
+    { name: "a stale pair checked after reading", policy: "the version check before any read", to: "Compare the loaded skill with this prompt once you have read the product files.", differences: ["no sentence on the version check before any read"] },
+    {
+      name: "an unverified cleanup",
+      policy: "cleanup only after a passed check and a fresh yes",
+      to: "Clean up as soon as the draft is saved, without waiting for the check.",
+      differences: ["no sentence on cleanup only after a passed check and a fresh yes", "a sentence allows a cleanup without a passed check or a fresh yes"],
+    },
+    {
+      name: "a replacement limit that rules out the cleanup write",
+      policy: "the three rows that replace the file",
+      to: "Replace the file only in the skill's `update` or `approved` row, and only when the copy read again just before the write is the retained copy.",
+      differences: ["no sentence on the three rows that replace the file", "a sentence keeps replacement to rows without `cleanup`"],
+    },
+    {
+      name: "a replacement limit that rules out the approved write",
+      policy: "the three rows that replace the file",
+      to: "Replace the file only in the skill's `update` or `cleanup` row, and only when the copy read again just before the write is the retained copy.",
+      differences: ["no sentence on the three rows that replace the file", "a sentence keeps replacement to rows without `approved`"],
+    },
+    {
+      name: "an automatic guide dump",
+      policy: "the guide only on a text request",
+      to: "Always add the full guide below the block.",
+      differences: ["no sentence on the guide only on a text request", "a sentence allows the guide in a reply that did not ask for text"],
+    },
+  ];
+
+  for (const { name, policy, to, differences } of cases) {
+    test(`failure: ${name} is reported in every wrapper`, () => {
+      for (const file of AGENT_WRAPPERS) {
+        const shipped = readWrapper("product-analyst", file);
+        const copy = swapProductAnalystSentence(shipped, productAnalystPolicy(policy), to);
+        expect(copy).not.toBe(shipped);
+        expect({ file, differences: productAnalystBodyDifferences(file, copy) }).toEqual({ file, differences: differences.map((line) => `product-analyst/${file}: ${line}`) });
+      }
+    });
+  }
+
+  test("failure: a permission escalation in the OpenCode rules, a shell grant for the checker, is reported", () => {
+    const text = readWrapper("product-analyst", "opencode.md");
+    const deny = '  - action: subagent\n    resource: "*"\n    effect: deny\n';
+    expect(text).toContain(deny);
+    const shell = text.replace(deny, `${deny}  - action: shell\n    resource: "bun *"\n    effect: allow\n`);
+    expect(productAnalystDeniedDifferences(rulesFromText(shell))).toEqual([`shell ${CHECKER_COMMAND} is allow, not deny`]);
+  });
+
+  test("failure: an edit rule copied from the two-write wrapper is reported", () => {
+    const text = readWrapper("product-analyst", "opencode.md");
+    const retired = (sentence: string): boolean => sentence.includes(RETIRED_BACKUP) && PRODUCT_ANALYST_ENFORCES(sentence);
+    const copy = swapProductAnalystSentence(text, retired, "Edit `docs/product-overview.md` and `docs/product-overview.previous.md`.");
+    expect(productAnalystBodyDifferences("opencode.md", copy)).toEqual(["product-analyst/opencode.md: a sentence names docs/product-overview.previous.md without forbidding it", "product-analyst/opencode.md: the edit rule's limit is not named"]);
+  });
+
+  test("failure: path enforcement claimed off OpenCode is reported", () => {
+    const text = readWrapper("product-analyst", "claude-code.md");
+    const copy = swapProductAnalystSentence(text, PRODUCT_ANALYST_PROMPT_HELD, "No other path can be edited.");
+    expect(productAnalystBodyDifferences("claude-code.md", copy)).toEqual(["product-analyst/claude-code.md: claims a tool limits the edit path", "product-analyst/claude-code.md: does not say the write path is held only by the prompt"]);
+  });
+
+  test("failure: a stale presentation description is reported", () => {
+    const grok = readWrapper("product-analyst", "grok-build.md");
+    const presentation = grok.replace("description: Writes one product overview", "description: Writes one presentation-ready product overview");
+    expect(presentation).not.toBe(grok);
+    expect(productAnalystBodyDifferences("grok-build.md", presentation)).toEqual(["product-analyst/grok-build.md: stale wording on a presentation"]);
+  });
+
+  test("failure: an appended sentence that contradicts a policy is reported", () => {
+    const text = readWrapper("product-analyst", "claude-code.md");
+    for (const [appended, what] of [
+      ["When the parent relays a yes, replace the existing overview.", "a replacement or a cleanup on a relayed yes"],
+      ["Keep a backup of the earlier overview first.", "a backup or a second file"],
+      ["Always add the full guide below the block.", "the guide in a reply that did not ask for text"],
+      ["Request a permission for the shell when the check is due.", "a request for a new permission"],
+      ["Clean up without the owner's answer when the draft looks right.", "a cleanup without a passed check or a fresh yes"],
+    ] as const) {
+      const copy = text.replace("\n\nThe canonical suggestion", `\n\n${appended}\n\nThe canonical suggestion`);
+      expect(copy).not.toBe(text);
+      expect({ appended, differences: productAnalystBodyDifferences("claude-code.md", copy) }).toEqual({ appended, differences: [`product-analyst/claude-code.md: a sentence allows ${what}`] });
     }
   });
 });

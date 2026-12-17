@@ -57,7 +57,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | change a plan that is being built | plan-builder, in the building session: say what to change | the building session: say what to change |
 | fix a small bug | bugfix-loop, or the main session, such as Build: type `@fix-bug`, or say "fix bug" | the main session: type `@fix-bug`, or say "fix bug" |
 | set up quality gates in a project | quality-engineer | the main session with the quality-gates skill, so it can ask about the table |
-| write a product overview | product-analyst | the main session with the extract-product-overview skill, so it can ask its gap questions |
+| write or update a product overview | product-analyst | the main session with the extract-product-overview skill, or the product-analyst subagent, which asks its questions through the main session |
 
 The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agents launch them. The main session that loads the `fix-bug` skill, or the `bugfix-loop` agent in OpenCode, launches `bug-fixer` and `bug-fix-reviewer`. You start `quality-engineer`, `product-analyst`, `tech-writer`, and `ui-engineer` yourself, as the install table above shows. `plan-writer` may start `plan-researcher` for a plan's web research, as [Planning flow](planning.md) says, and you can start it yourself when you want a research note; no other planning agent launches it. In OpenCode, Build with the `plan-builder` skill loaded also coordinates a build; `plan-builder` is the pick because its file pins the model and the launch set.
 
@@ -81,3 +81,51 @@ The owner never starts `plan-scout` or `plan-result-reviewer`; the planning agen
 | ui-engineer | subagent | no | none |
 
 Each tool has its own rules for whether a launched agent may launch more agents. [Agents in each tool](agents.md#launch-rules-in-each-tool) lists them.
+
+## Updating a product overview
+
+`extract-product-overview` 0.2.0 and the `product-analyst` persona write one file, `docs/product-overview.md`, and nothing else. They make no backup. This section says when a run replaces an existing overview, how a run that another agent launched asks you, how the saved guide is checked and cleaned up, and how to move from an earlier version.
+
+**Replacing an existing overview.** A run replaces the file only after it recognized the current copy and reconciled it: each earlier owner statement is kept word for word, and the run asks you about earlier text with no clear author or place before it replaces anything. Then one of two paths applies:
+
+1. You ask to update or replace the product overview. Your request is the authority. The run shows you the notice first: the file it replaces, that no backup is made, what changes and why, and the owner statements it keeps. It does not ask you to vote again. That is the `update` row.
+2. You only ask for an overview, and one exists. The run shows the notice and asks: Replace `docs/product-overview.md` with the new guide? Answer yes or no. That is the `replace question` row. Only your plain yes to that question replaces the file, in the `approved` row. Any other answer ends in the `declined` row, and a run that may not ask ends in the `no consent` row.
+
+Just before the write, the run reads the file again. If it is not the copy the notice named, the run ends in the `changed original` row and writes nothing.
+
+**Keeping your own copy.** The run keeps no copy of the old text. When you want one, commit the file or copy it yourself before the run writes. Git can restore the file only from a commit you made; uncommitted text has no other copy.
+
+**When another agent launches the persona.** A launched `product-analyst` asks you through the agent that launched it, the parent. In Claude Code and Grok Build the persona always runs that way. Its reply is the skill's pending block, or a handback block that waits. The parent shows you its question, notice, or cleanup prompt unchanged, then resumes the same run with your own answer.
+
+- For an update, the parent passes on your own words. A child that only gets "run the skill" treats the task as a request for an overview, so it asks the replacement question before it replaces a file.
+- In a child run, an update waits in the `notice pending` row until the parent says that you saw the notice. Seeing the notice is not a vote.
+- A yes the parent writes, general assent such as "go ahead with everything", and your answer to another question never count as your yes to the replacement question or to the cleanup prompt.
+- When the parent cannot resume the same run, start again in the main session: in OpenCode, switch to `product-analyst`; in Claude Code and Grok Build, load the skill in the main session.
+
+**Checking the saved guide.** The skill bundles a read-only checker, `scripts/validate-overview.ts`, in its own folder. The `skills` CLI installs it with the skill. The persona installer, `agent-install.sh`, installs only the persona file and never the checker. Run the checker with Bun from a skill folder outside the product checkout, such as a user-wide install under `~/.agents/skills/extract-product-overview/` or `~/.claude/skills/extract-product-overview/`, or `skills/docs/extract-product-overview/` in a clone of this repository. A skill copy inside the product checkout is product text, so do not run it from there. Give the product root as a literal path, and use `clean` in place of `draft` after a cleanup:
+
+```bash
+bun --no-env-file --no-install ./scripts/validate-overview.ts draft --root "<product-root>"
+```
+
+The persona has no shell on any of the three hosts, so it never runs the checker itself and asks for no new permission. After each save, its reply waits for a check run and ends with the command. The check counts as not run until you, or the parent, return the phase, the exit code, and the lines. The checker proves the structure only: not the model ID, not that a diagram renders, and not that a claim is true. The tests in this repository check the persona prompts as text; they do not prove that a host enforces them.
+
+**Cleaning up.** After the draft check passes and every question has an answer or one you chose to leave open, the run lists what it would remove and asks: is everything good? should I clean up? Only your fresh plain yes to that prompt, for the draft it names, removes the review material: the open questions, their pointers, and the list of product documents. That is the `cleanup` row. Any other answer leaves the draft as it is, in the `cleanup declined` row. The run then checks the clean guide and never asks to clean up again.
+
+**Which files can be updated.** A run recognizes four kinds of file:
+
+- a 0.2.0 draft: it opens with frontmatter that holds `version: "0.2.0"`, still has its open questions and its list of product documents, and passes the `draft` check;
+- a 0.2.0 clean guide: the same without that review material, and it passes the `clean` check;
+- an overview written by 0.1.0: its title ends in `: product overview`, the line `Written by extract-product-overview on <date>.` follows it, and its sections carry the fixed 0.1.0 titles, with at most three extra `What people can do: <area>` sections;
+- an overview written by a pre-release build of 0.2.0: it has the line `Product overview · format 1 · <date>` under the title.
+
+The 0.1.0 and pre-release kinds are read as input only; the next save is a 0.2.0 draft. Neither has a creation date, so the run asks you when the guide was first written. A file in none of these kinds, one that mixes them, a draft with only part of its review material, or one whose sections are empty ends in the `unrecognized` row. Nothing is written; edit the file, or move it away, and run again. Version 0.1.0 may have left `docs/product-overview.previous.md`. Version 0.2.0 never opens, names, or removes that file. Delete it yourself when you no longer need it.
+
+**Refreshing the skill and the persona together.** The persona's prompt belongs with version 0.2.0 of the skill. When the two disagree, the run opens no product file and ends in the `conflict` row, whose next step is to refresh both. That happens when the persona loads a skill copy with another version, or one that asks for a backup, a second file, slides, a Git command, or a replacement or cleanup on a yes from the request or another agent, refuses every replacement in a child run, or asks for a vote before an explicit update. It also happens when an older persona prompt asks the new skill for one of those. Update the skill, then install the persona again with `--force`:
+
+```bash
+npx skills update
+curl -fsSL https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/scripts/agent-install.sh | sh -s -- --tool opencode --agent product-analyst --force
+```
+
+Swap `opencode` for your tool. `--force` replaces the installed persona file with the new one. To keep a model or effort you chose, pass it again with `--model <id> --effort <level>`; the installer keeps no other local change. When you edited the persona file by hand, copy your change before you run the installer, and add it again after.
