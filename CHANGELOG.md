@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-18
+
 ### Added
 
 - `idea-research` 0.1.0, a new `research` skill. It checks whether an idea meets a real need and writes one note: each idea answer restates the hypothesis, who has the problem, and their workaround today, then keeps For, Against, Pain versus payment, Unknown, and a low-cost Next test apart. It searches for evidence against the idea as carefully as for it, never invents contrary evidence, treats one person's account as an anecdote, and never takes a painful workaround as proof that people will pay. It installs and runs on its own, with no model hint.
