@@ -25,7 +25,7 @@
  *   LAYOUT              A SKILL.md under skills/ is not at exactly
  *                       skills/<category>/<skill-name>/SKILL.md, or its category
  *                       directory is not review | ai-health | docs | engineering |
- *                       planning | workflow.
+ *                       planning | research | workflow.
  *   FRONTMATTER         Frontmatter is missing or malformed: no `---` on line 1,
  *                       no closing `---`, an unparsable line, a duplicate key, a
  *                       missing required key (`name`, `description`, `license`,
@@ -76,9 +76,12 @@
  *                       persona folder is missing one of claude-code.md,
  *                       opencode.md, or grok-build.md, a wrapper is blank or has
  *                       malformed frontmatter, claude-code.md / grok-build.md
- *                       `name` is not the persona folder name, or a skill that
- *                       pins a model has a persona file with no `model` line.
- *                       A persona for a skill with no hint may omit `model`.
+ *                       `name` is not the persona folder name, or the sidecar
+ *                       is missing, empty or has a blank or duplicate entry.
+ *                       List one selectable skill per line.
+ *                       Each name must match a skill directory and appear as
+ *                       a whole word in each body. If any listed skill has a
+ *                       model hint, every wrapper must set `model`.
  *                       A leftover skills/<category>/<skill>/agents/ directory
  *                       fails too. In an OpenCode `permissions` list, the
  *                       quoted wildcard action `"*"` is allowed only in the
@@ -97,7 +100,7 @@
 import { type Dirent, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-export const CATEGORIES = ["review", "ai-health", "docs", "engineering", "planning", "workflow"] as const;
+export const CATEGORIES = ["review", "ai-health", "docs", "engineering", "planning", "research", "workflow"] as const;
 
 export const FOOTER = "© Sillybit — https://github.com/Sillybit-io/silly-skills — CC BY-ND 4.0. Attribution required; do not republish modified versions without written approval.";
 
@@ -798,6 +801,29 @@ function frontmatterBody(text: string): string {
   return text;
 }
 
+/** Keep valid bindings even when another line needs fixing. */
+function personaSkills(root: string, file: string, skillDirs: Set<string>, errors: Finding[]): Set<string> {
+  const text = readTextFile(join(root, file));
+  const names = new Set<string>();
+  const report = (line: number, message: string) => {
+    errors.push({ code: "AGENT_WRAPPERS", file, line, message });
+  };
+  if (!text) {
+    report(1, text === null ? "skill sidecar is missing or unreadable" : "skill sidecar is empty");
+    return names;
+  }
+  const lines = text.split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  for (const [index, raw] of lines.entries()) {
+    const name = raw.replace(/^[ \t]+|[ \t]+$/g, "");
+    if (!name) report(index + 1, "blank skill sidecar entry");
+    else if (!skillDirs.has(name)) report(index + 1, `skill sidecar names '${name}', which is not a skill directory`);
+    else if (names.has(name)) report(index + 1, `duplicate skill sidecar entry '${name}'`);
+    else names.add(name);
+  }
+  return names;
+}
+
 /**
  * Persona folders live at agents/<persona>/, not inside a skill. A skill that
  * declares metadata.suggested-model is named by at least one sidecar. A leftover
@@ -832,7 +858,7 @@ function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { n
     personas = [];
   }
 
-  const skillToPersonas = new Map<string, string[]>();
+  const boundSkills = new Set<string>();
 
   for (const persona of personas) {
     if (!NAME_RE.test(persona) || persona.length > 64) {
@@ -844,28 +870,9 @@ function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { n
       });
     }
 
-    const skillRel = `agents/${persona}/skill`;
-    const skillText = readTextFile(join(root, skillRel));
-    const skillName = skillText?.trim() ?? "";
-    if (skillText === null || skillName === "" || skillName.split(/\r?\n/).length !== 1) {
-      errors.push({
-        code: "AGENT_WRAPPERS",
-        file: skillRel,
-        line: 1,
-        message: "skill sidecar must be one line naming an existing skill directory",
-      });
-    } else if (!skillDirs.has(skillName)) {
-      errors.push({
-        code: "AGENT_WRAPPERS",
-        file: skillRel,
-        line: 1,
-        message: `skill sidecar names '${skillName}', which is not a skill directory`,
-      });
-    } else {
-      const list = skillToPersonas.get(skillName) ?? [];
-      list.push(persona);
-      skillToPersonas.set(skillName, list);
-    }
+    const names = personaSkills(root, `agents/${persona}/skill`, skillDirs, errors);
+    for (const name of names) boundSkills.add(name);
+    const hinted = modelSkills.filter((skill) => names.has(skill.name)).map((skill) => skill.name);
 
     for (const wrapper of AGENT_WRAPPERS) {
       const rel = `agents/${persona}/${wrapper}`;
@@ -903,13 +910,12 @@ function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { n
           message: `${wrapper} is missing required frontmatter key 'description'`,
         });
       }
-      const skillPinsModel = modelSkills.some((skill) => skill.name === skillName);
-      if (skillPinsModel && !("model" in wrapperFm.top)) {
+      if (hinted.length && !wrapperFm.top.model?.trim()) {
         errors.push({
           code: "AGENT_WRAPPERS",
           file: rel,
           line: 1,
-          message: `${wrapper} must set 'model' because '${skillName}' sets metadata.suggested-model`,
+          message: `${wrapper} must set 'model' for skills with metadata.suggested-model: ${hinted.join(", ")}`,
         });
       }
       if (wrapper !== "opencode.md" && wrapperFm.top.name !== persona) {
@@ -955,7 +961,9 @@ function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { n
           message: "grok-build.md 'readonly' must be true or false",
         });
       }
-      if (skillName !== "" && skillDirs.has(skillName) && !containsToken(frontmatterBody(text), skillName)) {
+      const body = frontmatterBody(text);
+      for (const skillName of names) {
+        if (containsToken(body, skillName)) continue;
         errors.push({
           code: "AGENT_WRAPPERS",
           file: rel,
@@ -967,8 +975,7 @@ function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { n
   }
 
   for (const skill of modelSkills) {
-    const owners = skillToPersonas.get(skill.name) ?? [];
-    if (owners.length > 0) continue;
+    if (boundSkills.has(skill.name)) continue;
     errors.push({
       code: "AGENT_WRAPPERS",
       file: skill.file,

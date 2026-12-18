@@ -1085,6 +1085,20 @@ const KEYS = ["created-date", "updated-date", "updated-by-model", "version"] as 
 const COMMANDS = ['bun --no-env-file --no-install ./scripts/validate-overview.ts draft --root "<product-root>"', 'bun --no-env-file --no-install ./scripts/validate-overview.ts clean --root "<product-root>"'] as const;
 const PROMPT = "is everything good? should I clean up?";
 
+/** The first overview entry's version from Unreleased on, since a release
+ * moves Unreleased into a dated section. */
+function newestOverviewEntry(changelog: string): string | null {
+  const start = changelog.indexOf("## [Unreleased]");
+  const from = start === -1 ? changelog : changelog.slice(start);
+  return /^- `extract-product-overview` (\d+\.\d+\.\d+)/m.exec(from)?.[1] ?? null;
+}
+
+/** A changelog with these Unreleased entries, then one dated section per release. */
+function changelogOf(unreleased: readonly string[], releases: readonly (readonly [string, readonly string[]])[]): string {
+  const sections = [["## [Unreleased]", unreleased] as const, ...releases.map(([version, entries]) => [`## [${version}] - 2026-12-17`, entries] as const)];
+  return ["# Changelog", "", ...sections.flatMap(([heading, entries]) => [heading, "", ...(entries.length > 0 ? ["### Changed", "", ...entries, ""] : [])])].join("\n");
+}
+
 /** The lines under the heading `title` of `level`, up to the next heading of that level or higher outside a code block. */
 function part(text: string, title: string, level: number): string {
   const lines = text.split("\n");
@@ -1199,8 +1213,28 @@ describe("validate-overview: the skill's guide template", () => {
     expect(VERSION).toBe(SHIPPED);
     expect(templateOf(SKILL)).toContain(`version: "${SHIPPED}"`);
     expect(part(ONBOARDING, "Metadata", 3)).toContain(`\`version\` is \`"${SHIPPED}"\``);
-    const unreleased = part(CHANGELOG, "[Unreleased]", 2);
-    expect([...unreleased.matchAll(/`extract-product-overview` (\d+\.\d+\.\d+)/g)].map((match) => match[1])).toEqual([SHIPPED]);
+    expect(newestOverviewEntry(CHANGELOG)).toBe(SHIPPED);
+  });
+
+  test(`happy: the newest overview entry is ${SHIPPED} whether it waits under Unreleased or a release moved it under a dated section`, () => {
+    const unreleased = changelogOf(["- `technical-research` 1.0.0, a rename.", `- \`extract-product-overview\` ${SHIPPED}, a guide.`], [["1.9.0", ["- `extract-product-overview` 0.1.0, slides."]]]);
+    expect(newestOverviewEntry(unreleased)).toBe(SHIPPED);
+    const released = changelogOf(
+      ["- `technical-research` 1.0.0, a rename.", "- `skill-writer` 0.6.0, a new category."],
+      [
+        ["1.10.0", [`- \`extract-product-overview\` ${SHIPPED}, a guide.`]],
+        ["1.9.0", ["- `extract-product-overview` 0.1.0, slides."]],
+      ],
+    );
+    expect(newestOverviewEntry(released)).toBe(SHIPPED);
+  });
+
+  test("failure: a changelog with no overview entry, or a newer one above the shipped entry, does not agree", () => {
+    const missing = changelogOf(["- `technical-research` 1.0.0, a rename."], [["1.10.0", ["- `product-analyst` persona for `extract-product-overview`, on all three hosts."]]]);
+    expect(newestOverviewEntry(missing)).toBeNull();
+    const newer = changelogOf(["- `extract-product-overview` 1.0.0, a later change."], [["1.10.0", [`- \`extract-product-overview\` ${SHIPPED}, a guide.`]]]);
+    expect(newestOverviewEntry(newer)).toBe("1.0.0");
+    expect(newestOverviewEntry(newer)).not.toBe(SHIPPED);
   });
 
   test("happy: the description and the body stay within the skill-writer limits", () => {

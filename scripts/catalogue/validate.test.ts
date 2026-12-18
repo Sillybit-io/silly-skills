@@ -150,6 +150,87 @@ function codes(findings: { code: string }[]): string[] {
   return findings.map((finding) => finding.code);
 }
 
+describe("persona skill lists", () => {
+  const file = "agents/researcher/skill";
+  const list = "demand\nprotocol\nlayout\n";
+
+  function fixture(hinted = true, mode: AgentWrapperMode = "all-valid") {
+    const root = newRoot();
+    writeSkill(root, "research", "demand");
+    writeSkill(root, "research", "protocol", hinted ? { suggestedModel: "anthropic/claude-sonnet-5-5" } : {});
+    writeSkill(root, "research", "layout");
+    writeAgentWrappers(root, "research", "researcher", mode, "demand, protocol or layout");
+    const path = join(root, file);
+    writeFileSync(path, list);
+    return { root, path };
+  }
+
+  test("LF, CRLF and optional final newline preserve one persona with a middle hint", () => {
+    const { root, path } = fixture();
+    for (const text of [list, list.trimEnd(), " demand \r\n\tprotocol\t\r\nlayout\r\n"]) {
+      writeFileSync(path, text);
+      expect(validate(root)).toMatchObject({ errors: [], skillCount: 3, agentCount: 1 });
+    }
+    writeAgentWrappers(root, "research", "specialist", "all-valid", "protocol");
+    expect(validate(root)).toMatchObject({ errors: [], agentCount: 2 });
+  });
+
+  test("without hints no model is required; one middle hint requires all three pins", () => {
+    const { root } = fixture(false, "no-model");
+    expect(validate(root).errors).toEqual([]);
+    writeSkill(root, "research", "protocol", { suggestedModel: "anthropic/claude-sonnet-5-5" });
+    const errors = validate(root).errors;
+    expect(errors.map((error) => error.file).sort()).toEqual(catalogue.AGENT_WRAPPERS.map((name) => `agents/researcher/${name}`).sort());
+    for (const error of errors) expect(error.message).toMatch(/must set 'model'.*protocol/);
+    writeAgentWrappers(root, "research", "researcher", "all-valid", "demand, protocol or layout");
+    writeFileSync(join(root, file), list);
+    expect(validate(root).errors).toEqual([]);
+  });
+
+  test("missing, empty, blank, duplicate and unknown entries report their line; repairs clear the findings", () => {
+    const { root, path } = fixture();
+    const cases = [
+      [null, 1, "missing"],
+      ["", 1, "empty"],
+      [`\n${list}`, 1, "blank"],
+      ["demand\r\n \t\r\nprotocol\r\nlayout", 2, "blank"],
+      [`${list}\n`, 4, "blank"],
+      [`${list} demand `, 4, "duplicate"],
+      [`${list}missing`, 4, "not a skill directory"],
+      [`${list}demand,layout`, 4, "not a skill directory"],
+      [`${list}../layout`, 4, "not a skill directory"],
+    ] as const;
+    for (const [text, line, problem] of cases) {
+      if (text === null) rmSync(path);
+      else writeFileSync(path, text);
+      const errors = validate(root).errors;
+      expect(errors.filter((error) => error.file === file)).toEqual([{ code: "AGENT_WRAPPERS", file, line, message: expect.stringContaining(problem) }]);
+      expect(errors.some((error) => error.file.endsWith("/protocol/SKILL.md"))).toBe(!text);
+      writeFileSync(path, list);
+      expect(validate(root).errors).toEqual([]);
+    }
+  });
+
+  test("a later skill in frontmatter or a longer body token does not count, even with an invalid sibling", () => {
+    const { root, path } = fixture();
+    for (const name of catalogue.AGENT_WRAPPERS) {
+      const rel = `agents/researcher/${name}`;
+      const wrapper = join(root, rel);
+      const original = readFileSync(wrapper, "utf8");
+      for (const replacement of ["another", "layout-preview"]) {
+        writeFileSync(path, `unknown\n${list}`);
+        writeFileSync(wrapper, original.replace("Load the demand, protocol or layout", `Load the demand, protocol or ${replacement}`));
+        const errors = validate(root).errors;
+        expect(errors.map((error) => error.file).sort()).toEqual([file, rel].sort());
+        expect(errors.find((error) => error.file === rel)?.message).toContain("body must name the skill 'layout'");
+      }
+      writeFileSync(wrapper, original);
+      writeFileSync(path, list);
+      expect(validate(root).errors).toEqual([]);
+    }
+  });
+});
+
 describe("validate", () => {
   test("a fully valid single skill passes with 0 errors", () => {
     const root = newRoot();
@@ -744,10 +825,10 @@ describe("the real repository", () => {
     expect(result.errors.filter((error) => error.code === "MISSING_EXAMPLES")).toEqual([]);
   });
 
-  test("the repository has 23 skills, 14 personas, and no model-hint or agent-wrapper errors", () => {
+  test("the repository has 25 skills, 14 personas, and no model-hint or agent-wrapper errors", () => {
     const result = validate(repoRoot);
 
-    expect(result.skillCount).toBe(23);
+    expect(result.skillCount).toBe(25);
     expect(result.agentCount).toBe(14);
     expect(result.errors.filter((error) => error.code === "AGENT_WRAPPERS" || error.code === "SUGGESTED_MODEL")).toEqual([]);
   });
