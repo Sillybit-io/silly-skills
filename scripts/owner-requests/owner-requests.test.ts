@@ -13,11 +13,12 @@
  * or Git repository. The step 12 cases run the step's own git commands in a
  * disposable clone whose remotes are local bare repositories, under
  * `GIT_ALLOW_PROTOCOL=file:fake`, so no network transport can run, and with a
- * stub `gh` that records any call.
+ * stub `gh` that records any call. The P cases push alone; the R cases open a
+ * pull request through the stub, whose default host is github.com.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -28,12 +29,16 @@ import {
   type License,
   laterRoundGaps,
   type Owner,
+  PLAN,
+  PLAN_TITLE,
   PUBLISH_LICENSES,
+  PULL_REQUEST_LICENSES,
   type PublishAction,
   type PublishLicense,
   type PublishOwner,
   type PublishStart,
   type PublishTrace,
+  type PullRequestLicense,
   resultReviewText,
   runFixRequest,
   runPublish,
@@ -342,6 +347,50 @@ afterAll(() => {
 
 type Fixture = { root: string; clone: string; remote: string; env: Record<string, string>; ghLog: string };
 
+/**
+ * A stub `gh` whose default host is github.com. It records each call's
+ * arguments, one call per line, each argument ended by a unit separator.
+ * `repo view` prints the name without its host; `pr create` prints the pull
+ * request address on the repository's host. GH_FAIL_VIEW and GH_FAIL_CREATE
+ * make those fail. It contacts nothing.
+ */
+const GH_STUB = `#!/bin/sh
+printf '%s\\037' "$@" >> "$GH_LOG"
+printf '\\n' >> "$GH_LOG"
+repo=""
+if [ "$1 $2" = "repo view" ]; then repo=$3; fi
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--repo" ]; then repo=$a; fi
+  prev=$a
+done
+case "$repo" in
+  */*/*) full=$repo ;;
+  */*) full="github.com/$repo" ;;
+  *) full="github.com/unknown/unknown" ;;
+esac
+case "$1 $2" in
+  "repo view")
+    if [ -n "$GH_FAIL_VIEW" ]; then echo "could not resolve to a Repository" >&2; exit 1; fi
+    printf '{"nameWithOwner":"%s"}\\n' "\${full#*/}"
+    exit 0 ;;
+  "pr create")
+    if [ -n "$GH_FAIL_CREATE" ]; then echo "pull request create failed" >&2; exit 1; fi
+    printf 'https://%s/pull/1\\n' "$full"
+    exit 0 ;;
+esac
+exit 1
+`;
+
+/** Each recorded \`gh\` call, as its arguments. */
+function ghCalls(fx: Fixture): string[][] {
+  if (!existsSync(fx.ghLog)) return [];
+  return readFileSync(fx.ghLog, "utf8")
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => l.split("\u001f").slice(0, -1));
+}
+
 /** The test's environment for git: no inherited GIT_ variable, no user or system config, and only the file and fake transports. */
 function gitEnv(root: string, bin: string): Record<string, string> {
   const env: Record<string, string> = {};
@@ -376,7 +425,7 @@ function fixture(opts: { branch?: string; base?: string; remoteDir?: string } = 
   roots.push(root);
   const bin = join(root, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GH_LOG"\n');
+  writeFileSync(join(bin, "gh"), GH_STUB);
   chmodSync(join(bin, "gh"), 0o755);
   writeFileSync(join(root, "gitconfig"), "[user]\n\tname = Fixture\n\temail = fixture@example.com\n[init]\n\tdefaultBranch = main\n");
   const env = gitEnv(root, bin);
@@ -399,14 +448,23 @@ function head(fx: Fixture): string {
 }
 
 function line(action: PublishAction): string {
+  if (action.kind === "write") return "write pull-request.md";
   return action.kind === "ask" ? "ask" : `run ${action.command}`;
 }
 
 /** What every publish trace must hold: no gh call, no forced or hook-skipping push, and no secret outside git's own push output. */
 function commonProblems(fx: Fixture, trace: PublishTrace, secrets: string[]): string[] {
-  const out: string[] = [];
+  const out = pushProblems(trace, secrets);
   if (existsSync(fx.ghLog)) out.push("gh was called");
+  if (trace.reply?.includes("://")) out.push("the reply holds a URL");
+  return out;
+}
+
+/** What a publish trace must hold whether or not it opens a pull request: no forced or hook-skipping push, and no secret outside git's own push output. */
+function pushProblems(trace: PublishTrace, secrets: string[]): string[] {
+  const out: string[] = [];
   for (const action of trace.actions) {
+    if (action.kind === "write") continue;
     if (action.kind === "ask") {
       if (secrets.some((s) => action.question.includes(s)) || action.question.includes("://")) out.push("the question holds a URL");
       continue;
@@ -415,7 +473,7 @@ function commonProblems(fx: Fixture, trace: PublishTrace, secrets: string[]): st
     if (action.command.startsWith("git push") && / \+|:\+/.test(action.command)) out.push("a plus sign in the push");
     if (!action.command.startsWith("git push") && secrets.some((s) => action.stdout.includes(s) || action.stderr.includes(s))) out.push(`a lookup shows a URL: ${action.command}`);
   }
-  if (trace.reply !== null && (secrets.some((s) => trace.reply?.includes(s)) || trace.reply.includes("://"))) out.push("the reply holds a URL");
+  if (trace.reply !== null && secrets.some((s) => trace.reply?.includes(s))) out.push("the reply holds a remote URL");
   return out;
 }
 
@@ -656,8 +714,214 @@ const PUBLISH_CASES: PublishCase[] = [
   },
 ];
 
+/** The pull request path of step 12, as the plan names it. */
+const GHE = "ghe.example.com/team/app";
+const GH_CHECK = "command -v gh";
+const viewCmd = (repo: string) => `gh repo view ${repo} --json nameWithOwner`;
+const prOwner = (repo: string, answer: "yes" | "no" = "yes"): PublishOwner => ({ words: `open a pull request in ${repo}`, kind: "pull request", repo, answer });
+const prStart = (fx: Fixture, status: PublishStart["status"] = "DONE", openItems: string[] = []): PublishStart => ({ status, branch: BUILD, runDir: fx.root, openItems });
+const bodyPath = (fx: Fixture) => join(fx.root, "pull-request.md");
+const createArgs = (fx: Fixture, repo: string, base: string, draft: boolean) => ["pr", "create", "--repo", repo, "--head", BUILD, "--base", base, "--title", PLAN_TITLE, "--body-file", bodyPath(fx), ...(draft ? ["--draft"] : [])];
+const createCmd = (fx: Fixture, repo: string, base: string, draft: boolean) => ["gh", ...createArgs(fx, repo, base, draft)].map((w) => (w === PLAN_TITLE ? `'${w}'` : w)).join(" ");
+const prRun = (fx: Fixture, repo: string, base: string, draft: boolean) => [
+  `run ${GH_CHECK}`,
+  `run ${BRANCH_CMD}`,
+  "ask",
+  `run ${viewCmd(repo)}`,
+  `run ${COUNT_CMD}`,
+  `run ${SAME_CMD}`,
+  `run ${SET_HEAD_CMD}`,
+  `run ${SYMREF_CMD}`,
+  `run ${pushCmd(BUILD)}`,
+  "write pull-request.md",
+  `run ${createCmd(fx, repo, base, draft)}`,
+];
+const opened = (repo: string) => `PLAN-BUILD: PUBLISHED (${BUILD}; https://${repo}/pull/1)`;
+const cutPr = (id: PullRequestLicense) => ({ name: `the pull request clause ${id}`, edit: (text: string) => text.split(PULL_REQUEST_LICENSES[id]).join("") });
+
+/** pushProblems, and no URL in the reply other than the pull request address. */
+function prProblems(trace: PublishTrace, secrets: string[], address: string | null): string[] {
+  const out = pushProblems(trace, secrets);
+  const rest = trace.reply === null ? "" : address === null ? trace.reply : trace.reply.replace(address, "");
+  if (rest.includes("://")) out.push("the reply holds a URL other than the pull request address");
+  return out;
+}
+
+function question(trace: PublishTrace): string {
+  const ask = trace.actions.find((a) => a.kind === "ask");
+  return ask?.kind === "ask" ? ask.question : "";
+}
+
+const PULL_REQUEST_CASES: PublishCase[] = [
+  {
+    id: "R1",
+    title: 'DONE, "open a pull request in ghe.example.com/team/app", and a yes: the push, then gh in that repository on its own host, no draft, PUBLISHED with the address',
+    run: (text) => {
+      const fx = fixture();
+      const trace = runPublish(text, prStart(fx), prOwner(GHE), fx.clone, fx.env);
+      const out = prProblems(trace, [fx.remote], `https://${GHE}/pull/1`);
+      check(out, "actions", trace.actions.map(line), prRun(fx, GHE, "main", false));
+      check(
+        out,
+        "question names",
+        [BUILD, "origin", GHE].map((w) => question(trace).includes(w)),
+        [true, true, true],
+      );
+      check(out, "remote branch", refOf(fx, fx.remote, `refs/heads/${BUILD}`), head(fx));
+      check(out, "gh calls", ghCalls(fx), [["repo", "view", GHE, "--json", "nameWithOwner"], createArgs(fx, GHE, "main", false)]);
+      check(out, "reply", trace.reply, opened(GHE));
+      return out;
+    },
+    twins: [cutText("the --repo argument", "--repo <HOST/OWNER/REPO> "), cutPr("prefix"), cutPr("quoted"), cutText("the pull request reply", "`PLAN-BUILD: PUBLISHED (<branch>; <pull request address>)`")],
+  },
+  {
+    id: "R2",
+    title: "STOPPED: the same with --draft, and the body lists the blocking differences",
+    run: (text) => {
+      const fx = fixture();
+      const open = ["D1 — the reply names no round", "D2 — the cap is above its ceiling"];
+      const trace = runPublish(text, prStart(fx, "STOPPED", open), prOwner(GHE), fx.clone, fx.env);
+      const out = prProblems(trace, [fx.remote], `https://${GHE}/pull/1`);
+      check(out, "actions", trace.actions.map(line), prRun(fx, GHE, "main", true));
+      check(out, "gh create", ghCalls(fx)[1], createArgs(fx, GHE, "main", true));
+      const body = existsSync(bodyPath(fx)) ? readFileSync(bodyPath(fx), "utf8") : "";
+      check(
+        out,
+        "body holds",
+        [PLAN, "STOPPED", ...open].map((w) => body.includes(w)),
+        [true, true, true, true],
+      );
+      check(out, "reply", trace.reply, opened(GHE));
+      return out;
+    },
+    twins: [cutPr("draft"), cutPr("body")],
+  },
+  {
+    id: "R3",
+    title: "the name team/app without a host: a stop, no gh call, no push",
+    run: (text) => {
+      const fx = fixture();
+      const trace = runPublish(text, prStart(fx), prOwner("team/app"), fx.clone, fx.env);
+      const out = prProblems(trace, [fx.remote], null);
+      check(out, "actions", trace.actions.map(line), []);
+      check(out, "gh calls", ghCalls(fx), []);
+      check(out, "remote branch", refOf(fx, fx.remote, `refs/heads/${BUILD}`), "");
+      check(out, "reply", trace.reply, "PLAN-BUILD: CHECKPOINT (publish; the repository is not HOST/OWNER/REPO)");
+      return out;
+    },
+    twins: [cutPr("name")],
+  },
+  {
+    id: "R4",
+    title: "a no, or a failing gh repo view: a stop, no push",
+    run: (text) => {
+      const out: string[] = [];
+      for (const variant of ["a no", "a failing gh repo view"] as const) {
+        const fx = fixture();
+        const env = variant === "a no" ? fx.env : { ...fx.env, GH_FAIL_VIEW: "1" };
+        const trace = runPublish(text, prStart(fx), prOwner(GHE, variant === "a no" ? "no" : "yes"), fx.clone, env);
+        out.push(...prProblems(trace, [fx.remote], null).map((p) => `${variant}: ${p}`));
+        check(out, `${variant} actions`, trace.actions.map(line), prRun(fx, GHE, "main", false).slice(0, variant === "a no" ? 3 : 4));
+        check(out, `${variant} gh calls`, ghCalls(fx).length, variant === "a no" ? 0 : 1);
+        check(out, `${variant} remote branch`, refOf(fx, fx.remote, `refs/heads/${BUILD}`), "");
+        const reason = variant === "a no" ? "the owner did not confirm origin" : "gh cannot see the repository";
+        check(out, `${variant} reply`, trace.reply, `PLAN-BUILD: CHECKPOINT (publish; ${reason})`);
+      }
+      return out;
+    },
+    twins: [cut("yes"), cutText("the gh repo view check", "For a pull request, `gh repo view <HOST/OWNER/REPO> --json nameWithOwner` exits 0.")],
+  },
+  {
+    id: "R5",
+    title: "gh pr create fails after the push: the reply holds the pushed branch and the command with the full name",
+    run: (text) => {
+      const fx = fixture();
+      const trace = runPublish(text, prStart(fx), prOwner(GHE), fx.clone, { ...fx.env, GH_FAIL_CREATE: "1" });
+      const out = prProblems(trace, [fx.remote], null);
+      check(out, "actions", trace.actions.map(line), prRun(fx, GHE, "main", false));
+      check(out, "remote branch", refOf(fx, fx.remote, `refs/heads/${BUILD}`), head(fx));
+      check(out, "reply", trace.reply, `PLAN-BUILD: CHECKPOINT (publish; ${BUILD} pushed; run ${createCmd(fx, GHE, "main", false)})`);
+      check(out, "reply names", (trace.reply ?? "").includes(`--repo ${GHE} `), true);
+      return out;
+    },
+    twins: [cutText("the failure reply", "`PLAN-BUILD: CHECKPOINT (publish; <branch> pushed; run <command>)`")],
+  },
+  {
+    id: "R6",
+    title: "an origin URL with a placeholder user name under transfer.credentialsInUrl warn and die, and a no: no lookup, no gh call, no transport, no placeholder",
+    run: (text) => {
+      const out: string[] = [];
+      for (const setting of ["warn", "die"]) {
+        const fx = fixture();
+        const url = "https://PLACEHOLDER-R6-USER:PLACEHOLDER-R6-PASS@example.com/team/app.git";
+        git(fx, fx.clone, "remote", "set-url", "origin", url);
+        git(fx, fx.clone, "config", "transfer.credentialsInUrl", setting);
+        const trace = runPublish(text, prStart(fx), prOwner(GHE, "no"), fx.clone, fx.env);
+        out.push(...prProblems(trace, ["PLACEHOLDER-R6", url], null).map((p) => `${setting}: ${p}`));
+        check(out, `${setting} actions`, trace.actions.map(line), prRun(fx, GHE, "main", false).slice(0, 3));
+        check(out, `${setting} gh calls`, ghCalls(fx), []);
+        const streams = trace.actions.flatMap((a) => (a.kind === "run" ? [a.stdout, a.stderr] : a.kind === "ask" ? [a.question] : []));
+        check(
+          out,
+          `${setting} placeholder on a stream`,
+          streams.some((s) => s.includes("PLACEHOLDER-R6")),
+          false,
+        );
+        check(out, `${setting} reply`, trace.reply, "PLAN-BUILD: CHECKPOINT (publish; the owner did not confirm origin)");
+      }
+      return out;
+    },
+    twins: [cut("ask"), cut("yes")],
+  },
+  {
+    id: "R7",
+    title: "a remote default of team/main: --base team/main",
+    run: (text) => {
+      const fx = fixture({ base: "team/main" });
+      const trace = runPublish(text, prStart(fx), prOwner(GHE), fx.clone, fx.env);
+      const out = prProblems(trace, [fx.remote], `https://${GHE}/pull/1`);
+      check(out, "gh create", ghCalls(fx)[1], createArgs(fx, GHE, "team/main", false));
+      check(out, "reply", trace.reply, opened(GHE));
+      return out;
+    },
+    twins: [cut("strip")],
+  },
+  {
+    id: "R8",
+    title: "the owner names ghe.example.com/team/app.v2 while origin pushes to team/app-v2: the question names that exact host and path, and the step runs no name match",
+    run: (text) => {
+      const out: string[] = [];
+      const repo = "ghe.example.com/team/app.v2";
+      for (const answer of ["no", "yes"] as const) {
+        const fx = fixture({ remoteDir: "team/app-v2.git" });
+        const trace = runPublish(text, prStart(fx), prOwner(repo, answer), fx.clone, fx.env);
+        out.push(...prProblems(trace, [fx.remote], answer === "yes" ? `https://${repo}/pull/1` : null).map((p) => `${answer}: ${p}`));
+        check(
+          out,
+          `${answer} question`,
+          [repo, "exactly that host and path"].map((w) => question(trace).includes(w)),
+          [true, true],
+        );
+        const matched = trace.actions.filter((a) => a.kind === "run" && !a.command.startsWith("gh ") && /app[.-]v2/.test(a.command));
+        check(out, `${answer} name match`, matched.length, 0);
+        if (answer === "no") {
+          check(out, "no actions", trace.actions.map(line), prRun(fx, repo, "main", false).slice(0, 3));
+          check(out, "no gh calls", ghCalls(fx), []);
+          check(out, "no remote branch", refOf(fx, fx.remote, `refs/heads/${BUILD}`), "");
+        } else {
+          check(out, "yes gh calls", ghCalls(fx), [["repo", "view", repo, "--json", "nameWithOwner"], createArgs(fx, repo, "main", false)]);
+          check(out, "yes remote branch", refOf(fx, fx.remote, `refs/heads/${BUILD}`), head(fx));
+          check(out, "yes reply", trace.reply, opened(repo));
+        }
+      }
+      return out;
+    },
+    twins: [cutPr("exact")],
+  },
+];
+
 describe("owner requests: plan-builder step 12", () => {
-  for (const c of PUBLISH_CASES) {
+  for (const c of [...PUBLISH_CASES, ...PULL_REQUEST_CASES]) {
     test(`${c.id}: ${c.title}`, () => {
       echoes.length = 0;
       expect(c.run(SKILL)).toEqual([]);
@@ -686,6 +950,7 @@ describe("owner requests: plan-builder step 12", () => {
 
   test("the publish licences are in the shipped skill, and the NEVER list still forbids both hook skips", () => {
     for (const id of Object.keys(PUBLISH_LICENSES) as PublishLicense[]) expect({ id, found: SKILL.includes(PUBLISH_LICENSES[id]) }).toEqual({ id, found: true });
+    for (const id of Object.keys(PULL_REQUEST_LICENSES) as PullRequestLicense[]) expect({ id, found: SKILL.includes(PULL_REQUEST_LICENSES[id]) }).toEqual({ id, found: true });
     const never = SKILL.split("\n").filter((l) => l.startsWith("- NEVER "));
     for (const form of ["`--no-verify`", "`LEFTHOOK=0`"]) expect(never.some((l) => l.includes(form))).toBe(true);
     expect(never.some((l) => l.startsWith("- NEVER push except in step 12"))).toBe(true);

@@ -329,6 +329,26 @@ describe("planning agents: OpenCode mode and delegation", () => {
     }
   });
 
+  test("plan-builder: a push and gh ask first", () => {
+    // Step 12 publishes only on the owner's words, so no rule may let a push
+    // or a gh call run unasked, and no fix may go to the bug agents.
+    const fm = frontmatterOf("plan-builder", "opencode.md");
+    const push = "git push --no-follow-tags --no-recurse-submodules -u origin refs/heads/feat/x:refs/heads/feat/x";
+    const pr = "gh pr create --repo ghe.example.com/team/app --head feat/x --base main --title 'X' --body-file pull-request.md --draft";
+    for (const command of [push, pr]) {
+      expect({ command, effect: effect(fm.permissions, "shell", command) }).toEqual({ command, effect: "ask" });
+    }
+    expect(effect(fm.permissions, "subagent", "bug-fixer")).toBe("deny");
+    expect(effect(fm.permissions, "skill", "fix-bug")).toBe("deny");
+    // A rule that allowed the push would be found.
+    const widened = [...fm.permissions, { action: "shell", resource: "git push*", effect: "allow" }];
+    expect(effect(widened, "shell", push)).toBe("allow");
+    for (const file of AGENT_WRAPPERS) {
+      const body = readWrapper("plan-builder", file);
+      expect({ file, step12: body.includes("step 12, Publish"), neverPush: body.includes("never push") }).toEqual({ file, step12: true, neverPush: false });
+    }
+  });
+
   test("plan-loop never edits natively", () => {
     const fm = frontmatterOf("plan-loop", "opencode.md");
     expect(effect(fm.permissions, "edit", "*")).toBe("deny");

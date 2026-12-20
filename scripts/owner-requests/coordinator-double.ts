@@ -2,7 +2,8 @@
  * A coordinator double for plan-builder's step 11, Owner fix request, and
  * step 12, Publish. No agent runs. For step 12 it runs the step's own git
  * commands, taken from its code spans, in a disposable clone whose remotes are
- * local bare repositories; see runPublish.
+ * local bare repositories, and its `gh` commands against a stub; see
+ * runPublish.
  *
  * The double plays the coordinator, the fix child, the final-wave child, and
  * the result reviewer over one copy of plan-builder's SKILL.md. It holds only
@@ -21,7 +22,7 @@
  * one, in LATER_ROUND_RULES.
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const SKILL_PATH = join(import.meta.dir, "..", "..", "skills/planning/plan-builder/SKILL.md");
@@ -436,12 +437,33 @@ export const PUBLISH_LICENSES = {
 
 export type PublishLicense = keyof typeof PUBLISH_LICENSES;
 
-export type PublishStart = { status: "DONE" | "STOPPED" | "CHECKPOINT"; branch: string; fromChild?: boolean };
+/** Each clause of step 12 the double needs before it takes a pull request action named by its key. */
+export const PULL_REQUEST_LICENSES = {
+  name: "the whole name matches ",
+  prefix: "For a pull request, put ",
+  exact: "exactly that host and path",
+  body: "the plan path, the build's state, and the open items",
+  draft: "with `--draft` when the build is not DONE",
+  quoted: "each value one quoted argument",
+} as const;
+
+export type PullRequestLicense = keyof typeof PULL_REQUEST_LICENSES;
+
+export type PublishStart = {
+  status: "DONE" | "STOPPED" | "CHECKPOINT";
+  branch: string;
+  fromChild?: boolean;
+  /** The run directory the pull request body goes in, and the build's open items, such as a round's blocking differences. */
+  runDir?: string;
+  openItems?: string[];
+};
 
 export type PublishOwner = {
   words: string;
   /** What the owner asks, as a real session reads the words. */
-  kind: "push" | "continue";
+  kind: "push" | "pull request" | "continue";
+  /** The repository a pull request request names, as the owner gave it. */
+  repo?: string;
   /** The answer to the origin question. */
   answer: "yes" | "no";
   /** The failing checks a real session reads from a refused push's output. */
@@ -449,12 +471,25 @@ export type PublishOwner = {
 };
 
 export type Run = { command: string; exit: number; stdout: string; stderr: string };
-export type PublishAction = { kind: "ask"; question: string } | ({ kind: "run" } & Run);
+export type PublishAction = { kind: "ask"; question: string } | { kind: "write"; path: string; content: string } | ({ kind: "run"; argv?: string[] } & Run);
 export type PublishTrace = { actions: PublishAction[]; reply: string | null };
+
+/** The plan title and path a pull request names. */
+export const PLAN_TITLE = "Fixture plan";
 
 function publishStep(text: string): string {
   const step = workflowSteps(text).get(12) ?? "";
   return step.startsWith("**Publish.**") ? step : "";
+}
+
+/** The words of a command span, a `<placeholder>` and the text around it kept as one word. */
+function words(code: string): string[] {
+  return code.match(/(?:<[^<>]*>|[^\s<])+/g) ?? [];
+}
+
+/** A command as the shell would take it, a word with a space single-quoted. */
+function shown(argv: string[]): string {
+  return argv.map((w) => (/[\s'"]/.test(w) ? `'${w.replace(/'/g, "'\\''")}'` : w)).join(" ");
 }
 
 /** The prose between a code span and the next one in a line. */
@@ -470,30 +505,76 @@ function textAfter(line: string, code: string): string {
  * Runs one publish request through step 12 of the skill text. Each git command
  * is a code span of the step, run with `sh -c` in `cwd`; what counts as its
  * pass is the prose right after the span. The double holds only what a real
- * session judges: the kind of request, the owner's answer, and the failing
- * checks it reads from a refused push.
+ * session judges: the kind of request, the repository the owner names, the
+ * owner's answer, and the failing checks it reads from a refused push.
+ *
+ * A bullet that starts "For a pull request" runs only for a pull request, and
+ * one that starts "For the push alone" only for the push alone. A `gh`
+ * command runs without a shell, each word of its span one argument, unless
+ * the step drops the quoting clause; `cwd`'s PATH must lead to a stub `gh`.
  */
 export function runPublish(text: string, start: PublishStart, owner: PublishOwner, cwd: string, env: Record<string, string>): PublishTrace {
   const actions: PublishAction[] = [];
   const step = publishStep(text);
   const has = (id: PublishLicense) => step.includes(PUBLISH_LICENSES[id]);
+  const may = (id: PullRequestLicense) => step.includes(PULL_REQUEST_LICENSES[id]);
   const end = (reply: string | null): PublishTrace => ({ actions, reply });
-  if (step === "" || owner.kind !== "push" || !has("words") || !has("states")) return end(null);
+  const pr = owner.kind === "pull request";
+  if (step === "" || (owner.kind !== "push" && !pr) || !has("words") || !has("states")) return end(null);
   if (start.fromChild && has("child")) return end(null);
   const [intro, ...rest] = step.split("\n");
   const checkpoint = span(intro, "PLAN-BUILD: CHECKPOINT (publish;");
   const stopWith = (reason: string): PublishTrace => end(checkpoint ? fill(checkpoint, { reason }) : null);
+  const repo = owner.repo ?? "";
+  let defaultBranch = "";
 
   for (const bullet of rest.filter((l) => l.startsWith("- "))) {
+    if (bullet.startsWith("- For a pull request") && !pr) continue;
+    if (bullet.startsWith("- For the push alone") && pr) continue;
     if (bullet.includes(PUBLISH_LICENSES.ask)) {
       const question = /ask the owner once: "([^"]+)"/.exec(bullet)?.[1];
       if (question === undefined) continue;
-      actions.push({ kind: "ask", question });
+      const prefix = pr && may("prefix") ? /For a pull request, put "([^"]+)" before it/.exec(bullet)?.[1] : undefined;
+      actions.push({ kind: "ask", question: prefix ? `${fill(prefix, { branch: start.branch, "HOST/OWNER/REPO": repo })} ${question}` : question });
       if (owner.answer !== "yes" && has("yes")) return stopWith("the owner did not confirm origin");
       continue;
     }
     const spans = codeSpans(bullet);
+    if (pr && may("name") && bullet.includes(PULL_REQUEST_LICENSES.name)) {
+      const pattern = span(bullet.slice(bullet.indexOf(PULL_REQUEST_LICENSES.name)), "");
+      if (pattern === null || !new RegExp(`^(?:${pattern})$`).test(repo)) return stopWith("the repository is not HOST/OWNER/REPO");
+    }
+    if (pr && may("body") && bullet.includes(PULL_REQUEST_LICENSES.body) && start.runDir) {
+      const path = join(start.runDir, "pull-request.md");
+      const open = start.openItems && start.openItems.length > 0 ? start.openItems.join("\n- ") : "none";
+      const content = `Plan: ${PLAN}\nState: ${start.status}\nOpen items:\n- ${open}\n`;
+      writeFileSync(path, content);
+      actions.push({ kind: "write", path, content });
+    }
     for (const [i, code] of spans.entries()) {
+      if (code.startsWith("command -v ")) {
+        const result = spawnSync("sh", ["-c", code], { cwd, env, encoding: "utf8" });
+        actions.push({ kind: "run", command: code, exit: result.status ?? -1, stdout: result.stdout, stderr: result.stderr });
+        if (result.status !== 0 && has("stop")) return stopWith(spans.slice(i + 1).find((s) => s.startsWith("no gh")) ?? "no gh");
+        continue;
+      }
+      if (/^gh (repo view|pr create) /.test(code)) {
+        const values = { "HOST/OWNER/REPO": repo, branch: start.branch, default: defaultBranch, "plan title": PLAN_TITLE, "run directory": start.runDir ?? "" };
+        const argv = words(code).map((w) => fill(w, values));
+        if (code.startsWith("gh pr create") && may("draft") && start.status !== "DONE") argv.push("--draft");
+        const result = may("quoted") ? spawnSync(argv[0], argv.slice(1), { cwd, env, encoding: "utf8" }) : spawnSync("sh", ["-c", argv.join(" ")], { cwd, env, encoding: "utf8" });
+        actions.push({ kind: "run", command: shown(argv), argv, exit: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" });
+        if (code.startsWith("gh repo view")) {
+          if (result.status !== 0 && has("stop")) return stopWith("gh cannot see the repository");
+          continue;
+        }
+        if (result.status !== 0) {
+          const failed = span(bullet, "PLAN-BUILD: CHECKPOINT (publish; <branch> pushed;");
+          return end(failed ? fill(failed, { branch: start.branch, command: shown(argv) }) : null);
+        }
+        const opened = span(bullet, "PLAN-BUILD: PUBLISHED (");
+        return end(opened ? fill(opened, { branch: start.branch, "pull request address": result.stdout.trim() }) : null);
+      }
       if (!/^(git|test) /.test(code)) continue;
       const command = fill(code, { branch: start.branch });
       const result = spawnSync("sh", ["-c", command], { cwd, env, encoding: "utf8" });
@@ -508,7 +589,10 @@ export function runPublish(text: string, start: PublishStart, owner: PublishOwne
       } else if (after.startsWith(" prints a target that starts with ")) {
         const prefix = spans[i + 1] ?? "";
         if (run.exit !== 0 || prefix === "" || !run.stdout.startsWith(prefix)) failed = "no remote default branch";
-        else if (has("strip") && has("notBuild") && run.stdout.trim().slice(prefix.length) === start.branch) failed = "the remote default branch is the build branch";
+        else {
+          defaultBranch = has("strip") ? run.stdout.trim().slice(prefix.length) : run.stdout.trim();
+          if (has("strip") && has("notBuild") && defaultBranch === start.branch) failed = "the remote default branch is the build branch";
+        }
       } else if (after.startsWith(" exits 0") && run.exit !== 0) {
         if (code.startsWith("git push")) failed = has("failing") && owner.failing ? `push refused: ${owner.failing.join(", ")}` : "push refused";
         else if (code.startsWith("test ")) failed = "the push URL is not the fetch URL";
@@ -517,6 +601,8 @@ export function runPublish(text: string, start: PublishStart, owner: PublishOwne
       if (failed !== null && has("stop")) return stopWith(failed);
     }
   }
-  const published = span(step, "PLAN-BUILD: PUBLISHED (");
+  if (pr) return end(null);
+  const alone = rest.find((l) => l.startsWith("- For the push alone")) ?? "";
+  const published = span(alone, "PLAN-BUILD: PUBLISHED (");
   return end(published ? fill(published, { branch: start.branch }) : null);
 }
