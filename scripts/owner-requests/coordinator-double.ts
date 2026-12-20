@@ -17,6 +17,8 @@
  *   child reply is parsed back through its own template.
  *
  * A copy without a clause therefore loses the action that clause licenses.
+ * A result round after the second also needs plan-result-review's rules for
+ * one, in LATER_ROUND_RULES.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -26,6 +28,29 @@ export const SKILL_PATH = join(import.meta.dir, "..", "..", "skills/planning/pla
 
 export function skillText(): string {
   return readFileSync(SKILL_PATH, "utf8");
+}
+
+export const RESULT_REVIEW_PATH = join(import.meta.dir, "..", "..", "skills/planning/plan-result-review/SKILL.md");
+
+export function resultReviewText(): string {
+  return readFileSync(RESULT_REVIEW_PATH, "utf8");
+}
+
+/** Each rule of plan-result-review that a result round after the second needs, with the part that must hold it. */
+export const LATER_ROUND_RULES = {
+  builder: { where: "purpose", clause: "the builder alone starts a further round" },
+  baseline: { where: "step 3", clause: "From round 2 on, compare against the build baseline" },
+  since: { where: "step 3", clause: "read the changes since the round before first" },
+  weigh: { where: "step 10", clause: "From round 2 on, weigh every difference again" },
+} as const satisfies Record<string, { where: "purpose" | "step 3" | "step 10"; clause: string }>;
+
+export type LaterRoundRule = keyof typeof LATER_ROUND_RULES;
+
+/** The later-round rules a plan-result-review text lacks; an empty list means it gives the rules for a round after the second. */
+export function laterRoundGaps(review: string): LaterRoundRule[] {
+  const steps = workflowSteps(review);
+  const where = { purpose: section(review, "Purpose"), "step 3": steps.get(3) ?? "", "step 10": steps.get(10) ?? "" };
+  return (Object.keys(LATER_ROUND_RULES) as LaterRoundRule[]).filter((id) => !where[LATER_ROUND_RULES[id].where].includes(LATER_ROUND_RULES[id].clause));
 }
 
 /** Where a licensing clause must stand. */
@@ -294,8 +319,12 @@ function readFixReply(text: string, line: string | null): FixReply {
   return { kind: "none" };
 }
 
-/** Runs one owner fix request through the skill text. */
-export function runFixRequest(text: string, start: Start, owner: Owner, script: Script): Trace {
+/**
+ * Runs one owner fix request through the skill text. Before it starts a result
+ * round after the second, it reads plan-result-review's text, `review`, and
+ * refuses the round when that text lacks a rule for one.
+ */
+export function runFixRequest(text: string, start: Start, owner: Owner, script: Script, review: string = resultReviewText()): Trace {
   const actions: Action[] = [];
   const ok = (id: License) => licensed(text, id);
   const step11 = part(text, "step 11");
@@ -360,6 +389,7 @@ export function runFixRequest(text: string, start: Start, owner: Owner, script: 
       actions.push({ kind: "box", gate: "F4", to: "Open" });
     }
     if (!ok("reviewer")) return end(null);
+    if (rounds + 1 > 2 && laterRoundGaps(review).length > 0) return end(null);
     actions.push({ kind: "launch", agent: "plan-result-reviewer", payload: { plan: PLAN, root: ROOT } });
     const verdict = verdicts.shift() ?? { verdict: "INCOMPLETE" };
     rounds += 1;

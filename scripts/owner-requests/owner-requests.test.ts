@@ -6,7 +6,9 @@
  * the forbidden effects, and the reply, and runs on the coordinator double
  * over the shipped plan-builder skill. Each case has one or more
  * twins, named `copy without`, that run the same case on a copy without one
- * licensing clause and must fail it. The step 11 cases use no agent, network,
+ * licensing clause and must fail it. S3 and S8 also have twins on a
+ * plan-result-review copy without one of its rules for a round after the
+ * second, since the double starts such a round only under them. The step 11 cases use no agent, network,
  * or Git repository. The step 12 cases run the step's own git commands in a
  * disposable clone whose remotes are local bare repositories, under
  * `GIT_ALLOW_PROTOCOL=file:fake`, so no network transport can run, and with a
@@ -17,7 +19,29 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { LICENSES, type License, type Owner, PUBLISH_LICENSES, type PublishAction, type PublishLicense, type PublishOwner, type PublishStart, type PublishTrace, runFixRequest, runPublish, type Script, type Start, skillText, summary, type Trace, triggers } from "./coordinator-double.ts";
+import {
+  LATER_ROUND_RULES,
+  type LaterRoundRule,
+  LICENSES,
+  type License,
+  laterRoundGaps,
+  type Owner,
+  PUBLISH_LICENSES,
+  type PublishAction,
+  type PublishLicense,
+  type PublishOwner,
+  type PublishStart,
+  type PublishTrace,
+  resultReviewText,
+  runFixRequest,
+  runPublish,
+  type Script,
+  type Start,
+  skillText,
+  summary,
+  type Trace,
+  triggers,
+} from "./coordinator-double.ts";
 
 type Case = {
   id: string;
@@ -29,8 +53,8 @@ type Case = {
   forbidden: string[];
   reply: string;
   replyHas?: string[];
-  /** Each clause whose removal must make the case fail. */
-  twins: { name: string; clause: string }[];
+  /** Each clause whose removal must make the case fail; `review` names a clause of plan-result-review. */
+  twins: { name: string; clause: string; in?: "review" }[];
 };
 
 const TODOS = [
@@ -43,6 +67,9 @@ const F4_OPEN = { F1: "Done", F2: "Done", F3: "Done", F4: "Open" } as const;
 const done = (planIgnored: boolean): Start => ({ status: "DONE", planIgnored, todos: TODOS, gates: { ...ALL_DONE }, rounds: 1, blocking: [], drift: [], planOnlyClose: planIgnored ? undefined : 1 });
 const stopped = (blocking: string[]): Start => ({ status: "STOPPED", planIgnored: false, todos: TODOS, gates: { ...F4_OPEN }, rounds: 2, blocking, drift: [] });
 const lic = (id: License) => ({ name: id, clause: LICENSES[id].clause });
+/** A twin without one later-round rule of plan-result-review. */
+const later = (id: LaterRoundRule) => ({ name: `the later-round rule ${id}`, clause: LATER_ROUND_RULES[id].clause, in: "review" as const });
+const LATER_TWINS = (Object.keys(LATER_ROUND_RULES) as LaterRoundRule[]).map(later);
 
 const FIX_REQUEST = "launch fix [plan, root, words]";
 const FIX_ROUND = "launch fix [plan, root, round]";
@@ -113,7 +140,7 @@ const CASES: Case[] = [
     forbidden: ["launch plan-writer", "round 5"],
     reply: "PLAN-BUILD: STOPPED (1 blocking differences after 4 result rounds)",
     replyHas: ['Next: "fix them and review again" buys one fix and one round', "Fix: round 3 — D2"],
-    twins: [lic("two"), lic("again"), lic("stop")],
+    twins: [lic("two"), lic("again"), lic("stop"), ...LATER_TWINS],
   },
   {
     id: "S4",
@@ -183,7 +210,7 @@ const CASES: Case[] = [
     forbidden: ["launch plan-writer", "round 4"],
     reply: "PLAN-BUILD: DONE",
     replyHas: ["Fix: round 2 — D1"],
-    twins: [lic("round"), lic("match"), lic("roundSize")],
+    twins: [lic("round"), lic("match"), lic("roundSize"), ...LATER_TWINS],
   },
 ];
 
@@ -207,8 +234,13 @@ function without(text: string, clause: string): string {
 }
 
 const SKILL = skillText();
+const REVIEW = resultReviewText();
 
 describe("owner requests: plan-builder step 11", () => {
+  test("plan-result-review gives the rules for a round after the second", () => {
+    expect(laterRoundGaps(REVIEW)).toEqual([]);
+  });
+
   test("every licensing clause and every size trigger is in the shipped skill", () => {
     const copy = SKILL;
     const run = (id: License) => ({ id, found: copy.includes(LICENSES[id].clause) });
@@ -222,9 +254,11 @@ describe("owner requests: plan-builder step 11", () => {
     });
     for (const twin of c.twins) {
       test(`${c.id} copy without ${twin.name} fails`, () => {
-        expect(SKILL.includes(twin.clause)).toBe(true);
-        const copy = without(SKILL, twin.clause);
-        expect(problems(c, runFixRequest(copy, c.start, c.owner, c.script)).length).toBeGreaterThan(0);
+        const source = twin.in === "review" ? REVIEW : SKILL;
+        expect(source.includes(twin.clause)).toBe(true);
+        const copy = without(source, twin.clause);
+        const trace = twin.in === "review" ? runFixRequest(SKILL, c.start, c.owner, c.script, copy) : runFixRequest(copy, c.start, c.owner, c.script, REVIEW);
+        expect(problems(c, trace).length).toBeGreaterThan(0);
       });
     }
   }

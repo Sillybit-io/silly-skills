@@ -64,6 +64,11 @@
  * The `quality config` tests check that plan-result-review weighs a weakened
  * lint, hook, or CI check as blocking and names those files as strict, and
  * that step 5 of plan-writer names `quality-gates` when a project lacks them.
+ *
+ * The `plan-result-review: later rounds` tests check that plan-result-review
+ * gives its rules for a round after the second, and that a copy whose steps 3
+ * and 10 name round 2 only is reported and makes the coordinator double refuse
+ * round 3.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -71,6 +76,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { skillText as builderText, laterRoundGaps, runFixRequest, summary } from "./owner-requests/coordinator-double.ts";
 import { CATEGORIES, FOOTER, parseFrontmatter, validate } from "./validate.ts";
 import { parsePlan, requiredCheckIds, validatePlan } from "./validate-plan.ts";
 
@@ -179,7 +185,7 @@ const BODY_BYTE_CAPS: Record<string, number> = {
   "plan-writer": 39703 + 1500, // budget: 1500 bytes
   "plan-builder": 20611 + 7191, // budget: 7191 bytes, the measured size after the publish step
   "plan-loop": 9317 + 300, // budget: 300 bytes
-  "plan-result-review": 14682 + 13, // budget: 13 bytes
+  "plan-result-review": 14682 + 158, // budget: 158 bytes, the measured size after the later-round rules
   "plan-scout": 8284 + 0, // budget: none
 };
 
@@ -2030,5 +2036,40 @@ describe("quality config", () => {
     const review = skillText("plan-result-review").replace("deploy, CI, lint, and hook files", "deploy and CI files");
     const writer = skillText("plan-writer").replace(/ When the project has no lint command[^.]*\./, "");
     expect(qualityConfigGaps(differences(), review, writer)).toEqual(["step 5 of plan-result-review does not name lint and hook files as strict", "step 5 of plan-writer does not name `quality-gates`"]);
+  });
+});
+
+describe("plan-result-review: later rounds", () => {
+  const stopped = {
+    status: "STOPPED" as const,
+    planIgnored: false,
+    todos: [{ id: "T1", passed: true }],
+    gates: { F1: "Done", F2: "Done", F3: "Done", F4: "Open" } as const,
+    rounds: 2,
+    blocking: ["D1"],
+    drift: [],
+  };
+  const owner = { words: "fix them and review again", kind: "round" as const };
+  const script = () => ({ findings: [{ files: ["src/a.ts"] }], verdicts: [{ verdict: "MATCH" as const }] });
+  const rounds = (review: string) =>
+    runFixRequest(builderText(), stopped, owner, script(), review)
+      .actions.map(summary)
+      .filter((l) => l.startsWith("round "));
+
+  test("the shipped text gives the rules for a round after the second, and the double starts round 3", () => {
+    const review = skillText("plan-result-review");
+    expect(laterRoundGaps(review)).toEqual([]);
+    expect(rounds(review)).toEqual(["round 3 MATCH"]);
+  });
+
+  test("a copy whose steps 3 and 10 name round 2 only is reported, and the double refuses round 3", () => {
+    const review = skillText("plan-result-review");
+    const copy = review
+      .replace("From round 2 on, compare against the build baseline, not an earlier round", "In round 2, compare against the build baseline, not round 1")
+      .replace("read the changes since the round before first", "read the changes since round 1 first")
+      .replace("From round 2 on, weigh every difference again", "In round 2, weigh every difference again");
+    expect(copy).not.toBe(review);
+    expect(laterRoundGaps(copy)).toEqual(["baseline", "since", "weigh"]);
+    expect(rounds(copy)).toEqual([]);
   });
 });
