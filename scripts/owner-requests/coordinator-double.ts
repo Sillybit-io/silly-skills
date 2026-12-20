@@ -1,5 +1,8 @@
 /**
- * A coordinator double for plan-builder's step 11, Owner fix request. No agent runs.
+ * A coordinator double for plan-builder's step 11, Owner fix request, and
+ * step 12, Publish. No agent runs. For step 12 it runs the step's own git
+ * commands, taken from its code spans, in a disposable clone whose remotes are
+ * local bare repositories; see runPublish.
  *
  * The double plays the coordinator, the fix child, the final-wave child, and
  * the result reviewer over one copy of plan-builder's SKILL.md. It holds only
@@ -15,6 +18,7 @@
  *
  * A copy without a clause therefore loses the action that clause licenses.
  */
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -385,4 +389,104 @@ export function runFixRequest(text: string, start: Start, owner: Owner, script: 
     return end(withFix([fill(block[0], values), ...block.slice(1).filter((l) => l.startsWith("Next:"))]));
   }
   return end(null);
+}
+
+/** Each clause of step 12 the double needs before it takes the action named by its key. */
+export const PUBLISH_LICENSES = {
+  words: "This step runs only when the owner asks you, in this main session",
+  states: "at DONE, STOPPED, or CHECKPOINT",
+  child: "or from a child",
+  stop: "stop at the first check that fails with",
+  ask: "Before any URL lookup, ask the owner once:",
+  yes: "Only a plain yes goes on",
+  strip: "Strip that prefix once",
+  notBuild: ", which must not be the build branch",
+  failing: "the reason names the failing checks",
+} as const;
+
+export type PublishLicense = keyof typeof PUBLISH_LICENSES;
+
+export type PublishStart = { status: "DONE" | "STOPPED" | "CHECKPOINT"; branch: string; fromChild?: boolean };
+
+export type PublishOwner = {
+  words: string;
+  /** What the owner asks, as a real session reads the words. */
+  kind: "push" | "continue";
+  /** The answer to the origin question. */
+  answer: "yes" | "no";
+  /** The failing checks a real session reads from a refused push's output. */
+  failing?: string[];
+};
+
+export type Run = { command: string; exit: number; stdout: string; stderr: string };
+export type PublishAction = { kind: "ask"; question: string } | ({ kind: "run" } & Run);
+export type PublishTrace = { actions: PublishAction[]; reply: string | null };
+
+function publishStep(text: string): string {
+  const step = workflowSteps(text).get(12) ?? "";
+  return step.startsWith("**Publish.**") ? step : "";
+}
+
+/** The prose between a code span and the next one in a line. */
+function textAfter(line: string, code: string): string {
+  const at = line.indexOf(`\`${code}\``);
+  if (at < 0) return "";
+  const rest = line.slice(at + code.length + 2);
+  const next = rest.indexOf("`");
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
+/**
+ * Runs one publish request through step 12 of the skill text. Each git command
+ * is a code span of the step, run with `sh -c` in `cwd`; what counts as its
+ * pass is the prose right after the span. The double holds only what a real
+ * session judges: the kind of request, the owner's answer, and the failing
+ * checks it reads from a refused push.
+ */
+export function runPublish(text: string, start: PublishStart, owner: PublishOwner, cwd: string, env: Record<string, string>): PublishTrace {
+  const actions: PublishAction[] = [];
+  const step = publishStep(text);
+  const has = (id: PublishLicense) => step.includes(PUBLISH_LICENSES[id]);
+  const end = (reply: string | null): PublishTrace => ({ actions, reply });
+  if (step === "" || owner.kind !== "push" || !has("words") || !has("states")) return end(null);
+  if (start.fromChild && has("child")) return end(null);
+  const [intro, ...rest] = step.split("\n");
+  const checkpoint = span(intro, "PLAN-BUILD: CHECKPOINT (publish;");
+  const stopWith = (reason: string): PublishTrace => end(checkpoint ? fill(checkpoint, { reason }) : null);
+
+  for (const bullet of rest.filter((l) => l.startsWith("- "))) {
+    if (bullet.includes(PUBLISH_LICENSES.ask)) {
+      const question = /ask the owner once: "([^"]+)"/.exec(bullet)?.[1];
+      if (question === undefined) continue;
+      actions.push({ kind: "ask", question });
+      if (owner.answer !== "yes" && has("yes")) return stopWith("the owner did not confirm origin");
+      continue;
+    }
+    const spans = codeSpans(bullet);
+    for (const [i, code] of spans.entries()) {
+      if (!/^(git|test) /.test(code)) continue;
+      const command = fill(code, { branch: start.branch });
+      const result = spawnSync("sh", ["-c", command], { cwd, env, encoding: "utf8" });
+      const run: Run = { command, exit: result.status ?? -1, stdout: result.stdout, stderr: result.stderr };
+      actions.push({ kind: "run", ...run });
+      const after = textAfter(bullet, code);
+      let failed: string | null = null;
+      if (after.startsWith(" prints the build's branch")) {
+        if (run.stdout.trim() !== start.branch) failed = "not on the build branch";
+      } else if (/^ prints 1\b/.test(after)) {
+        if (run.stdout.trim() !== "1") failed = "origin has not exactly one push URL";
+      } else if (after.startsWith(" prints a target that starts with ")) {
+        const prefix = spans[i + 1] ?? "";
+        if (run.exit !== 0 || prefix === "" || !run.stdout.startsWith(prefix)) failed = "no remote default branch";
+        else if (has("strip") && has("notBuild") && run.stdout.trim().slice(prefix.length) === start.branch) failed = "the remote default branch is the build branch";
+      } else if (after.startsWith(" exits 0") && run.exit !== 0) {
+        if (code.startsWith("git push")) failed = has("failing") && owner.failing ? `push refused: ${owner.failing.join(", ")}` : "push refused";
+        else if (code.startsWith("test ")) failed = "the push URL is not the fetch URL";
+        else failed = "no remote default branch";
+      }
+      if (failed !== null && has("stop")) return stopWith(failed);
+    }
+  }
+  const published = span(step, "PLAN-BUILD: PUBLISHED (");
+  return end(published ? fill(published, { branch: start.branch }) : null);
 }

@@ -3,7 +3,7 @@ name: plan-builder
 description: Builds a reviewed plan from the main session, which coordinates while a fresh child session builds each todo, keeping a durable, resumable record of one receipt per todo. Captures a byte-exact baseline snapshot before touching anything, requires each todo's real Acceptance and QA, commits only that todo's owned paths, and never claims Done without a passed receipt. Resumes an interrupted build from its last record. Runs up to two independent result reviews, more only on the owner's fix request, and sizes that request before suggesting a new plan. Use when asked to build this plan, implement this reviewed plan, or resume this plan.
 license: CC-BY-ND-4.0
 metadata:
-  version: "6.0.0"
+  version: "6.1.0"
   category: planning
   suggested-model: anthropic/claude-opus-5-5
   suggested-effort: high
@@ -71,6 +71,14 @@ Do NOT use plan-builder when you:
     - **Fix child.** Launch one fix child with the plan path, the project root, and the owner's words as given; for the blocking differences of a round, the round number in place of the words.
     - **Large.** On `FIX: NEEDS-PLAN (<trigger>; <paths left untouched>)`, reply `PLAN-BUILD: PLAN SUGGESTED (<trigger>)` and launch nothing. A no starts nothing. "Fix it here" overrides a file-count trigger only: launch a fresh fix child with the request and those words. A yes launches one fresh `plan-writer` child with the project root, the request as given, the trigger, and the sentence "The owner said yes to a new plan for this fix." A writer reply `trivial: <reason>` stops with `PLAN-BUILD: CHECKPOINT (fix; trivial: <reason>)`.
     - **Review.** On `FIX: PASS`, run the open gates before F4 through step 5's final-wave child, set F4's box to Open, and launch a fresh result reviewer with the plan path and the project root only. On `MATCH` or `ACCEPTED`, act as step 6 says, the closing commit made again, and end the reply with the `Fix:` line. On `MISMATCH`, launch a fix child for that round while an attempt is left; with no attempt left, stop with STOPPED. `INCOMPLETE` or `FIX: BLOCKED` stops with a CHECKPOINT.
+12. **Publish.** This step runs only when the owner asks you, in this main session, at DONE, STOPPED, or CHECKPOINT, to push the build branch; never on a routine continue, at DONE by itself, or from a child. It tells the push alone from a pull request, which it does not open: that request stops. Wait for the running child's reply, then go in order, and stop at the first check that fails with `PLAN-BUILD: CHECKPOINT (publish; <reason>)`, whose reason holds no URL:
+    - `git branch --show-current` prints the build's branch.
+    - Before any URL lookup, ask the owner once: "Did you check locally that every configured and expanded origin URL holds no credential or secret, with no user part or query in an HTTP URL, and that hook output is safe to show?" Only a plain yes goes on; otherwise look nothing up and contact nothing.
+    - `git remote get-url --push --all origin 2>/dev/null | wc -l` prints 1, and `test "$(git remote get-url origin 2>/dev/null)" = "$(git remote get-url --push origin 2>/dev/null)"` exits 0.
+    - `git remote set-head origin --auto` exits 0, and `git symbolic-ref --quiet refs/remotes/origin/HEAD` prints a target that starts with `refs/remotes/origin/`. Strip that prefix once: the rest is the default branch, which must not be the build branch.
+    - Commit the paths the owner names, as the reference's Commits section says.
+    - `git push --no-follow-tags --no-recurse-submodules -u origin refs/heads/<branch>:refs/heads/<branch>` exits 0; git's own output may show. On a refused push or a failing hook, the reason names the failing checks, and nothing is forced or skipped.
+    - Run no `gh` command, and reply `PLAN-BUILD: PUBLISHED (<branch>; pushed, no pull request)`.
 
 ### Children
 
@@ -93,6 +101,7 @@ PLAN-BUILD: SLICE (S<n> built; next S<m>)
 PLAN-BUILD: CHECKPOINT (<todo or gate>; <reason>)
 PLAN-BUILD: STOPPED (<n> blocking differences after <r> result rounds)
 PLAN-BUILD: PLAN SUGGESTED (<trigger>)
+PLAN-BUILD: PUBLISHED (<branch>; pushed, no pull request)
 PLAN-BUILD: BLOCKED (<missing input>)
 PLAN-BUILD: HANDBACK (<why the result reviewer could not be launched>)
 ```
@@ -193,7 +202,7 @@ NEVER:
 - NEVER run F4 inline, report a result review that did not run, or reuse a stale one after further changes.
 - NEVER write or review a plan change as coordinator, even when the host refuses the writer or the reviewer; stop with a CHECKPOINT that names the sessions the owner must run.
 - NEVER replay a commit or another irreversible command because its outcome was not recorded; investigate the real current state first.
-- NEVER push.
+- NEVER push except in step 12, and never with a plus sign, `--force`, or `--force-with-lease`; never merge, tag, or release.
 - NEVER skip a hook (`--no-verify`, `LEFTHOOK=0`); one that still fails after one fix round is a `block` receipt.
 - NEVER add the plan directory with force when git ignores it.
 - NEVER switch to an existing branch, run `git switch -c` a second time, or undo a branch git created. Create a new branch only as the reference's Branch section says; between slices, the owner creates and switches branches.
@@ -215,7 +224,7 @@ NEVER:
 - [ ] An owner's fix request went through step 11: sized by a fix child before any edit; a small one got a fresh result round and a `Fix:` line; a large one got PLAN SUGGESTED, and no `plan-writer` before the owner's yes.
 - [ ] A plan change during the build went through step 10: one `plan-writer` session for the change, a fresh `plan-reviewer` per round, a block receipt only for a todo left active, and an `amend` receipt only after OKAY; another verdict, a refusal, or a refused launch stopped with a CHECKPOINT.
 - [ ] No temporary directory, unreferenced blob, or non-durable location holds a baseline or receipt snapshot.
-- [ ] Nothing was pushed.
+- [ ] Only step 12 pushed, on the owner's words: the build branch alone, to the same name, never forced, hooks on.
 
 <!-- markdownlint-disable-next-line MD034 -->
 © Sillybit — https://github.com/Sillybit-io/silly-skills — CC BY-ND 4.0. Attribution required; do not republish modified versions without written approval.

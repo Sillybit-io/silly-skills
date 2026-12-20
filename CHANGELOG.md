@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `plan-builder` 6.1.0 — a new step 12, Publish, pushes the build branch when the owner asks for it in the building session, at DONE, STOPPED, or CHECKPOINT; never on a routine continue, at DONE by itself, or from a child. Before any URL lookup, it asks the owner once to confirm locally that origin's URLs hold no credential and that hook output is safe to show, and a no ends the step with nothing looked up or contacted. It then requires one push URL equal to the fetch URL, with lookups that leave only a count, and a known remote default branch that is not the build branch. It pushes with `git push --no-follow-tags --no-recurse-submodules -u origin refs/heads/<branch>:refs/heads/<branch>`, so no configured refspec, tag, or submodule goes along, never forced and with hooks on, and replies `PLAN-BUILD: PUBLISHED (<branch>; pushed, no pull request)`. A failed check, a refused push, or a failing hook replies `PLAN-BUILD: CHECKPOINT (publish; <reason>)` with no URL. The NEVER push rule, the QA line, and the receipts reference now point at the step; the branch rule still never pushes. New scenario cases run the step's own commands against local bare remotes, with no network, and the byte caps are set to the measured sizes.
+
 ### Changed
 
 - `plan-review` 6.1.0: resume accepts a plan-only close. After every todo passed, with no todo active, a HEAD move made only of plan-only commits, such as the closing commit after a match, is no drift. Resume stays eligible and adds `planOnlyClose`, the number of those commits, so a build fix can start after DONE. A commit outside the plan directory, a merge, a HEAD that does not descend from the last receipt, and any drift while a todo is open stay drift. The amend refusal after a result review now says later work is a build fix, or a new plan the owner agrees to.

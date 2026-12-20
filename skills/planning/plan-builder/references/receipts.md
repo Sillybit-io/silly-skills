@@ -156,7 +156,7 @@ commit-only staging does not, by design.
 A commit that fails partway, or a hook that rewrites files during commit, is
 reconciled from the actual HEAD, index, and worktree before any retry. Never
 assume the pre-attempt state and never roll back over the owner's own work to
-get there. Never push, under any circumstance.
+get there. Push only in SKILL.md step 12, on the owner's words.
 
 ## Prerequisite rechecks
 
