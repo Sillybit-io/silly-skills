@@ -3,7 +3,7 @@ name: plan-builder
 description: Builds a reviewed plan from the main session, which coordinates while a fresh child session builds each todo, keeping a durable, resumable record of one receipt per todo. Captures a byte-exact baseline snapshot before touching anything, requires each todo's real Acceptance and QA, commits only that todo's owned paths, and never claims Done without a passed receipt. Resumes an interrupted build from its last record. Runs up to two independent result reviews, more only on the owner's fix request, and sizes that request before suggesting a new plan. Use when asked to build this plan, implement this reviewed plan, or resume this plan.
 license: CC-BY-ND-4.0
 metadata:
-  version: "6.3.0"
+  version: "6.3.1"
   category: planning
   suggested-model: anthropic/claude-opus-5-5
   suggested-effort: high
@@ -75,8 +75,8 @@ Do NOT use plan-builder when you:
     - For a pull request, the owner names the repository as `HOST/OWNER/REPO`, and the whole name matches `[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+`. Then `command -v gh` exits 0; without `gh`, the reason is `no gh; ask for the push alone`.
     - `git branch --show-current` prints the build's branch.
     - Before any URL lookup, ask the owner once: "Did you check locally that every configured and expanded origin URL holds no credential or secret, with no user part or query in an HTTP URL, and that hook output is safe to show?" For a pull request, put "Push <branch> to origin and open a pull request in <HOST/OWNER/REPO>? Did you check locally that origin pushes to exactly that host and path?" before it, and match the name against no URL yourself. Only a plain yes goes on; otherwise look nothing up and contact nothing.
-    - For a pull request, `gh repo view <HOST/OWNER/REPO> --json nameWithOwner` exits 0.
     - `git remote get-url --push --all origin 2>/dev/null | wc -l` prints 1, and `test "$(git remote get-url origin 2>/dev/null)" = "$(git remote get-url --push origin 2>/dev/null)"` exits 0.
+    - For a pull request, `gh repo view <HOST/OWNER/REPO> --json nameWithOwner` exits 0.
     - `git remote set-head origin --auto` exits 0, and `git symbolic-ref --quiet refs/remotes/origin/HEAD` prints a target that starts with `refs/remotes/origin/`. Strip that prefix once: the rest is the default branch, which must not be the build branch.
     - Commit the paths the owner names, as the reference's Commits section says.
     - `git push --no-follow-tags --no-recurse-submodules -u origin refs/heads/<branch>:refs/heads/<branch>` exits 0; git's own output may show. On a refused push or a failing hook, the reason names the failing checks, and nothing is forced or skipped.

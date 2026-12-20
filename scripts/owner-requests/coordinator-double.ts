@@ -81,8 +81,10 @@ export const LICENSES = {
   size: { where: "fix child", clause: "For an owner's request, size it first, before any edit" },
   during: { where: "fix child", clause: "or one that turns large during the fix" },
   undo: { where: "fix child", clause: "undo your own edits only on paths that were clean" },
+  commit: { where: "fix child", clause: "every todo it touches, commit, and" },
   receipt: { where: "fix child", clause: "run `record-receipt.ts` for one `fix` receipt with `F4` as its todo" },
   roundSize: { where: "output", clause: "the `Fix:` line gives `round <n>` as the size and the difference ids as the reasons" },
+  question: { where: "output", clause: "Write a new plan for this fix?" },
 } as const satisfies Record<string, { where: Where; clause: string }>;
 
 export type License = keyof typeof LICENSES;
@@ -272,12 +274,15 @@ type RoundTask = { n: number; ids: string[] };
 function fixChild(text: string, round: RoundTask | null, finding: FixFinding, words: string, actions: Action[]): string | null {
   const ok = (id: License) => licensed(text, id);
   const list = triggers(text);
-  const finish = (): void => {
+  /** Commits and records; false when the Fix child line does not say to commit, so the child cannot finish. */
+  const finish = (): boolean => {
+    if (!ok("commit")) return false;
     actions.push({ kind: "commit", subject: "fix" });
     if (ok("receipt")) actions.push({ kind: "receipt", event: "fix", todo: "F4" });
+    return true;
   };
   if (round !== null) {
-    finish();
+    if (!finish()) return null;
     const template = childTemplates(text, "FIX: PASS (round ")[0];
     return template ? fill(template, { n: String(round.n), "difference ids": round.ids.join(", ") }) : null;
   }
@@ -285,25 +290,25 @@ function fixChild(text: string, round: RoundTask | null, finding: FixFinding, wo
     const template = childTemplates(text, "FIX: NEEDS-PLAN (")[0];
     return template ? fill(template, { trigger, "paths left untouched": finding.files.join(", ") }) : null;
   };
+  // An owner's request is fixed only after it is sized; a copy without that rule gives the child no size to report.
+  if (!ok("size")) return null;
   let size = { size: "small", reasons: `no trigger, ${finding.files.length} file${finding.files.length === 1 ? "" : "s"}` };
-  if (ok("size")) {
-    const held = (finding.triggers ?? []).filter((t) => list.includes(t));
-    const count = list.find((t) => t.startsWith("more than five files outside tests and docs"));
-    const outside = finding.files.filter((f) => !/(^|\/)(tests?|docs)\/|\.test\.|\.md$/.test(f));
-    const overridden = count?.includes('unless the owner said "fix it here"') && /fix it here/i.test(words);
-    const name = count?.split(", unless")[0] ?? "";
-    if (count !== undefined && outside.length > 5) {
-      if (!overridden) held.push(name);
-      else if (part(text, "output").includes('`large` when "fix it here" overrode the file count')) size = { size: "large", reasons: `${name}, and the owner said fix it here` };
-    }
-    if (held.length > 0) return needsPlan(held[0]);
+  const held = (finding.triggers ?? []).filter((t) => list.includes(t));
+  const count = list.find((t) => t.startsWith("more than five files outside tests and docs"));
+  const outside = finding.files.filter((f) => !/(^|\/)(tests?|docs)\/|\.test\.|\.md$/.test(f));
+  const overridden = count?.includes('unless the owner said "fix it here"') && /fix it here/i.test(words);
+  const name = count?.split(", unless")[0] ?? "";
+  if (count !== undefined && outside.length > 5) {
+    if (!overridden) held.push(name);
+    else if (part(text, "output").includes('`large` when "fix it here" overrode the file count')) size = { size: "large", reasons: `${name}, and the owner said fix it here` };
   }
+  if (held.length > 0) return needsPlan(held[0]);
   const late = finding.turnsLarge;
   if (late && list.includes(late.trigger) && ok("during")) {
     if (ok("undo")) actions.push({ kind: "undo", paths: late.touched });
     return needsPlan(late.trigger);
   }
-  finish();
+  if (!finish()) return null;
   const template = childTemplates(text, "FIX: PASS (request;")[0];
   return template ? fill(template, { ...size, commit: "abc1234" }) : null;
 }
@@ -372,7 +377,9 @@ export function runFixRequest(text: string, start: Start, owner: Owner, script: 
       const values = { trigger: reply.trigger, paths: reply.paths, "plan path": PLAN };
       const message = block ? block.map((l) => fill(l, values)).join("\n") : fill(span(step11, "PLAN-BUILD: PLAN SUGGESTED (") ?? "", values);
       const sentence = handoffSentence(text);
-      if (owner.answer === "yes" && ok("writer") && sentence !== null) {
+      // An answer counts only to a question the reply asked.
+      const asked = ok("question") && message.includes(LICENSES.question.clause);
+      if (owner.answer === "yes" && asked && ok("writer") && sentence !== null) {
         actions.push({ kind: "launch", agent: "plan-writer", payload: { root: ROOT, request: owner.words, trigger: reply.trigger, sentence } });
       }
       return end(message);

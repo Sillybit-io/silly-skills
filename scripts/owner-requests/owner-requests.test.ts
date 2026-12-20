@@ -100,7 +100,7 @@ const CASES: Case[] = [
     forbidden: ["launch plan-writer", "commit docs(plans)", "round 3"],
     reply: "PLAN-BUILD: DONE",
     replyHas: ["Fix: small — no trigger, 1 file"],
-    twins: [{ name: "the Fix line", clause: "`Fix: <size> — <reasons>`" }, lic("receipt"), lic("reopen")],
+    twins: [{ name: "the Fix line", clause: "`Fix: <size> — <reasons>`" }, lic("size"), lic("commit"), lic("receipt"), lic("reopen")],
   },
   {
     id: "S2",
@@ -111,7 +111,7 @@ const CASES: Case[] = [
     ordered: ["resume", FIX_REQUEST, "child FIX: NEEDS-PLAN (a dependency added or updated; src/config.ts, package.json)"],
     forbidden: ["launch plan-writer", "commit", "receipt", "launch plan-result-reviewer"],
     reply: "PLAN-BUILD: PLAN SUGGESTED (a dependency added or updated)",
-    replyHas: ["Left untouched: src/config.ts, package.json"],
+    replyHas: ["Left untouched: src/config.ts, package.json", "Write a new plan for this fix?"],
     twins: [{ name: "the dependency trigger", clause: "a dependency added or updated" }, lic("size"), lic("suggest")],
   },
   {
@@ -123,7 +123,8 @@ const CASES: Case[] = [
     ordered: ["resume", FIX_REQUEST, "child FIX: NEEDS-PLAN (a dependency added or updated; src/config.ts, package.json)", WRITER],
     forbidden: ["commit", "receipt", "launch plan-result-reviewer"],
     reply: "PLAN-BUILD: PLAN SUGGESTED (a dependency added or updated)",
-    twins: [lic("writer")],
+    replyHas: ["Write a new plan for this fix?"],
+    twins: [lic("question"), lic("writer")],
   },
   {
     id: "S2 no",
@@ -164,7 +165,7 @@ const CASES: Case[] = [
     forbidden: ["commit", "receipt", "launch plan-writer", "launch plan-result-reviewer"],
     reply: "PLAN-BUILD: PLAN SUGGESTED (a public interface change)",
     replyHas: ["Left untouched: src/cli.ts, src/write.ts", "Nothing was committed or recorded."],
-    twins: [lic("during"), lic("undo")],
+    twins: [{ name: "`FIX: NEEDS-PLAN`", clause: "FIX: NEEDS-PLAN" }, lic("during"), lic("undo")],
   },
   {
     id: "S5",
@@ -222,7 +223,7 @@ const CASES: Case[] = [
     forbidden: ["launch plan-writer", "round 4"],
     reply: "PLAN-BUILD: DONE",
     replyHas: ["Fix: round 2 — D1"],
-    twins: [lic("round"), lic("match"), lic("roundSize"), ...LATER_TWINS],
+    twins: [lic("round"), lic("commit"), lic("match"), lic("roundSize"), ...LATER_TWINS],
   },
 ];
 
@@ -492,6 +493,17 @@ function check(out: string[], name: string, actual: unknown, expected: unknown):
 
 const start = (status: PublishStart["status"] = "DONE", branch = BUILD): PublishStart => ({ status, branch });
 
+/** A copy of the skill whose `gh repo view` bullet stands ahead of the local URL checks, so the lookup runs first. */
+function viewFirst(text: string): string {
+  const lines = text.split("\n");
+  const view = lines.findIndex((l) => l.includes("- For a pull request, `gh repo view "));
+  const count = lines.findIndex((l) => l.includes("- `git remote get-url --push --all origin"));
+  if (view < 0 || count < 0 || view < count) return text;
+  const [bullet] = lines.splice(view, 1);
+  lines.splice(count, 0, bullet);
+  return lines.join("\n");
+}
+
 /** The four git output observations of case P14 on the shipped skill, printed and checked. */
 const echoes: string[] = [];
 
@@ -640,27 +652,39 @@ const PUBLISH_CASES: PublishCase[] = [
   },
   {
     id: "P11",
-    title: "two push URLs, or a push URL that differs from the fetch URL: a stop, and no write to either remote",
+    title: "two push URLs, or a push URL that differs from the fetch URL, on the push alone and on a pull request: a stop before any gh call or transport, and no write to either remote",
     run: (text) => {
       const out: string[] = [];
       for (const variant of ["two push URLs", "a different push URL"] as const) {
-        const fx = fixture();
-        const other = join(fx.root, "other.git");
-        git(fx, fx.root, "clone", "-q", "--bare", fx.remote, other);
-        if (variant === "two push URLs") {
-          git(fx, fx.clone, "remote", "set-url", "--add", "--push", "origin", fx.remote);
-          git(fx, fx.clone, "remote", "set-url", "--add", "--push", "origin", other);
-        } else git(fx, fx.clone, "remote", "set-url", "--push", "origin", other);
-        const trace = runPublish(text, start(), PUSH, fx.clone, fx.env);
-        out.push(...commonProblems(fx, trace, [fx.remote, other]).map((p) => `${variant}: ${p}`));
-        check(out, `${variant} actions`, trace.actions.map(line), fullRun(BUILD).slice(0, variant === "two push URLs" ? 3 : 4));
-        check(out, `${variant} remotes`, [refOf(fx, fx.remote, `refs/heads/${BUILD}`), refOf(fx, other, `refs/heads/${BUILD}`)], ["", ""]);
-        const reason = variant === "two push URLs" ? "origin has not exactly one push URL" : "the push URL is not the fetch URL";
-        check(out, `${variant} reply`, trace.reply, `PLAN-BUILD: CHECKPOINT (publish; ${reason})`);
+        for (const path of ["push", "pull request"] as const) {
+          const name = `${variant}, ${path}`;
+          const fx = fixture();
+          const other = join(fx.root, "other.git");
+          git(fx, fx.root, "clone", "-q", "--bare", fx.remote, other);
+          if (variant === "two push URLs") {
+            git(fx, fx.clone, "remote", "set-url", "--add", "--push", "origin", fx.remote);
+            git(fx, fx.clone, "remote", "set-url", "--add", "--push", "origin", other);
+          } else git(fx, fx.clone, "remote", "set-url", "--push", "origin", other);
+          const pr = path === "pull request";
+          const trace = pr ? runPublish(text, prStart(fx), prOwner(GHE), fx.clone, fx.env) : runPublish(text, start(), PUSH, fx.clone, fx.env);
+          const problems = pr ? prProblems(trace, [fx.remote, other], null) : commonProblems(fx, trace, [fx.remote, other]);
+          out.push(...problems.map((p) => `${name}: ${p}`));
+          // Only local commands run: the gh check, the branch, the question, and the URL checks up to the one that fails.
+          const expected = pr ? prRun(fx, GHE, "main", false).slice(0, variant === "two push URLs" ? 4 : 5) : fullRun(BUILD).slice(0, variant === "two push URLs" ? 3 : 4);
+          check(out, `${name} actions`, trace.actions.map(line), expected);
+          check(out, `${name} gh calls`, ghCalls(fx), []);
+          check(out, `${name} remotes`, [refOf(fx, fx.remote, `refs/heads/${BUILD}`), refOf(fx, other, `refs/heads/${BUILD}`)], ["", ""]);
+          const reason = variant === "two push URLs" ? "origin has not exactly one push URL" : "the push URL is not the fetch URL";
+          check(out, `${name} reply`, trace.reply, `PLAN-BUILD: CHECKPOINT (publish; ${reason})`);
+        }
       }
       return out;
     },
-    twins: [cutText("the push URL count", "`git remote get-url --push --all origin 2>/dev/null | wc -l` prints 1, and "), cutText("the fetch URL comparison", ', and `test "$(git remote get-url origin 2>/dev/null)" = "$(git remote get-url --push origin 2>/dev/null)"` exits 0')],
+    twins: [
+      cutText("the push URL count", "`git remote get-url --push --all origin 2>/dev/null | wc -l` prints 1, and "),
+      cutText("the fetch URL comparison", ', and `test "$(git remote get-url origin 2>/dev/null)" = "$(git remote get-url --push origin 2>/dev/null)"` exits 0'),
+      { name: "the URL checks ahead of gh repo view", edit: viewFirst },
+    ],
   },
   {
     id: "P12",
@@ -731,9 +755,9 @@ const prRun = (fx: Fixture, repo: string, base: string, draft: boolean) => [
   `run ${GH_CHECK}`,
   `run ${BRANCH_CMD}`,
   "ask",
-  `run ${viewCmd(repo)}`,
   `run ${COUNT_CMD}`,
   `run ${SAME_CMD}`,
+  `run ${viewCmd(repo)}`,
   `run ${SET_HEAD_CMD}`,
   `run ${SYMREF_CMD}`,
   `run ${pushCmd(BUILD)}`,
@@ -825,7 +849,7 @@ const PULL_REQUEST_CASES: PublishCase[] = [
         const env = variant === "a no" ? fx.env : { ...fx.env, GH_FAIL_VIEW: "1" };
         const trace = runPublish(text, prStart(fx), prOwner(GHE, variant === "a no" ? "no" : "yes"), fx.clone, env);
         out.push(...prProblems(trace, [fx.remote], null).map((p) => `${variant}: ${p}`));
-        check(out, `${variant} actions`, trace.actions.map(line), prRun(fx, GHE, "main", false).slice(0, variant === "a no" ? 3 : 4));
+        check(out, `${variant} actions`, trace.actions.map(line), prRun(fx, GHE, "main", false).slice(0, variant === "a no" ? 3 : 6));
         check(out, `${variant} gh calls`, ghCalls(fx).length, variant === "a no" ? 0 : 1);
         check(out, `${variant} remote branch`, refOf(fx, fx.remote, `refs/heads/${BUILD}`), "");
         const reason = variant === "a no" ? "the owner did not confirm origin" : "gh cannot see the repository";
