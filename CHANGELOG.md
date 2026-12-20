@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- `plan-review` 6.1.0: resume accepts a plan-only close. After every todo passed, with no todo active, a HEAD move made only of plan-only commits, such as the closing commit after a match, is no drift. Resume stays eligible and adds `planOnlyClose`, the number of those commits, so a build fix can start after DONE. A commit outside the plan directory, a merge, a HEAD that does not descend from the last receipt, and any drift while a todo is open stay drift. The amend refusal after a result review now says later work is a build fix, or a new plan the owner agrees to.
+
 ## [2.0.0] - 2026-12-18
 
 ### Added
