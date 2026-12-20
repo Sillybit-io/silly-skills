@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-20
+
 ### Added
 
 - `plan-writer` 4.1.0 — step 1 sizes a request to fix existing behavior by the five conditions the builder's fix child uses: a strict area the plan's todos did not cover, a dependency added or updated, a public interface change, a design decision the plan does not settle, and more than five files outside tests and docs. A fix that meets none of them is `trivial`: the run offers to make it directly, or names the building session when the fix belongs to a build, and a non-interactive run still replies `trivial: <reason>`. A request that carries the builder's sentence for the owner's yes, "The owner said yes to a new plan for this fix.", is planned whatever its size. Step 6 reads project memory when the host offers it, for owner decisions on the changed area: each one used goes under `## Questions` as an answer that names memory as its source, in the writer's own words and never quoting a secret or personal data, and one that conflicts with the request becomes a question. Memory never overrides the request or the plan. A new MUST line holds the rule. Case W1 runs a writer double over step 1, with and without the owner's yes, new `size rule:` and `memory:` tests report a copy without a condition or a rule, and the skill body's byte cap is set to its measured size.
