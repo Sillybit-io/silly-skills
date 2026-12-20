@@ -95,7 +95,7 @@ function section(text: string, heading: string): string {
 }
 
 /** The numbered steps of the Workflow section. A step runs on over its indented lines. */
-function workflowSteps(text: string): Map<number, string> {
+export function workflowSteps(text: string): Map<number, string> {
   const steps = new Map<number, string>();
   let current: number | null = null;
   for (const line of section(text, "Workflow").split("\n")) {
@@ -138,7 +138,7 @@ function codeSpans(text: string): string[] {
   return [...prose.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]);
 }
 
-function span(text: string, prefix: string): string | null {
+export function span(text: string, prefix: string): string | null {
   return codeSpans(text).find((s) => s.startsWith(prefix)) ?? null;
 }
 
@@ -190,7 +190,7 @@ export function triggers(text: string): string[] {
 }
 
 /** The quoted sentence the writer clause hands on, or null. */
-function handoffSentence(text: string): string | null {
+export function handoffSentence(text: string): string | null {
   return /the sentence "([^"]+)"/.exec(part(text, "step 11"))?.[1] ?? null;
 }
 

@@ -1,6 +1,7 @@
 /**
  * Owner request scenarios for plan-builder's step 11, Owner fix request, and
- * step 12, Publish.
+ * step 12, Publish, and for the size rule in plan-writer's step 1 (W1), run
+ * on the writer double.
  *
  * Each case names its starting state, the owner's words, the ordered actions,
  * the forbidden effects, and the reply, and runs on the coordinator double
@@ -20,6 +21,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  handoffSentence,
   LATER_ROUND_RULES,
   type LaterRoundRule,
   LICENSES,
@@ -42,6 +44,7 @@ import {
   type Trace,
   triggers,
 } from "./coordinator-double.ts";
+import { type FixRequest, sizeFix, WRITER_LICENSES, writerConditions, writerText } from "./writer-double.ts";
 
 type Case = {
   id: string;
@@ -280,6 +283,43 @@ describe("owner requests: plan-builder step 11", () => {
     const here = runFixRequest(SKILL, start, { words: "rename the helpers; fix it here", kind: "request" }, script());
     expect(here.reply?.split("\n")).toEqual(["PLAN-BUILD: DONE", "Fix: large — more than five files outside tests and docs, and the owner said fix it here"]);
     expect(here.actions.map(summary)).not.toContain(WRITER);
+  });
+});
+
+describe("owner requests: plan-writer step 1", () => {
+  const WRITER_SKILL = writerText();
+  const SENTENCE = "The owner said yes to a new plan for this fix.";
+  const TWO_FILES = ["src/cli.ts", "src/flags.ts"];
+  const withYes: FixRequest = { files: TWO_FILES, sentence: SENTENCE };
+  const withoutYes: FixRequest = { files: TWO_FILES };
+  const consentRule = `${WRITER_LICENSES.consent}"${SENTENCE}" is planned whatever its size.`;
+  const sizeRule = `${WRITER_LICENSES.size}${writerConditions(WRITER_SKILL).join("; ")}.`;
+  const trivialReply = { tier: "trivial", reply: "trivial: a fix that meets no size condition, 2 files" };
+
+  test("W1: plan-builder hands on the sentence that step 1 names", () => {
+    expect(handoffSentence(SKILL)).toBe(SENTENCE);
+    expect(WRITER_SKILL.includes(consentRule)).toBe(true);
+    expect(WRITER_SKILL.includes(sizeRule)).toBe(true);
+  });
+
+  test("W1: a fix across two implementation files with the owner's yes gets tier standard and no trivial reply", () => {
+    expect(sizeFix(WRITER_SKILL, SKILL, withYes)).toEqual({ tier: "standard", reply: null });
+  });
+
+  test("W1: the same fix without the owner's yes gets trivial: <reason>", () => {
+    expect(sizeFix(WRITER_SKILL, SKILL, withoutYes)).toEqual(trivialReply);
+  });
+
+  test("W1: a fix with a size condition is not trivial", () => {
+    expect(sizeFix(WRITER_SKILL, SKILL, { files: TWO_FILES, conditions: ["a public interface change"] })).toEqual({ tier: "standard", reply: null });
+  });
+
+  test("W1 copy without the consent rule fails", () => {
+    expect(sizeFix(without(WRITER_SKILL, consentRule), SKILL, withYes)).not.toEqual({ tier: "standard", reply: null });
+  });
+
+  test("W1 copy without the size rule fails", () => {
+    expect(sizeFix(without(WRITER_SKILL, sizeRule), SKILL, withoutYes)).not.toEqual(trivialReply);
   });
 });
 

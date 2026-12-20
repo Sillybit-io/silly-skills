@@ -3,7 +3,7 @@ name: plan-builder
 description: Builds a reviewed plan from the main session, which coordinates while a fresh child session builds each todo, keeping a durable, resumable record of one receipt per todo. Captures a byte-exact baseline snapshot before touching anything, requires each todo's real Acceptance and QA, commits only that todo's owned paths, and never claims Done without a passed receipt. Resumes an interrupted build from its last record. Runs up to two independent result reviews, more only on the owner's fix request, and sizes that request before suggesting a new plan. Use when asked to build this plan, implement this reviewed plan, or resume this plan.
 license: CC-BY-ND-4.0
 metadata:
-  version: "6.1.0"
+  version: "6.2.0"
   category: planning
   suggested-model: anthropic/claude-opus-5-5
   suggested-effort: high
@@ -85,6 +85,7 @@ Do NOT use plan-builder when you:
 - **Todo child.** Run `validate-plan.ts <plan> --todo <id> --root <project>` and read only that, the files it references, and what the work needs. In recovery mode, investigate the drift first, as the reference's Recovery section says, and record a `recovery` receipt. Record any required recheck. Make the todo's edits. Run its Acceptance and every labelled QA part for real, even where a rule says not to run checks twice, and fix the implementation until they pass. Commit when it says `Commit: yes`, with its owned paths and the plan directory only; the reference's Commits section says when the plan directory stays out. Start the commit command with `bun <this-skill-base>/scripts/slop-scan.ts <plan> --message <message> &&`, and do what it prints. Then run `record-receipt.ts` once for the `pass` receipt, with a check for each id `--todo` printed, and reply with the `TODO-RESULT` line. When it cannot finish, record a `block` receipt that names what is missing.
 - **Final-wave child.** Run each gate as the reference's Final wave section describes, F2 with [references/slop.md](references/slop.md), mark each box Done when its work is done, and fix a failure in place: re-run the affected checks, then run `record-receipt.ts` for a `fix` receipt that names the gate.
 - **Fix child.** For a round, read its blocking differences in `<stem>.reviews.md`, and nothing the round only recorded; they are always a build fix. For an owner's request, size it first, before any edit. It is large when one holds: a strict area the plan's todos did not cover; a dependency added or updated; a public interface change; a design decision the plan does not settle; more than five files outside tests and docs, unless the owner said "fix it here". A large request, or one that turns large during the fix, stops with `FIX: NEEDS-PLAN (<trigger>; <paths left untouched>)`: undo your own edits only on paths that were clean, commit nothing, and record nothing. Otherwise fix each one, re-run the checks it affects and the todo checks of every todo it touches, commit, and run `record-receipt.ts` for one `fix` receipt with `F4` as its todo.
+- **Every child** reads the project's rules and any project memory the host offers before it runs a command. A rule that forbids a command wins, and a conflict with the todo is a block.
 - Every child replies with one line, nothing else.
 
 ### Recovery
