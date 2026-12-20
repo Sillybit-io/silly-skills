@@ -65,6 +65,8 @@ All three share the same model: `anthropic/claude-sonnet-5-5` at `high` effort. 
 | run one review round, or decide round by round | plan-reviewer | the plan-reviewer subagent |
 | build a reviewed plan | plan-builder | the main session: say "build this plan" |
 | change a plan that is being built | plan-builder, in the building session: say what to change | the building session: say what to change |
+| ask for a fix after a build stopped or finished | plan-builder, in the building session: say what to fix; "fix them and review again" buys one fix and one more result round, "fix them until it passes" buys two | the building session: say what to fix; "fix them and review again" buys one fix and one more result round, "fix them until it passes" buys two |
+| push the build branch or open a pull request | plan-builder, in the building session: say "push the branch" or "open a pull request in HOST/OWNER/REPO"; it pushes only when you ask, and opens a draft when the build is not DONE | the building session: say "push the branch" or "open a pull request in HOST/OWNER/REPO"; it pushes only when you ask, and opens a draft when the build is not DONE |
 | fix a small bug | bugfix-loop, or the main session, such as Build: type `@fix-bug`, or say "fix bug" | the main session: type `@fix-bug`, or say "fix bug" |
 | set up quality gates in a project | quality-engineer | the main session with the quality-gates skill, so it can ask about the table |
 | write or update a product overview | product-analyst | the main session with the extract-product-overview skill, or the product-analyst subagent, which asks its questions through the main session |

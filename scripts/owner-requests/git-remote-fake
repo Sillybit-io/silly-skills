@@ -1,0 +1,12 @@
+#!/bin/sh
+# A git remote helper for the owner request tests: git runs it for a
+# fake://<user>@<host>/<path> URL and it hands the push or the fetch to the
+# local bare repository at /<path>. It reaches no network.
+path=/${2#fake://*/}
+while read -r line; do
+  case $line in
+    capabilities) printf 'connect\n\n' ;;
+    "connect git-"*) printf '\n'; exec git "${line#connect git-}" "$path" ;;
+    *) exit 1 ;;
+  esac
+done

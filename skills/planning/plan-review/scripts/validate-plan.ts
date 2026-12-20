@@ -201,6 +201,8 @@ export type ValidationResult = {
   sliceReview?: string;
   /** Only in resume mode, when the receipt command would refuse an amend receipt now: the first reason that applies. */
   amendRefusal?: string;
+  /** Only in resume mode, after every todo passed: the number of plan-only commits HEAD moved by since the last receipt, accepted as no drift. */
+  planOnlyClose?: number;
   /** Only in resume mode: two or three todos of nextTodo's wave that may build together, each in its own slot. */
   parallel?: string[];
   /** Only in resume mode: the finished, unmerged slot commit the wave state holds for nextTodo. */
@@ -2871,7 +2873,7 @@ function holdsResultReview(reviewsText: string): boolean {
  */
 export function amendRefusal(receipts: unknown[], reviewsText: string | null): string | null {
   if (reviewsText !== null && holdsResultReview(reviewsText)) {
-    return "the reviews file holds a result review round; a build takes no plan change after its first result review, so later work is a new plan";
+    return "the reviews file holds a result review round; a build takes no plan change after its first result review, so later work is a build fix, or a new plan the owner agrees to";
   }
   const bare = receipts.findIndex((r) => isObject(r) && r.event === "pass" && !("todoDigest" in r));
   if (bare !== -1) {
@@ -2961,6 +2963,8 @@ type ResumeOutcome = {
   passed: string[];
   /** The build's run directory as an absolute path, or null when the record names none. */
   runDir: string | null;
+  /** The number of plan-only commits a finished build's HEAD moved by, when resume accepts them as no drift. */
+  planOnlyClose?: number;
 };
 
 function executionOrder(plan: ParsedPlan): string[] {
@@ -2970,6 +2974,28 @@ function executionOrder(plan: ParsedPlan): string[] {
   }
   for (const todo of plan.todos) if (!order.includes(todo.id)) order.push(todo.id);
   return order;
+}
+
+/** The number of commits from the recorded revision to HEAD when all are single-parent plan-only commits and the other drift lies in the plan directory; else null. */
+function planOnlyClose(root: string, recorded: string | null, head: string | null, drift: string[], planDir: string): number | null {
+  if (!recorded || !head || recorded === head) return null;
+  const headMove = `HEAD ${recorded} → ${head}`;
+  if (!drift.includes(headMove)) return null;
+  if (drift.some((d) => d !== headMove && !d.startsWith(planDir))) return null;
+  if (git(root, ["merge-base", "--is-ancestor", recorded, head]).code !== 0) return null;
+  const list = git(root, ["rev-list", "--parents", `${recorded}..${head}`]);
+  if (list.code !== 0) return null;
+  const commits = list.out.toString("utf8").split("\n").filter(Boolean);
+  if (commits.length === 0) return null;
+  for (const line of commits) {
+    const [commit, ...parents] = line.split(" ");
+    if (parents.length !== 1) return null;
+    const changed = git(root, ["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", parents[0], commit]);
+    if (changed.code !== 0) return null;
+    const paths = changed.out.toString("utf8").split("\0").filter(Boolean);
+    if (paths.some((p) => !p.startsWith(planDir))) return null;
+  }
+  return commits.length;
 }
 
 function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle, buildText: string | null, currentDigest: string, inGit: boolean, ignored: boolean): ResumeOutcome {
@@ -3316,8 +3342,12 @@ function validateResume(mainCtx: Context, plan: ParsedPlan, bundle: ReviewBundle
     const inv = inventoryState(ctx.root, { carry: [...carry], include: [...includes] });
     const digest = stateDigest(inv.body, planRel, (d) => inv.blobs.get(d) as Buffer, reports);
     if (digest !== prevEnd.stateDigest) {
-      out.drift = diffStates(prevManifest, inv.body, [planRel, ...siblingReports, ...reports]);
-      if (out.drift.length === 0) out.drift = [`${planRel} [spec]`];
+      const drift = diffStates(prevManifest, inv.body, [planRel, ...siblingReports, ...reports]);
+      // After every todo passed, a HEAD move made only of plan-only commits, such as the closing commit, is no drift.
+      const finished = inGit && !ignored && active === null && unrecorded.size === 0 && executionOrder(plan).every((id) => passed.has(id));
+      const close = finished ? planOnlyClose(ctx.root, prevManifest.headRevision, inv.body.headRevision, drift, planDir) : null;
+      if (close !== null) out.planOnlyClose = close;
+      else out.drift = drift.length === 0 ? [`${planRel} [spec]`] : drift;
     }
   } catch (error) {
     err(ctx, "STATE_DRIFT", line, `cannot inventory the current project: ${(error as Error).message}`);
@@ -4096,6 +4126,7 @@ export function validatePlan(planPath: string, options: Options = {}): Validatio
       const refusal = amendRefusal(record.value.receipts, reviewsText);
       if (refusal !== null) result.amendRefusal = refusal;
     }
+    if (resume.planOnlyClose !== undefined) result.planOnlyClose = resume.planOnlyClose;
     if (resume.exit2) {
       result.gaps.push(...ctx.capGaps);
       result.exitCode = 2;

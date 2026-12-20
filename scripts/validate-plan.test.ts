@@ -2819,7 +2819,7 @@ describe("plan change during a build", () => {
   /** T1's Do changes: a change a built todo may not take. */
   const T1_DO = (t: string): string => t.replace("- Do: change start.", "- Do: change start and register.");
   const ACTIVE_T2 = "T2 is active; close it with a block receipt before the plan changes";
-  const RESULT_ROUND = "the reviews file holds a result review round; a build takes no plan change after its first result review, so later work is a new plan";
+  const RESULT_ROUND = "the reviews file holds a result review round; a build takes no plan change after its first result review, so later work is a build fix, or a new plan the owner agrees to";
   const resume = (root: string) => run(root, ["--review", "--resume"]);
   const found = (result: { errors: { code: string; message: string }[] }, ...wanted: string[]) => result.errors.filter((e) => wanted.includes(e.code)).map((e) => [e.code, e.message]);
   const addResultRound = (root: string): void => write(root, REVIEWS, `${read(root, REVIEWS)}\n## Result review\n\n### Result round 1\n\nMATCH\n`);
@@ -5539,6 +5539,95 @@ describe("record-receipt", () => {
     expect(refused(s.root, "plan", "amend", "--no-commit", "git ignores the plan directory")).toContain("an amend needs --note");
     expect(call(s.root, "plan", "amend", ...NOTE("T2 also prints its help text"), "--no-commit", "git ignores the plan directory")).toEqual({ code: 0, out: "RECEIPT: plan amend seq 3; resumeEligible true; next T2" });
     expect(recorded(s.root)[2]).toMatchObject({ todo: "plan", event: "amend", commit: { none: "git ignores the plan directory" } });
+  });
+
+  /** A finished build: T0 to T2 passed, the final gates Done, and a MATCH result round. The plan directory is not yet committed since T2. */
+  const finishedBuild = (beforeBaseline: (root: string) => void): Scenario => {
+    const s = digestedScenario({ stopAfter: "T0", beforeBaseline });
+    editT1(s.root);
+    expect(call(s.root, "T1", "pass", ...CHECKS).code).toBe(0);
+    editT2(s.root);
+    expect(call(s.root, "T2", "pass", ...CHECKS).out).toBe("RECEIPT: T2 pass seq 3; resumeEligible true; next F1");
+    setBoxes(s.root, ["F1", "F2", "F3", "F4"]);
+    resultRound(s.root, 1);
+    return s;
+  };
+  const resultRound = (root: string, n: number): void => write(root, REVIEWS, `${read(root, REVIEWS)}${n === 1 ? "\n## Result review\n" : ""}\n### Result round ${n}\n\nMATCH\n`);
+  /** The coordinator's plan-only commit after a match. */
+  const closeBuild = (root: string): void => {
+    git(root, "add", "--", DIR);
+    git(root, "commit", "-q", "-m", "docs(plans): complete fixture build");
+  };
+  const head = (root: string): string => git(root, "rev-parse", "HEAD").toString().trim();
+  const commitFile = (root: string, rel: string, text: string, message: string): void => {
+    write(root, rel, text);
+    git(root, "add", "--", rel);
+    git(root, "commit", "-q", "-m", message);
+  };
+
+  test("resume: plan-only close accepts the closing commit, again after a fix and a second result round, and not a later source commit", () => {
+    const s = finishedBuild(trackPlans);
+    closeBuild(s.root);
+    const closed = resume(s.root);
+    expect(closed.errors).toEqual([]);
+    expect([closed.resumeEligible, closed.recoveryRequired, closed.drift, closed.planOnlyClose]).toEqual([true, false, [], 1]);
+    const cli = spawnSync("bun", [rootCli, PLAN, "--review", "--resume", "--json", "--root", s.root], { encoding: "utf8" });
+    expect(JSON.parse(cli.stdout)).toMatchObject({ resumeEligible: true, planOnlyClose: 1, drift: [] });
+    // The owner asks for a fix: the fix child commits its change and records the fix receipt, which takes the closing commit in.
+    commitFile(s.root, "src/app.ts", read(s.root, "src/app.ts").replace("registered:", "registered: "), "fix: space the registered name");
+    expect(call(s.root, "F4", "fix", ...arg("blocking:D1"), "--commit", "HEAD").code).toBe(0);
+    const fixed = resume(s.root);
+    expect([fixed.errors, fixed.resumeEligible, "planOnlyClose" in fixed]).toEqual([[], true, false]);
+    // A second result round matches, and a second closing commit is accepted the same way.
+    resultRound(s.root, 2);
+    closeBuild(s.root);
+    const again = resume(s.root);
+    expect(again.errors).toEqual([]);
+    expect([again.resumeEligible, again.drift, again.planOnlyClose]).toEqual([true, [], 1]);
+    commitFile(s.root, "README.md", `${README}More.\n`, "docs: more");
+    const later = resume(s.root);
+    expect(codes(later)).toEqual(["STATE_DRIFT"]);
+    expect([later.resumeEligible, later.recoveryRequired, "planOnlyClose" in later]).toEqual([false, true, false]);
+  });
+
+  test("resume: plan-only close counts each plan-only commit, and refuses a commit outside the plan directory, a HEAD that does not descend, and an open todo", () => {
+    const two = finishedBuild(trackPlans);
+    closeBuild(two.root);
+    commitFile(two.root, `${DIR}/notes.md`, "closing notes\n", "docs(plans): note the fixture build");
+    expect([resume(two.root).errors, resume(two.root).planOnlyClose]).toEqual([[], 2]);
+    // A commit that changes a file outside the plan directory, then one that restores it: the state is the same, the commits are not.
+    const outside = finishedBuild(trackPlans);
+    const recorded = head(outside.root);
+    closeBuild(outside.root);
+    commitFile(outside.root, "README.md", `${README}More.\n`, "docs: more");
+    commitFile(outside.root, "README.md", README, "docs: less");
+    const touched = resume(outside.root);
+    expect(codes(touched)).toEqual(["STATE_DRIFT"]);
+    expect([touched.drift, "planOnlyClose" in touched]).toEqual([[`HEAD ${recorded} → ${head(outside.root)}`], false]);
+    // The closing commit's tree on a parent that is not the recorded revision.
+    const moved = finishedBuild(trackPlans);
+    const base = head(moved.root);
+    closeBuild(moved.root);
+    const tree = `${head(moved.root)}^{tree}`;
+    const elsewhere = git(moved.root, "commit-tree", tree, "-p", `${base}~1`, "-m", "docs(plans): complete fixture build").toString().trim();
+    git(moved.root, "reset", "-q", "--soft", elsewhere);
+    const notDescended = resume(moved.root);
+    expect(codes(notDescended)).toEqual(["STATE_DRIFT"]);
+    expect([notDescended.drift, "planOnlyClose" in notDescended]).toEqual([[`HEAD ${base} → ${elsewhere}`], false]);
+    // A plan-only commit while T2 is open is drift, as before.
+    const open = digestedScenario({ stopAfter: "T0", beforeBaseline: trackPlans });
+    editT1(open.root);
+    expect(call(open.root, "T1", "pass", ...CHECKS).code).toBe(0);
+    closeBuild(open.root);
+    const early = resume(open.root);
+    expect(codes(early)).toEqual(["STATE_DRIFT"]);
+    expect("planOnlyClose" in early).toBe(false);
+  });
+
+  test("resume: plan-only close leaves a finished build on an ignored plan directory as it is", () => {
+    const s = finishedBuild(ignorePlans);
+    const result = resume(s.root);
+    expect([result.errors, result.resumeEligible, result.drift, "planOnlyClose" in result]).toEqual([[], true, [], false]);
   });
 });
 

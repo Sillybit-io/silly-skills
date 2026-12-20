@@ -64,6 +64,11 @@
  * The `quality config` tests check that plan-result-review weighs a weakened
  * lint, hook, or CI check as blocking and names those files as strict, and
  * that step 5 of plan-writer names `quality-gates` when a project lacks them.
+ *
+ * The `plan-result-review: later rounds` tests check that plan-result-review
+ * gives its rules for a round after the second, and that a copy whose steps 3
+ * and 10 name round 2 only is reported and makes the coordinator double refuse
+ * round 3.
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -71,6 +76,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { skillText as builderText, laterRoundGaps, runFixRequest, summary } from "./owner-requests/coordinator-double.ts";
 import { CATEGORIES, FOOTER, parseFrontmatter, validate } from "./validate.ts";
 import { parsePlan, requiredCheckIds, validatePlan } from "./validate-plan.ts";
 
@@ -176,10 +182,10 @@ describe("planning packages", () => {
 /** Each planning SKILL.md body's size in UTF-8 bytes before the review-convergence build, plus its budget. */
 const BODY_BYTE_CAPS: Record<string, number> = {
   "plan-review": 25377 + 1800, // budget: 1800 bytes
-  "plan-writer": 39703 + 1500, // budget: 1500 bytes
-  "plan-builder": 20611 + 1141, // budget: 1141 bytes
+  "plan-writer": 39703 + 2458, // budget: 2458 bytes, the measured size after the size and memory rules
+  "plan-builder": 20611 + 8633, // budget: 8633 bytes, the measured size after the pull request path
   "plan-loop": 9317 + 300, // budget: 300 bytes
-  "plan-result-review": 14682 + 13, // budget: 13 bytes
+  "plan-result-review": 14682 + 158, // budget: 158 bytes, the measured size after the later-round rules
   "plan-scout": 8284 + 0, // budget: none
 };
 
@@ -1334,6 +1340,89 @@ describe("SKILL.md byte budget", () => {
   }
 });
 
+function planningSkill(skill: string): string {
+  return readFileSync(join(repo, "skills/planning", skill, "SKILL.md"), "utf8");
+}
+
+/** The numbered step `n` of a skill's Workflow, on one line. */
+function workflowStep(text: string, n: number): string {
+  return text.split("\n").find((line) => line.startsWith(`${n}. `)) ?? "";
+}
+
+/** The size conditions plan-writer's step 1 and plan-builder's Fix child line name, in their order. */
+function sizeConditions(writer: string, builder: string): { writer: string[]; builder: string[] } {
+  const writerList = /is `trivial` when none of these holds: (.*?)\. /.exec(workflowStep(writer, 1))?.[1];
+  const fixChild = builder.split("\n").find((line) => line.startsWith("- **Fix child.**")) ?? "";
+  const builderList = /It is large when one holds: (.*?)\. A large request/.exec(fixChild)?.[1];
+  return {
+    writer: writerList ? writerList.split("; ") : [],
+    builder: builderList ? builderList.split("; ").map((c) => c.split(", unless")[0]) : [],
+  };
+}
+
+/** Each size condition one skill names and the other lacks, and a list that is not five long. */
+function sizeRuleGaps(writer: string, builder: string): string[] {
+  const { writer: w, builder: b } = sizeConditions(writer, builder);
+  const pairs = [
+    ["plan-writer", w, b],
+    ["plan-builder", b, w],
+  ] as const;
+  return pairs.flatMap(([skill, own, other]) => [...(own.length === 5 ? [] : [`${skill} names ${own.length} conditions`]), ...other.filter((c) => !own.includes(c)).map((c) => `${skill} lacks: ${c}`)]);
+}
+
+describe("size rule", () => {
+  const writer = planningSkill("plan-writer");
+  const builder = planningSkill("plan-builder");
+
+  test("size rule: plan-writer and plan-builder name the same five conditions", () => {
+    expect(sizeRuleGaps(writer, builder)).toEqual([]);
+    expect(sizeConditions(writer, builder).writer).toEqual(sizeConditions(writer, builder).builder);
+  });
+
+  for (const condition of sizeConditions(writer, builder).writer) {
+    test(`size rule: a copy of either skill without "${condition}" is reported`, () => {
+      expect(sizeRuleGaps(writer.replace(`${condition}; `, "").replace(`; ${condition}.`, "."), builder)).toContain(`plan-writer lacks: ${condition}`);
+      expect(sizeRuleGaps(writer, builder.replace(`${condition}; `, "").replace(`; ${condition}, unless`, ", unless"))).toContain(`plan-builder lacks: ${condition}`);
+    });
+  }
+});
+
+/** Each clause a memory rule needs, by the skill and part that must hold it. */
+const MEMORY_RULES = {
+  "plan-writer step 6": ["When the host offers project memory, read it for owner decisions on the changed area", "names memory as its source", "never quoting a secret or personal data", "Memory never overrides the request or the plan", "a decision that conflicts with the request becomes a question"],
+  "plan-writer MUST": ["MUST read offered project memory for owner decisions on the changed area"],
+  "plan-builder children": ["reads the project's rules and any project memory the host offers before it runs a command", "A rule that forbids a command wins", "a conflict with the todo is a block"],
+} as const;
+
+/** The memory clauses each skill lacks, as `<part>: <clause>`. */
+function memoryRuleGaps(writer: string, builder: string): string[] {
+  const must = writer.slice(writer.indexOf("\nMUST:\n"), writer.indexOf("\nNEVER:\n"));
+  const everyChild = builder.split("\n").find((line) => line.startsWith("- **Every child**")) ?? "";
+  const where = { "plan-writer step 6": workflowStep(writer, 6), "plan-writer MUST": must, "plan-builder children": everyChild };
+  return (Object.keys(MEMORY_RULES) as (keyof typeof MEMORY_RULES)[]).flatMap((part) => MEMORY_RULES[part].filter((clause) => !where[part].includes(clause)).map((clause) => `${part}: ${clause}`));
+}
+
+describe("memory rules", () => {
+  const writer = planningSkill("plan-writer");
+  const builder = planningSkill("plan-builder");
+
+  test("memory: plan-writer reads project memory in step 6, and every plan-builder child reads the rules and memory", () => {
+    expect(memoryRuleGaps(writer, builder)).toEqual([]);
+  });
+
+  test("memory: a plan-writer copy without the memory rule in step 6 is reported", () => {
+    const copy = writer.replace(MEMORY_RULES["plan-writer step 6"][0], "Read the code");
+    expect(memoryRuleGaps(copy, builder)).toEqual([`plan-writer step 6: ${MEMORY_RULES["plan-writer step 6"][0]}`]);
+  });
+
+  test("memory: a plan-builder copy without the child rule is reported", () => {
+    const line = builder.split("\n").find((l) => l.startsWith("- **Every child**")) ?? "";
+    expect(line.length).toBeGreaterThan(0);
+    const copy = builder.replace(`${line}\n`, "");
+    expect(memoryRuleGaps(writer, copy)).toEqual(MEMORY_RULES["plan-builder children"].map((clause) => `plan-builder children: ${clause}`));
+  });
+});
+
 /**
  * Compares each planning skill's `metadata.suggested-effort` with its row in
  * docs/personas.md's suggested-model table and with the `#<variant>` its
@@ -1793,7 +1882,7 @@ test("plan-builder: a copy without a branch reply block is reported", () => {
 });
 
 /** The most bytes plan-builder's SKILL.md and references/receipts.md may hold together. */
-const BUILDER_BYTE_BUDGET = 50713;
+const BUILDER_BYTE_BUDGET = 58435;
 
 /** The size the slop reference stays under, in bytes. */
 const SLOP_REFERENCE_CAP = 3072;
@@ -2030,5 +2119,40 @@ describe("quality config", () => {
     const review = skillText("plan-result-review").replace("deploy, CI, lint, and hook files", "deploy and CI files");
     const writer = skillText("plan-writer").replace(/ When the project has no lint command[^.]*\./, "");
     expect(qualityConfigGaps(differences(), review, writer)).toEqual(["step 5 of plan-result-review does not name lint and hook files as strict", "step 5 of plan-writer does not name `quality-gates`"]);
+  });
+});
+
+describe("plan-result-review: later rounds", () => {
+  const stopped = {
+    status: "STOPPED" as const,
+    planIgnored: false,
+    todos: [{ id: "T1", passed: true }],
+    gates: { F1: "Done", F2: "Done", F3: "Done", F4: "Open" } as const,
+    rounds: 2,
+    blocking: ["D1"],
+    drift: [],
+  };
+  const owner = { words: "fix them and review again", kind: "round" as const };
+  const script = () => ({ findings: [{ files: ["src/a.ts"] }], verdicts: [{ verdict: "MATCH" as const }] });
+  const rounds = (review: string) =>
+    runFixRequest(builderText(), stopped, owner, script(), review)
+      .actions.map(summary)
+      .filter((l) => l.startsWith("round "));
+
+  test("the shipped text gives the rules for a round after the second, and the double starts round 3", () => {
+    const review = skillText("plan-result-review");
+    expect(laterRoundGaps(review)).toEqual([]);
+    expect(rounds(review)).toEqual(["round 3 MATCH"]);
+  });
+
+  test("a copy whose steps 3 and 10 name round 2 only is reported, and the double refuses round 3", () => {
+    const review = skillText("plan-result-review");
+    const copy = review
+      .replace("From round 2 on, compare against the build baseline, not an earlier round", "In round 2, compare against the build baseline, not round 1")
+      .replace("read the changes since the round before first", "read the changes since round 1 first")
+      .replace("From round 2 on, weigh every difference again", "In round 2, weigh every difference again");
+    expect(copy).not.toBe(review);
+    expect(laterRoundGaps(copy)).toEqual(["baseline", "since", "weigh"]);
+    expect(rounds(copy)).toEqual([]);
   });
 });
