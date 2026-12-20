@@ -15,6 +15,10 @@
  * `GIT_ALLOW_PROTOCOL=file:fake`, so no network transport can run, and with a
  * stub `gh` that records any call. The P cases push alone; the R cases open a
  * pull request through the stub, whose default host is github.com.
+ *
+ * The `guides` tests check that docs/planning.md, docs/personas.md, and the
+ * plan-builder row of README.md state each fact these cases show, and that a
+ * copy of a guide without one fact is reported.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -955,4 +959,83 @@ describe("owner requests: plan-builder step 12", () => {
     for (const form of ["`--no-verify`", "`LEFTHOOK=0`"]) expect(never.some((l) => l.includes(form))).toBe(true);
     expect(never.some((l) => l.startsWith("- NEVER push except in step 12"))).toBe(true);
   });
+});
+
+/** The guides an owner reads, each as the part of a file that must state the facts. */
+const REPO = join(import.meta.dir, "..", "..");
+type Guide = { name: string; file: string; part: (text: string) => string };
+const GUIDES: Guide[] = [
+  { name: "the planning guide", file: "docs/planning.md", part: (text) => text },
+  {
+    name: "the personas start row",
+    file: "docs/personas.md",
+    part: (text) => {
+      const at = text.indexOf("## Which agent to start");
+      if (at === -1) return "";
+      const next = text.indexOf("\n## ", at + 1);
+      const rows = text
+        .slice(at, next === -1 ? undefined : next)
+        .split("\n")
+        .filter((l) => l.startsWith("| "));
+      return rows.filter((r) => (r.split("|")[1] ?? "").includes("a fix")).join("\n");
+    },
+  },
+  { name: "the personas page", file: "docs/personas.md", part: (text) => text },
+  {
+    name: "the README row",
+    file: "README.md",
+    part: (text) =>
+      text
+        .split("\n")
+        .filter((l) => l.startsWith("| planning | [plan-builder]"))
+        .join("\n"),
+  },
+];
+
+/** A fact the cases show, the pattern a guide states it with, and the guides that must state it. */
+type GuideFact = { name: string; pattern: RegExp; shows: boolean; guides: string[] };
+const literally = (literal: string) => literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const caseOf = (id: string) => CASES.find((c) => c.id === id);
+const fixRounds = (id: string) => caseOf(id)?.ordered.filter((a) => a === FIX_ROUND).length ?? 0;
+const CONDITIONS = triggers(SKILL).map((t) => t.split(", unless")[0] as string);
+const GUIDE_FACTS: GuideFact[] = [
+  ...CONDITIONS.map((condition) => ({ name: `the size condition "${condition}"`, pattern: new RegExp(literally(condition)), shows: CONDITIONS.length === 5, guides: ["the planning guide"] })),
+  { name: "one further round per request", pattern: /one fix and one more result round/, shows: fixRounds("S8") === 1, guides: ["the planning guide", "the personas start row"] },
+  { name: 'two rounds for "until it passes"', pattern: /"fix them until it passes"[^.|]*\btwo\b/, shows: fixRounds("S3") === 2, guides: ["the planning guide", "the personas start row"] },
+  {
+    name: "a publish only on request",
+    pattern: /\bpush[^.|]*\bonly when you ask\b/,
+    shows: PUBLISH_CASES.some((c) => c.id === "P1") && PUSH.kind === "push",
+    guides: ["the planning guide", "the personas page", "the README row"],
+  },
+  {
+    name: "a draft when the build is not DONE",
+    pattern: /\bdraft\b[^.|]*\bnot DONE\b/,
+    shows: PULL_REQUEST_CASES.some((c) => c.id === "R2" && c.title.includes("--draft")),
+    guides: ["the planning guide", "the personas page", "the README row"],
+  },
+];
+
+/** Each fact a guide's part does not state, by name. */
+function guideGaps(guide: Guide, text: string): string[] {
+  const part = guide.part(text);
+  return GUIDE_FACTS.filter((f) => f.guides.includes(guide.name) && !f.pattern.test(part)).map((f) => `${guide.name}: ${f.name}`);
+}
+
+describe("owner requests: guides", () => {
+  test("guides: each guide agrees with the scenarios", () => {
+    expect(GUIDE_FACTS.filter((f) => !f.shows).map((f) => f.name)).toEqual([]);
+    expect(GUIDES.flatMap((g) => guideGaps(g, readFileSync(join(REPO, g.file), "utf8")))).toEqual([]);
+  });
+
+  for (const guide of GUIDES) {
+    for (const fact of GUIDE_FACTS.filter((f) => f.guides.includes(guide.name))) {
+      test(`guides: a copy of ${guide.name} without ${fact.name} is reported`, () => {
+        const text = readFileSync(join(REPO, guide.file), "utf8");
+        const copy = text.replace(new RegExp(fact.pattern.source, `${fact.pattern.flags}g`), "");
+        expect(copy).not.toBe(text);
+        expect(guideGaps(guide, copy)).toContain(`${guide.name}: ${fact.name}`);
+      });
+    }
+  }
 });
