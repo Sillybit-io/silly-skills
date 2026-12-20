@@ -73,7 +73,7 @@ A todo child records one receipt after its work:
 - **pass.** Only after the todo's real Acceptance command and every QA part ran and passed, and its commit (if `Commit: yes`) landed. Each check is a command that was really run, with its real exit code and what it printed, under the ids `--todo` prints: `acceptance`, and `qa:<label>` for each labelled QA part that is not `n/a`.
 - **block.** When the todo cannot finish; its note names what is missing.
 
-A fix child records one **fix** receipt with `F4` as its todo after a result round, and a final-wave child records one naming the gate it repaired. Its checks are the commands it re-ran, all passing.
+A fix child records one **fix** receipt with `F4` as its todo after a result round or an owner's fix request, and none after `FIX: NEEDS-PLAN`, and a final-wave child records one naming the gate it repaired. Its checks are the commands it re-ran, all passing.
 
 ## Assumptions and owner checks
 
@@ -221,7 +221,7 @@ bun <this-skill-base>/scripts/record-receipt.ts <plan> --event amend --note <the
 
 The command takes no `--todo`, `--check`, or `--recheck`. The receipt names `plan` as its todo, holds no checks and no prerequisites, and holds `approval`: the spec digest, the round, the verdict, and the gate record digest that the validator's review mode reports for the plan as it is. Before the command writes anything, it refuses, in this order, when:
 
-1. the reviews file holds a result review round: a build takes no plan change after its first result review, so later work is a new plan;
+1. the reviews file holds a result review round: a build takes no plan change after its first result review, so later work is a build fix, or a new plan the owner agrees to;
 2. a pass receipt has no `todoDigest`: a build begun before plan-builder 2.3.0 finishes on its approved plan;
 3. a todo is active;
 4. review mode does not report `gateEligible: true` for the plan as it is, as when the change altered a todo that already passed;
@@ -312,4 +312,4 @@ A failing gate is fixed in the same child: change the implementation, re-run the
 
 ## Result review rounds
 
-F4 is a fresh `plan-result-reviewer` child, given the plan path and the project root. Its verdict is `MATCH`, `ACCEPTED (<n> recorded)`, `MISMATCH (<n> blocking, <m> recorded)`, or `INCOMPLETE`. A build runs at most two result rounds. Only blocking differences go to a fix child; recorded ones stay in the round. After a second `MISMATCH`, the build stops and the owner decides.
+F4 is a fresh `plan-result-reviewer` child, given the plan path and the project root. Its verdict is `MATCH`, `ACCEPTED (<n> recorded)`, `MISMATCH (<n> blocking, <m> recorded)`, or `INCOMPLETE`. A build runs two result rounds on its own; a further round runs only when an owner's fix request buys it, by SKILL.md step 11. Only blocking differences go to a fix child; recorded ones stay in the round. After a second `MISMATCH`, or a later one with no attempt left, the build stops and the owner decides.

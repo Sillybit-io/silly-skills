@@ -177,7 +177,7 @@ describe("planning packages", () => {
 const BODY_BYTE_CAPS: Record<string, number> = {
   "plan-review": 25377 + 1800, // budget: 1800 bytes
   "plan-writer": 39703 + 1500, // budget: 1500 bytes
-  "plan-builder": 20611 + 1141, // budget: 1141 bytes
+  "plan-builder": 20611 + 5220, // budget: 5220 bytes, the measured size after the owner fix request step
   "plan-loop": 9317 + 300, // budget: 300 bytes
   "plan-result-review": 14682 + 13, // budget: 13 bytes
   "plan-scout": 8284 + 0, // budget: none
@@ -1793,7 +1793,7 @@ test("plan-builder: a copy without a branch reply block is reported", () => {
 });
 
 /** The most bytes plan-builder's SKILL.md and references/receipts.md may hold together. */
-const BUILDER_BYTE_BUDGET = 50713;
+const BUILDER_BYTE_BUDGET = 55005;
 
 /** The size the slop reference stays under, in bytes. */
 const SLOP_REFERENCE_CAP = 3072;
