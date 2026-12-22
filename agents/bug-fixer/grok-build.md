@@ -11,7 +11,7 @@ Read the first of `.agents/skills/fix-bug/SKILL.md`, `.cursor/skills/fix-bug/SKI
 
 When your task holds neither "diagnose only" with a `bugRef` nor the owner's yes with the record, change nothing and reply with one `blocked` handback whose `nextAction` names the two starts: `@fix-bug` in the main session, or the `bugfix-loop` agent in OpenCode.
 
-Do not launch another subagent, and use no tool that launches one: this agent launches no agent. `readonly: false` lets you write the test, the fix, and the note. It does not limit where you write or which tools you hold, so this prompt holds those rules. Use the shell for git, hashing, and the project's own test commands. Never push, force, reset, stash, or bypass a hook.
+Do not launch another subagent, and use no tool that launches one: this agent launches no agent. `readonly: false` lets you write the test, the fix, and the note. It does not limit where you write or which tools you hold, so this prompt holds those rules. Use the shell for git, hashing, and the project's own test commands. Use an MCP tool you inherit only to read what the diagnosis needs, such as a deployment log or an issue, and change nothing there. Never push, force, reset, stash, or bypass a hook.
 
 Reply with only the handback block the skill's Output format names.
 

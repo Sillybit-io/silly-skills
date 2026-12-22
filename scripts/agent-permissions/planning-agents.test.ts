@@ -805,7 +805,7 @@ describe("plan-researcher: one specialty per call, and scoped public browsing", 
     }
     // The repository parser rejects a wildcard action outright; were one read anyway, the browser check reports it too.
     const wildcard = text.replace(beforeEdit, `${grant("camofox_*")}${beforeEdit}`);
-    expect(parseFrontmatter(wildcard.split(/\r?\n/), { permissionList: true }).problems.map((p) => p.message)).toEqual(["permissions action 'camofox_*' must be a lowercase word or an MCP tool's '<server>_<tool>' name"]);
+    expect(parseFrontmatter(wildcard.split(/\r?\n/), { permissionList: true }).problems.map((p) => p.message)).toEqual(["permissions action 'camofox_*' must be a lowercase word"]);
     const rules = [...rulesFromText(text), { action: "camofox_*", resource: "*", effect: "allow" }];
     expect(researcherBrowserDifferences(rules)).toEqual([...CAMOFOX_TOOLS.map((tool) => `${tool} * is allow, not deny`), "camofox_camofox_import_cookies * is allow, not deny", "camofox_camofox_evaluate * is allow, not deny", "a browser rule is not one of the seven exact actions: camofox_*"]);
   });
@@ -1619,13 +1619,10 @@ const BUGFIX_LOOP_RULES: readonly string[] = [
   "skill * deny",
   "skill fix-bug allow",
   "shell * ask",
-  "coolify_search_resources * ask",
-  "coolify_get_application * ask",
-  "coolify_list_deployments * ask",
-  "coolify_get_deployment * ask",
-  "coolify_get_logs * ask",
-  "linear_SearchEntities * allow",
-  "linear_RetrieveEntities * allow",
+  "execute * ask",
+  "*_* * ask",
+  "external_directory * deny",
+  "opencode_* * deny",
   "subagent * deny",
   "subagent bug-fixer allow",
   "subagent bug-fix-reviewer allow",
@@ -1647,17 +1644,12 @@ const BUGFIX_LOOP_EFFECTS: readonly (readonly [string, string, string])[] = [
   ["shell", "git status > report.txt", "ask"],
   ["shell", "git rev-parse HEAD > report.txt", "ask"],
   ["shell", "git log -1 --output=report.txt", "ask"],
-  ["coolify_search_resources", "*", "ask"],
-  ["coolify_get_application", "*", "ask"],
-  ["coolify_list_deployments", "*", "ask"],
-  ["coolify_get_deployment", "*", "ask"],
+  ["execute", "*", "ask"],
   ["coolify_get_logs", "*", "ask"],
-  ["linear_SearchEntities", "*", "allow"],
-  ["linear_RetrieveEntities", "*", "allow"],
-  ["coolify_control", "*", "deny"],
-  ["coolify_deploy", "*", "deny"],
-  ["coolify_get_env_values", "*", "deny"],
-  ["linear_UpdateIssue", "*", "deny"],
+  ["coolify_control", "*", "ask"],
+  ["linear_UpdateIssue", "*", "ask"],
+  ["external_directory", "/etc/*", "deny"],
+  ["opencode_session_create", "*", "deny"],
   ["edit", "src/app.ts", "deny"],
   ["subagent", "bug-fixer", "allow"],
   ["subagent", "bug-fix-reviewer", "allow"],
@@ -1665,8 +1657,6 @@ const BUGFIX_LOOP_EFFECTS: readonly (readonly [string, string, string])[] = [
   ["subagent", "bugfix-loop", "deny"],
   ["subagent", "plan-writer", "deny"],
   ["webfetch", "https://example.com/", "deny"],
-  ["execute", "*", "deny"],
-  ["camofox_create_tab", "*", "deny"],
 ];
 
 /** Checks bugfix-loop's OpenCode rules: the first rule denies every action,
@@ -1689,7 +1679,7 @@ function bugfixLoopDifferences(rules: readonly Rule[]): string[] {
   return differences;
 }
 
-describe("bugfix-loop: fix-bug's parent, with no edit and every shell command asked", () => {
+describe("bugfix-loop: fix-bug's parent, with no edit and every shell command and MCP tool asked", () => {
   const rulesOf = () => frontmatterOf("bugfix-loop", "opencode.md").permissions;
   const flip = (effectName: string) => (effectName === "allow" ? "deny" : "allow");
 
@@ -1703,17 +1693,7 @@ describe("bugfix-loop: fix-bug's parent, with no edit and every shell command as
   // One breaking copy per rule: the copy turns that rule's effect over (ask
   // becomes allow), and the check names what changed.
   const BREAKS: readonly (readonly string[])[] = [
-    [
-      "the first rule is not a deny on every action",
-      "coolify_control * is allow, not deny",
-      "coolify_deploy * is allow, not deny",
-      "coolify_get_env_values * is allow, not deny",
-      "linear_UpdateIssue * is allow, not deny",
-      "edit src/app.ts is allow, not deny",
-      "webfetch https://example.com/ is allow, not deny",
-      "execute * is allow, not deny",
-      "camofox_create_tab * is allow, not deny",
-    ],
+    ["the first rule is not a deny on every action", "edit src/app.ts is allow, not deny", "webfetch https://example.com/ is allow, not deny"],
     ["read src/app.ts is deny, not allow"],
     ["read .env is allow, not deny"],
     ["read config/.env.local is allow, not deny"],
@@ -1724,13 +1704,10 @@ describe("bugfix-loop: fix-bug's parent, with no edit and every shell command as
     ["skill plan-loop is allow, not deny"],
     ["skill fix-bug is deny, not allow"],
     ["shell git status > report.txt is allow, not ask", "shell git rev-parse HEAD > report.txt is allow, not ask", "shell git log -1 --output=report.txt is allow, not ask"],
-    ["coolify_search_resources * is allow, not ask"],
-    ["coolify_get_application * is allow, not ask"],
-    ["coolify_list_deployments * is allow, not ask"],
-    ["coolify_get_deployment * is allow, not ask"],
-    ["coolify_get_logs * is allow, not ask"],
-    ["linear_SearchEntities * is deny, not allow"],
-    ["linear_RetrieveEntities * is deny, not allow"],
+    ["execute * is allow, not ask"],
+    ["coolify_get_logs * is allow, not ask", "coolify_control * is allow, not ask", "linear_UpdateIssue * is allow, not ask"],
+    ["external_directory /etc/* is allow, not deny"],
+    ["opencode_session_create * is allow, not deny"],
     ["subagent general is allow, not deny", "subagent bugfix-loop is allow, not deny", "subagent plan-writer is allow, not deny"],
     ["subagent bug-fixer is deny, not allow"],
     ["subagent bug-fix-reviewer is deny, not allow"],
@@ -1749,7 +1726,7 @@ describe("bugfix-loop: fix-bug's parent, with no edit and every shell command as
   test("a copy with an edit grant, a shell allow, or a third launch is reported", () => {
     const rules = rulesOf();
     const added = (rule: Rule) => bugfixLoopDifferences([...rules, rule]);
-    expect(added({ action: "linear_*", resource: "*", effect: "allow" })).toEqual(["linear_UpdateIssue * is allow, not deny"]);
+    expect(added({ action: "linear_*", resource: "*", effect: "allow" })).toEqual(["linear_UpdateIssue * is allow, not ask"]);
     expect(added({ action: "edit", resource: "*", effect: "allow" })).toEqual(["an edit rule is present", "edit src/app.ts is allow, not deny"]);
     expect(added({ action: "shell", resource: "git *", effect: "allow" })).toEqual(["2 shell rules, not 1", "shell git status > report.txt is allow, not ask", "shell git rev-parse HEAD > report.txt is allow, not ask", "shell git log -1 --output=report.txt is allow, not ask"]);
     expect(added({ action: "subagent", resource: "plan-writer", effect: "allow" })).toEqual(["subagent plan-writer is allow, not deny"]);

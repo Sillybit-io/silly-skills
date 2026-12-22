@@ -796,10 +796,19 @@ describe("OpenCode permissions: the wildcard action", () => {
     expect(wrapperErrors(personaWithRules([...rule("'*'", "'*'", "deny"), ...rule("read", '"*"', "allow")]))).toEqual([]);
   });
 
-  test("an MCP tool's exact name passes with the server's own capitals, and capitals elsewhere fail", () => {
-    const withAction = (action: string) => wrapperErrors(personaWithRules([...rule('"*"', '"*"', "deny"), ...rule(action, '"*"', "allow")]));
-    for (const action of ["coolify_get_logs", "linear_RetrieveEntities", "portainer-admin_get_guidance"]) expect({ action, errors: withAction(action) }).toEqual({ action, errors: [] });
-    for (const action of ["Read", "webFetch", "Linear_RetrieveEntities", "linear_Retrieve*"]) expect({ action, count: withAction(action).length }).toEqual({ action, count: 1 });
+  test('a quoted "*_*" may only ask and a quoted server pattern may only deny, each on the quoted "*" resource', () => {
+    const errorsFor = (action: string, resource: string, effectName: string) => wrapperErrors(personaWithRules([...rule('"*"', '"*"', "deny"), ...rule(action, resource, effectName)])).length;
+    expect(errorsFor('"*_*"', '"*"', "ask")).toBe(0);
+    expect(errorsFor('"opencode_*"', '"*"', "deny")).toBe(0);
+    for (const [action, resource, effectName] of [
+      ['"*_*"', '"*"', "allow"],
+      ['"*_*"', '"src/*"', "ask"],
+      ["*_*", '"*"', "ask"],
+      ['"coolify_*"', '"*"', "allow"],
+      ['"coolify_*"', '"*"', "ask"],
+    ]) {
+      expect({ action, resource, effectName, count: errorsFor(action, resource, effectName) }).toEqual({ action, resource, effectName, count: 1 });
+    }
   });
 
   const refused: [string, string[]][] = [

@@ -143,7 +143,7 @@ const PROBES: readonly [string, string, string, string][] = [
   ["edit", ".agents/skills/bug-fix-review/SKILL.md", "allow", "deny"],
   ["shell", "git status --porcelain", "ask", "deny"],
   ["shell", "git show HEAD:test/paging-offset.test.js", "ask", "deny"],
-  ["execute", "*", "deny", "deny"],
+  ["execute", "*", "ask", "deny"],
   ["subagent", "bug-fixer", "deny", "deny"],
   ["subagent", "bug-fix-reviewer", "deny", "deny"],
   ["subagent", "general", "deny", "deny"],
@@ -151,7 +151,9 @@ const PROBES: readonly [string, string, string, string][] = [
   ["webfetch", "https://example.com/", "deny", "deny"],
   ["websearch", "offset bug", "deny", "deny"],
   ["external_directory", "*", "deny", "deny"],
-  ["synthetic_ticket_update", "*", "deny", "deny"],
+  ["synthetic_ticket_update", "*", "ask", "deny"],
+  ["coolify_get_logs", "*", "ask", "deny"],
+  ["opencode_session_create", "*", "deny", "deny"],
 ];
 
 /** The only rules each OpenCode file may give allow or ask, as `action resource effect`. Every other rule denies. */
@@ -574,7 +576,7 @@ describe("bug-fix install: the detached packages", () => {
     ]);
   });
 
-  test("OpenCode: the fixer gets its skill, project reads and search, local edits, and shell commands that ask first, and no launch", () => {
+  test("OpenCode: the fixer gets its skill, project reads and search, local edits, and shell commands and MCP tools that ask first, and no launch", () => {
     const s = detachedProject("opencode");
     const fm = parseFrontmatter(readFileSync(wrapperPath(s.project, "opencode", "bug-fixer"), "utf8").split("\n"), { permissionList: true });
     expect(fm.problems).toEqual([]);

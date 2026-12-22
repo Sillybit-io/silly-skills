@@ -341,7 +341,10 @@ const WILDCARD_ACTION_RULE = 'permissions action "*" is allowed only in the firs
  * `"*"` may open the list as a deny on the quoted resource `"*"`. That rule
  * turns OpenCode's allow-all base policy into a deny-all one, so the rules
  * after it are the only grants. Anywhere else, or with another resource or
- * effect, a wildcard action would grant or ask for every tool at once.
+ * effect, a wildcard action would grant or ask for every tool at once. Two
+ * quoted patterns on the quoted resource `"*"` are allowed after it: `"*_*"`
+ * may only ask, which covers every MCP tool, since OpenCode names one
+ * `<server>_<tool>`; and `"<server>_*"` may only deny.
  */
 export function parseFrontmatter(lines: string[], options?: { permissionList?: boolean }): Frontmatter {
   const top: Record<string, string> = {};
@@ -409,11 +412,17 @@ export function parseFrontmatter(lines: string[], options?: { permissionList?: b
       permissions.push(rule);
       return;
     }
-    // A built-in action is lowercase. An MCP tool's name keeps the server's own capitals after the first underscore.
-    if (!/^[a-z][a-z0-9-]*(?:_[A-Za-z0-9_-]*)?$/.test(rule.action)) {
+    const quotedAll = draft.quoted.has("action") && rule.resource === "*" && draft.quoted.has("resource");
+    const asksEveryMcpTool = rule.action === "*_*" && rule.effect === "ask";
+    const deniesOneServer = /^[a-z][a-z0-9-]*_\*$/.test(rule.action) && rule.effect === "deny";
+    if (quotedAll && (asksEveryMcpTool || deniesOneServer)) {
+      permissions.push(rule);
+      return;
+    }
+    if (!/^[a-z][a-z0-9_-]*$/.test(rule.action)) {
       problems.push({
         line: rule.line,
-        message: `permissions action '${rule.action}' must be a lowercase word or an MCP tool's '<server>_<tool>' name`,
+        message: `permissions action '${rule.action}' must be a lowercase word`,
       });
       return;
     }
