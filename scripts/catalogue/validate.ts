@@ -341,7 +341,10 @@ const WILDCARD_ACTION_RULE = 'permissions action "*" is allowed only in the firs
  * `"*"` may open the list as a deny on the quoted resource `"*"`. That rule
  * turns OpenCode's allow-all base policy into a deny-all one, so the rules
  * after it are the only grants. Anywhere else, or with another resource or
- * effect, a wildcard action would grant or ask for every tool at once.
+ * effect, a wildcard action would grant or ask for every tool at once. Two
+ * quoted patterns on the quoted resource `"*"` are allowed after it: `"*_*"`
+ * may only ask, which covers every MCP tool, since OpenCode names one
+ * `<server>_<tool>`; and `"<server>_*"` may only deny.
  */
 export function parseFrontmatter(lines: string[], options?: { permissionList?: boolean }): Frontmatter {
   const top: Record<string, string> = {};
@@ -406,6 +409,13 @@ export function parseFrontmatter(lines: string[], options?: { permissionList?: b
         problems.push({ line: rule.line, message: WILDCARD_ACTION_RULE });
         return;
       }
+      permissions.push(rule);
+      return;
+    }
+    const quotedAll = draft.quoted.has("action") && rule.resource === "*" && draft.quoted.has("resource");
+    const asksEveryMcpTool = rule.action === "*_*" && rule.effect === "ask";
+    const deniesOneServer = /^[a-z][a-z0-9-]*_\*$/.test(rule.action) && rule.effect === "deny";
+    if (quotedAll && (asksEveryMcpTool || deniesOneServer)) {
       permissions.push(rule);
       return;
     }

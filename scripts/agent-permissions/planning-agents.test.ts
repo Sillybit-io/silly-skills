@@ -822,8 +822,8 @@ describe("plan-researcher: one specialty per call, and scoped public browsing", 
   test("the three listed specialties share the technical model and effort without preloading a skill", () => {
     const claude = frontmatterOf("plan-researcher", "claude-code.md").top;
     expect({ model: claude.model, effort: claude.effort, skills: claude.skills, tools: claude.tools }).toEqual({ model: "sonnet", effort: "high", skills: undefined, tools: "Read, Grep, Glob, Write, WebSearch, WebFetch, Skill" });
-    expect(frontmatterOf("plan-researcher", "opencode.md").top.model).toBe("anthropic/claude-sonnet-5-5#high");
-    expect(frontmatterOf("plan-researcher", "grok-build.md").top.model).toBe("claude-sonnet-5-5[effort=high]");
+    expect(frontmatterOf("plan-researcher", "opencode.md").top.model).toBe("anthropic/claude-sonnet-5-6#high");
+    expect(frontmatterOf("plan-researcher", "grok-build.md").top.model).toBe("claude-sonnet-5-6[effort=high]");
     expect(
       readWrapper("plan-researcher", "skill")
         .replace(/\r?\n$/, "")
@@ -831,7 +831,7 @@ describe("plan-researcher: one specialty per call, and scoped public browsing", 
         .map((line) => line.trim()),
     ).toEqual(RESEARCH_SKILLS);
     const skill = parseFrontmatter(readFileSync(join(repo, "skills/research/technical-research/SKILL.md"), "utf8").split(/\r?\n/)).nested.metadata;
-    expect(skill).toMatchObject({ "suggested-model": "anthropic/claude-sonnet-5-5", "suggested-effort": "high" });
+    expect(skill).toMatchObject({ "suggested-model": "anthropic/claude-sonnet-5-6", "suggested-effort": "high" });
     for (const other of ["idea-research", "ui-ux-research"]) {
       const metadata = parseFrontmatter(readFileSync(join(repo, "skills/research", other, "SKILL.md"), "utf8").split(/\r?\n/)).nested.metadata ?? {};
       expect({ other, model: "suggested-model" in metadata }).toEqual({ other, model: false });
@@ -1619,6 +1619,10 @@ const BUGFIX_LOOP_RULES: readonly string[] = [
   "skill * deny",
   "skill fix-bug allow",
   "shell * ask",
+  "execute * ask",
+  "*_* * ask",
+  "external_directory * deny",
+  "opencode_* * deny",
   "subagent * deny",
   "subagent bug-fixer allow",
   "subagent bug-fix-reviewer allow",
@@ -1640,6 +1644,12 @@ const BUGFIX_LOOP_EFFECTS: readonly (readonly [string, string, string])[] = [
   ["shell", "git status > report.txt", "ask"],
   ["shell", "git rev-parse HEAD > report.txt", "ask"],
   ["shell", "git log -1 --output=report.txt", "ask"],
+  ["execute", "*", "ask"],
+  ["coolify_get_logs", "*", "ask"],
+  ["coolify_control", "*", "ask"],
+  ["linear_UpdateIssue", "*", "ask"],
+  ["external_directory", "/etc/*", "deny"],
+  ["opencode_session_create", "*", "deny"],
   ["edit", "src/app.ts", "deny"],
   ["subagent", "bug-fixer", "allow"],
   ["subagent", "bug-fix-reviewer", "allow"],
@@ -1647,8 +1657,6 @@ const BUGFIX_LOOP_EFFECTS: readonly (readonly [string, string, string])[] = [
   ["subagent", "bugfix-loop", "deny"],
   ["subagent", "plan-writer", "deny"],
   ["webfetch", "https://example.com/", "deny"],
-  ["execute", "*", "deny"],
-  ["camofox_create_tab", "*", "deny"],
 ];
 
 /** Checks bugfix-loop's OpenCode rules: the first rule denies every action,
@@ -1671,7 +1679,7 @@ function bugfixLoopDifferences(rules: readonly Rule[]): string[] {
   return differences;
 }
 
-describe("bugfix-loop: fix-bug's parent, with no edit and every shell command asked", () => {
+describe("bugfix-loop: fix-bug's parent, with no edit and every shell command and MCP tool asked", () => {
   const rulesOf = () => frontmatterOf("bugfix-loop", "opencode.md").permissions;
   const flip = (effectName: string) => (effectName === "allow" ? "deny" : "allow");
 
@@ -1685,7 +1693,7 @@ describe("bugfix-loop: fix-bug's parent, with no edit and every shell command as
   // One breaking copy per rule: the copy turns that rule's effect over (ask
   // becomes allow), and the check names what changed.
   const BREAKS: readonly (readonly string[])[] = [
-    ["the first rule is not a deny on every action", "edit src/app.ts is allow, not deny", "webfetch https://example.com/ is allow, not deny", "execute * is allow, not deny", "camofox_create_tab * is allow, not deny"],
+    ["the first rule is not a deny on every action", "edit src/app.ts is allow, not deny", "webfetch https://example.com/ is allow, not deny"],
     ["read src/app.ts is deny, not allow"],
     ["read .env is allow, not deny"],
     ["read config/.env.local is allow, not deny"],
@@ -1696,6 +1704,10 @@ describe("bugfix-loop: fix-bug's parent, with no edit and every shell command as
     ["skill plan-loop is allow, not deny"],
     ["skill fix-bug is deny, not allow"],
     ["shell git status > report.txt is allow, not ask", "shell git rev-parse HEAD > report.txt is allow, not ask", "shell git log -1 --output=report.txt is allow, not ask"],
+    ["execute * is allow, not ask"],
+    ["coolify_get_logs * is allow, not ask", "coolify_control * is allow, not ask", "linear_UpdateIssue * is allow, not ask"],
+    ["external_directory /etc/* is allow, not deny"],
+    ["opencode_session_create * is allow, not deny"],
     ["subagent general is allow, not deny", "subagent bugfix-loop is allow, not deny", "subagent plan-writer is allow, not deny"],
     ["subagent bug-fixer is deny, not allow"],
     ["subagent bug-fix-reviewer is deny, not allow"],
@@ -1714,6 +1726,7 @@ describe("bugfix-loop: fix-bug's parent, with no edit and every shell command as
   test("a copy with an edit grant, a shell allow, or a third launch is reported", () => {
     const rules = rulesOf();
     const added = (rule: Rule) => bugfixLoopDifferences([...rules, rule]);
+    expect(added({ action: "linear_*", resource: "*", effect: "allow" })).toEqual(["linear_UpdateIssue * is allow, not ask"]);
     expect(added({ action: "edit", resource: "*", effect: "allow" })).toEqual(["an edit rule is present", "edit src/app.ts is allow, not deny"]);
     expect(added({ action: "shell", resource: "git *", effect: "allow" })).toEqual(["2 shell rules, not 1", "shell git status > report.txt is allow, not ask", "shell git rev-parse HEAD > report.txt is allow, not ask", "shell git log -1 --output=report.txt is allow, not ask"]);
     expect(added({ action: "subagent", resource: "plan-writer", effect: "allow" })).toEqual(["subagent plan-writer is allow, not deny"]);

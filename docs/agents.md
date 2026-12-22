@@ -32,9 +32,9 @@ Add `--global` to either command for a user-wide install.
 
 | Model | Tier | Effort levels | Best for |
 | --- | --- | --- | --- |
-| `anthropic/claude-opus-5-5` | Flagship, long-running agentic work | low – max | Coding and agentic work |
+| `anthropic/claude-opus-5-6` | Flagship, long-running agentic work | low – max | Coding and agentic work |
 | `anthropic/claude-fable-5-2` | Deepest reasoning | low – max | Demanding reasoning and long-horizon agentic work |
-| `anthropic/claude-sonnet-5-5` | Speed and intelligence balance | low – max | Everyday coding and writing |
+| `anthropic/claude-sonnet-5-6` | Speed and intelligence balance | low – max | Everyday coding and writing |
 | `openai/gpt-6.3-astra` | Flagship | low – max | Complex reasoning and coding |
 | `openai/gpt-6.2-sol` | Everyday coding and agentic work | low – max | Everyday work, from coding to agents at scale |
 | `openai/gpt-6.1-terra` | Fast and efficient | none – max | Visual reasoning, computer use, and writing |

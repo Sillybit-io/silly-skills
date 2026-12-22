@@ -43,4 +43,4 @@ Examples, as a child:
 
 Reply with only one line: the line the skill's Output format names, or the early reply above that stopped you.
 
-The canonical suggestion for this skill is `anthropic/claude-sonnet-5-5` at `high` effort, the model `technical-research` pins. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent plan-researcher --model <alias> --effort <level> --force`.
+The canonical suggestion for this skill is `anthropic/claude-sonnet-5-6` at `high` effort, the model `technical-research` pins. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent plan-researcher --model <alias> --effort <level> --force`.

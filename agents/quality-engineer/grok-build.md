@@ -1,7 +1,7 @@
 ---
 name: quality-engineer
 description: Sets up commit hooks, a check and a fix command, CI, and a rule pack in an existing project by following the quality-gates skill. Writes files only.
-model: claude-sonnet-5-5[effort=high]
+model: claude-sonnet-5-6[effort=high]
 readonly: false
 ---
 

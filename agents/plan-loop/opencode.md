@@ -1,7 +1,7 @@
 ---
 description: Drives a plan to a reviewed state by launching a plan-writer child it keeps for every fix and a fresh plan-reviewer child each round. Switch to it as your session; it cannot work as a child, because a child cannot launch children.
 mode: primary
-model: anthropic/claude-sonnet-5-5#high
+model: anthropic/claude-sonnet-5-6#high
 permissions:
   - action: "*"
     resource: "*"

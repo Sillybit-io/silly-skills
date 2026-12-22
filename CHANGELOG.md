@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `fix-bug` 2.1.0: the run reads a log, a deployment record, or an issue itself, with the tools its session has, MCP servers included, such as Coolify's `get_logs`, before it asks the owner to paste anything. It follows the project's rules for that service, reads production only where they allow it, and quotes no secret or personal data. The parent calls a tool that changes something, such as a restart or an issue edit, only when the owner asks for it or says yes to that exact call; the fixer only reads. When no tool reaches the evidence or a call fails, the parent names the tool and asks for sanitized evidence as before. A log from a deployed app is not a strict trigger by itself, and an `unclear` stop whose answer sits in a readable log is answered from it first.
+- The `bugfix-loop` and `bug-fixer` personas can use every MCP tool the project connects, and each call asks first. Their OpenCode files add `ask` rules for `execute` and `"*_*"`, and deny `external_directory` and `"opencode_*"`, so no session tool is reachable by a rule. The parent's check of the fixer names the new rules. The rules come after the project's own, so a `deny` for an MCP tool under `permissions` becomes `ask`, while one under `policies` still blocks. The Claude Code files say which names an owner may add. `bug-fix-reviewer` is unchanged and gets no MCP tool. An installed persona keeps the old rules until you reinstall it with `--force`; reinstall it together with the skill.
+- `create-agent` 3.1.0: a persona whose workflow needs whatever MCP servers a project connects may ask for all of them. The step names the rules, and still allows no server, bare name, or `execute`. The catalogue validator accepts a quoted `"*_*"` only as `ask`, and a quoted `"<server>_*"` only as `deny`.
+
+### Changed
+
+- `fix-bug` 2.1.0, `plan-scout` 0.1.2, `plan-loop` 2.1.1, `quality-gates` 0.2.2, and `technical-research` 1.0.1 suggest `anthropic/claude-sonnet-5-6` instead of `anthropic/claude-sonnet-5-5`. `plan-builder` 6.3.2 and `ui-engineering` 0.1.2 suggest `anthropic/claude-opus-5-6` instead of `anthropic/claude-opus-5-5`. The efforts are unchanged. The persona files follow, and `docs/personas.md` and `docs/agents.md` name the new models.
+
 ## [2.1.0] - 2026-12-20
 
 ### Added

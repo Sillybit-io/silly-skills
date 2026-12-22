@@ -1765,7 +1765,7 @@ describe("fix-bug package", () => {
     const end = SHIPPED.indexOf("\n---", 3);
     const fm = parseFrontmatter(SHIPPED.slice(0, end + 4).split("\n"));
     expect(fm.problems).toEqual([]);
-    expect(fm.nested.metadata).toEqual({ version: "2.0.1", category: "engineering", "suggested-model": "anthropic/claude-sonnet-5-5", "suggested-effort": "high" });
+    expect(fm.nested.metadata).toEqual({ version: "2.1.0", category: "engineering", "suggested-model": "anthropic/claude-sonnet-5-6", "suggested-effort": "high" });
     expect(fm.top.description.length).toBeLessThan(700);
     const body = SHIPPED.slice(end + 4);
     expect(body.split("\n").length).toBeLessThan(500);
@@ -1804,7 +1804,7 @@ describe("bug-fixer persona", () => {
   test("OpenCode: the initial deny leaves only the fixer's own grants, over the base policy and earlier grants", () => {
     const top = fm("opencode.md");
     expect(top.top.mode).toBe("subagent");
-    expect(top.top.model).toBe("anthropic/claude-sonnet-5-5#high");
+    expect(top.top.model).toBe("anthropic/claude-sonnet-5-6#high");
     const rules = top.permissions;
     expect(rules[0]).toMatchObject({ action: "*", resource: "*", effect: "deny" });
     const earlier: Rule[] = [
@@ -1826,8 +1826,11 @@ describe("bug-fixer persona", () => {
       ["question", "*", "deny"],
       ["webfetch", "https://example.com/", "deny"],
       ["websearch", "offset bug", "deny"],
-      ["execute", "*", "deny"],
-      ["synthetic_ticket_update", "*", "deny"],
+      ["execute", "*", "ask"],
+      ["synthetic_ticket_update", "*", "ask"],
+      ["coolify_get_logs", "*", "ask"],
+      ["external_directory", "/etc/*", "deny"],
+      ["opencode_session_create", "*", "deny"],
       ["read", ".env", "deny"],
       ["read", "config/.env.local", "deny"],
       ["read", ".env.example", "allow"],
@@ -1843,7 +1846,7 @@ describe("bug-fixer persona", () => {
     expect(claude.skills).toBe("[fix-bug]");
     expect({ model: claude.model, effort: claude.effort }).toEqual({ model: "sonnet", effort: "high" });
     const cursor = fm("grok-build.md").top;
-    expect({ model: cursor.model, readonly: cursor.readonly }).toEqual({ model: "claude-sonnet-5-5[effort=high]", readonly: "false" });
+    expect({ model: cursor.model, readonly: cursor.readonly }).toEqual({ model: "claude-sonnet-5-6[effort=high]", readonly: "false" });
     expect(file("grok-build.md")).toContain("Do not launch another subagent");
   });
 
@@ -1874,6 +1877,11 @@ describe("bug-fixer persona", () => {
 const CONTRACT: { role: Role; label: string; names: string[] }[] = [
   {
     role: "Parent",
+    label: "Take the report.",
+    names: ["read it yourself before you ask the owner", "this session's tools, MCP servers included", "Coolify's `get_logs`", "the project's rules", "read production only where they allow it", "says yes to that exact call", "never for a credential"],
+  },
+  {
+    role: "Parent",
     label: "Check the fixer.",
     names: [
       "Before each launch or further prompt",
@@ -1895,7 +1903,7 @@ const CONTRACT: { role: Role; label: string; names: string[] }[] = [
   },
   { role: "Parent", label: "Check the red test.", names: ["SHA-256", "`digest`", "`blocked`", "ask for no approval"] },
   { role: "Parent", label: "Ask for approval.", names: ["`test`", "`failure`", "`cause`", "`edit`", "Ask once"] },
-  { role: "Parent", label: "Relay a stop.", names: ["`attempts`", "`observations`", "`candidates`", "`inputs`", "never for approval", "starts again at Screen"] },
+  { role: "Parent", label: "Relay a stop.", names: ["`attempts`", "`observations`", "`candidates`", "`inputs`", "read it yourself", "never for approval", "starts again at Screen"] },
   {
     role: "Parent",
     label: "Pass the yes.",
@@ -1915,7 +1923,7 @@ const CONTRACT: { role: Role; label: string; names: string[] }[] = [
     ],
   },
   { role: "Parent", label: "Report.", names: ["admitted fresh reviewer's turn for this package", ...REPORT_READS, STABLE_REPORT, REPORT_BRANCH, REPORT_HEAD, REPORT_SOURCE, "A green test is not a review", "never push"] },
-  { role: "Worker", label: "Diagnose only.", names: ["already holds the owner's yes and a record starts at Check the yes"] },
+  { role: "Worker", label: "Diagnose only.", names: ["already holds the owner's yes and a record starts at Check the yes", "read it with an MCP tool you hold", "change nothing there"] },
   { role: "Worker", label: "Check the yes.", names: ["the whole record", "`command`", "`failure`", "`scope`", "`edit`", "only from this record", "A missing field", "`drift`"] },
   { role: "Worker", label: "Fix.", names: ["stable command view", "first nonzero exit", "formatter", "once more", "`drift`", "`blocked`", "`trigger`", "uncommitted", "no commit"] },
   { role: "Worker", label: "Scope stop.", names: ["second implementation file", "an earlier yes does not cover it", "`scope`", "`nextRole` `plan-writer`", "`paths`", "untouched", "no commit"] },

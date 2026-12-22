@@ -22,6 +22,8 @@ Then start a run and give it the report: a description, an issue, a log, a CI fa
 
 The main session launches `bug-fixer` to find the cause, and after the fix it launches a fresh `bug-fix-reviewer`. You can also call either child directly, like any subagent, but that does not start a fix: a child started on its own has no parent to check its limits, ask for your approval, or launch the review. A `bug-fixer` you ask for by name changes nothing and replies with one `blocked` handback that names the two starts: `@fix-bug` in the main session, or the `bugfix-loop` agent in OpenCode.
 
+When a log, a deployment record, or an issue could show the failure, the run reads it itself before it asks you to paste anything. In OpenCode, `bugfix-loop` and `bug-fixer` can use every tool of every MCP server your project connects, such as Coolify's `get_logs`, and each call asks you first. Reads and changes both ask, so check what a call does before you allow it. Two prompts can appear for one call: one for the Code Mode script, and one for the tool inside it. A script can also fetch a URL, so read it before you say yes. These agent rules come after your own permission rules, so they turn a `deny` you wrote for an MCP tool under `permissions` into `ask`; a `deny` under `policies` still blocks. `bug-fix-reviewer` gets no MCP tool: it judges only the commit and the evidence in front of it, and asks the parent for anything missing. The Claude Code files name the tools to add by hand.
+
 To have a plain bug report start the skill too, a project can copy this line into its own agent rules, such as `AGENTS.md`:
 
 ```text

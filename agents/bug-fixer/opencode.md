@@ -1,7 +1,7 @@
 ---
 description: Diagnoses one small bug with a failing regression test and, after the owner's yes through the parent, fixes and commits it on a local fix branch, by following the fix-bug skill. A run starts with `@fix-bug` in the main session or, in OpenCode, with the `bugfix-loop` agent, which launches this child.
 mode: subagent
-model: anthropic/claude-sonnet-5-5#high
+model: anthropic/claude-sonnet-5-6#high
 permissions:
   - action: "*"
     resource: "*"
@@ -30,6 +30,18 @@ permissions:
   - action: shell
     resource: "*"
     effect: ask
+  - action: execute
+    resource: "*"
+    effect: ask
+  - action: "*_*"
+    resource: "*"
+    effect: ask
+  - action: external_directory
+    resource: "*"
+    effect: deny
+  - action: "opencode_*"
+    resource: "*"
+    effect: deny
   - action: skill
     resource: "*"
     effect: deny
@@ -49,7 +61,7 @@ Run the skill's Worker steps for the task you were given: "diagnose only" with a
 
 When your task holds neither "diagnose only" with a `bugRef` nor the owner's yes with the record, change nothing and reply with one `blocked` handback whose `nextAction` names the two starts: `@fix-bug` in the main session, or the `bugfix-loop` agent in OpenCode.
 
-The first rule denies every action, so only the rules after it grant anything: reading and searching the project, edits, the `fix-bug` skill, and shell commands, each of which asks first. Every other tool, MCP and Code Mode tools included, is denied. This agent launches no agent: the `subagent` rule denies every launch. These rules are not a filesystem sandbox: never write outside the project through the shell. Never push, force, reset, stash, or bypass a hook.
+The first rule denies every action, so only the rules after it grant anything: reading and searching the project, edits, the `fix-bug` skill, and shell commands and MCP tools, each of which asks the owner first. Every tool of every MCP server the project connects is there for you, through Code Mode or as a direct tool. Use them to read what the diagnosis needs, such as Coolify's `get_logs` or a Linear issue, and change nothing there: a change goes back to the parent. Use Code Mode only to reach those MCP tools, never to start a session or an agent or to fetch a page. Every other tool, paths outside the project and OpenCode's own session tools included, is denied. This agent launches no agent: the `subagent` rule denies every launch. These rules are not a filesystem sandbox: never write outside the project through the shell. Never push, force, reset, stash, or bypass a hook.
 
 Reply with only the handback block the skill's Output format names.
 

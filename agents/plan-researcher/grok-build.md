@@ -1,7 +1,7 @@
 ---
 name: plan-researcher
 description: Answers research questions from the public web. It picks one of idea-research, technical-research, or ui-ux-research by the evidence the questions need, loads only that skill, and writes one note with a source ledger under docs/plans/research/. Use only when asked for a research note.
-model: claude-sonnet-5-5[effort=high]
+model: claude-sonnet-5-6[effort=high]
 readonly: false
 ---
 

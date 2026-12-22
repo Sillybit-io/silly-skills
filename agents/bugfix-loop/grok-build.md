@@ -1,7 +1,7 @@
 ---
 name: bugfix-loop
 description: Runs the fix-bug skill's Parent steps for one small bug, launching a bug-fixer child to diagnose and fix it and a fresh bug-fix-reviewer child to check the commit. Grok Build runs it as a subagent, where it only replies that the owner's own session must start the fix.
-model: claude-sonnet-5-5[effort=high]
+model: claude-sonnet-5-6[effort=high]
 readonly: true
 ---
 

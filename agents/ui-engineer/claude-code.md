@@ -15,4 +15,4 @@ Run the skill's Workflow from step 1 against the change you were given. If a bro
 
 Reply with only the change report the skill's Output format names. Never restate the touched files' full contents.
 
-The canonical suggestion for this skill is `anthropic/claude-opus-5-5` at `high` effort. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent ui-engineer --model <alias> --effort <level> --force`.
+The canonical suggestion for this skill is `anthropic/claude-opus-5-6` at `high` effort. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent ui-engineer --model <alias> --effort <level> --force`.

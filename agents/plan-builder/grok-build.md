@@ -1,7 +1,7 @@
 ---
 name: plan-builder
 description: Builds a reviewed plan by following the plan-builder skill. Use to build, implement, or resume a reviewed plan.
-model: claude-opus-5-5[effort=high]
+model: claude-opus-5-6[effort=high]
 readonly: false
 ---
 

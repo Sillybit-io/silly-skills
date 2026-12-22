@@ -11,7 +11,7 @@ To pin the suggested model, install the skill's persona from `agents/`. The fold
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/scripts/agent-install.sh | sh -s -- --tool opencode --agent plan-reviewer
 curl -fsSL https://raw.githubusercontent.com/Sillybit-io/silly-skills/main/scripts/agent-install.sh | sh -s -- --tool opencode --all
-sh scripts/agent-install.sh --tool cursor --agent ui-engineer --model claude-opus-5-5 --effort xhigh
+sh scripts/agent-install.sh --tool cursor --agent ui-engineer --model claude-opus-5-6 --effort xhigh
 ```
 
 `--agent` takes one persona, or several separated by commas. `--all` installs every persona. In a clone, the installer reads the local `agents/` folder; through `curl`, it downloads the files from GitHub. It never overwrites an existing file, so re-run with `--force` after a persona changes. Run `sh scripts/agent-install.sh --help` for every flag.
@@ -31,16 +31,16 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 | --- | --- | --- |
 | plan-writer | `anthropic/claude-fable-5-2` | high |
 | plan-review | `openai/gpt-6.3-astra` | high |
-| plan-scout | `anthropic/claude-sonnet-5-5` | none set |
-| plan-loop | `anthropic/claude-sonnet-5-5` | high |
-| plan-builder | `anthropic/claude-opus-5-5` | high |
+| plan-scout | `anthropic/claude-sonnet-5-6` | none set |
+| plan-loop | `anthropic/claude-sonnet-5-6` | high |
+| plan-builder | `anthropic/claude-opus-5-6` | high |
 | plan-result-review | `openai/gpt-6.3-astra` | high |
-| fix-bug | `anthropic/claude-sonnet-5-5` | high |
+| fix-bug | `anthropic/claude-sonnet-5-6` | high |
 | bug-fix-review | `openai/gpt-6.3-astra` | high |
-| quality-gates | `anthropic/claude-sonnet-5-5` | high |
-| ui-engineering | `anthropic/claude-opus-5-5` | high |
+| quality-gates | `anthropic/claude-sonnet-5-6` | high |
+| ui-engineering | `anthropic/claude-opus-5-6` | high |
 | tech-writing | `anthropic/claude-fable-5-2` | medium |
-| technical-research | `anthropic/claude-sonnet-5-5` | high |
+| technical-research | `anthropic/claude-sonnet-5-6` | high |
 | extract-product-overview | `anthropic/claude-fable-5-2` | high |
 
 [Agents in each tool](agents.md) covers the rest: the agent file format in each tool, which agents may launch others, how to run `plan-scout` on an OpenAI model, and the models these skills were designed around.
@@ -53,7 +53,7 @@ Claude Code runs Claude models only, so a wrapper for a skill that suggests a no
 - `technical-research` checks version-specific behavior and compares approaches. Does our SDK version support switching workspaces without a new login?
 - `ui-ux-research` examines interface behavior and accessibility. Where should keyboard focus go after a workspace switch?
 
-All three share the same model: `anthropic/claude-sonnet-5-5` at `high` effort. Only `technical-research` supplies the model hint, so only it appears in the table above. The order in `agents/plan-researcher/skill` sets no default and preloads nothing.
+All three share the same model: `anthropic/claude-sonnet-5-6` at `high` effort. Only `technical-research` supplies the model hint, so only it appears in the table above. The order in `agents/plan-researcher/skill` sets no default and preloads nothing.
 
 ## Which agent to start
 

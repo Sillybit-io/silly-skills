@@ -1,7 +1,7 @@
 ---
 description: Sets up commit hooks, a check and a fix command, CI, and a rule pack in an existing project by following the quality-gates skill. It writes files only and gives the owner the commands to run. Switch to it, or invoke it with @quality-engineer.
 mode: all
-model: anthropic/claude-sonnet-5-5#high
+model: anthropic/claude-sonnet-5-6#high
 permissions:
   - action: read
     resource: "*"

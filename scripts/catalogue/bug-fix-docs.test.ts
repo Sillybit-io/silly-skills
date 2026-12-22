@@ -346,10 +346,10 @@ describe("bug-fix docs: the README and guide pages against the shipped files", (
     expect(modelRowDifferences(PERSONAS)).toEqual([]);
     // The comparison sees a wrong row: a copy that gives fix-bug the
     // reviewer's model is reported against the package.
-    const row = "| fix-bug | `anthropic/claude-sonnet-5-5` | high |";
+    const row = "| fix-bug | `anthropic/claude-sonnet-5-6` | high |";
     expect(PERSONAS).toContain(row);
     const changed = PERSONAS.replace(row, "| fix-bug | `openai/gpt-6.3-astra` | high |");
-    expect(modelRowDifferences(changed)).toEqual(["fix-bug: the docs/personas.md model is openai/gpt-6.3-astra, not anthropic/claude-sonnet-5-5"]);
+    expect(modelRowDifferences(changed)).toEqual(["fix-bug: the docs/personas.md model is openai/gpt-6.3-astra, not anthropic/claude-sonnet-5-6"]);
   });
 
   test("both Launch rows say subagent, no, none, as the shipped OpenCode files do", () => {

@@ -1,7 +1,7 @@
 ---
 name: ui-engineer
 description: Builds or changes UI code by following the ui-engineering skill.
-model: claude-opus-5-5[effort=high]
+model: claude-opus-5-6[effort=high]
 readonly: false
 ---
 

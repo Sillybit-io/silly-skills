@@ -3,9 +3,9 @@ name: plan-builder
 description: Builds a reviewed plan from the main session, which coordinates while a fresh child session builds each todo, keeping a durable, resumable record of one receipt per todo. Captures a byte-exact baseline snapshot before touching anything, requires each todo's real Acceptance and QA, commits only that todo's owned paths, and never claims Done without a passed receipt. Resumes an interrupted build from its last record. Runs up to two independent result reviews, more only on the owner's fix request, and sizes that request before suggesting a new plan. Use when asked to build this plan, implement this reviewed plan, or resume this plan.
 license: CC-BY-ND-4.0
 metadata:
-  version: "6.3.1"
+  version: "6.3.2"
   category: planning
-  suggested-model: anthropic/claude-opus-5-5
+  suggested-model: anthropic/claude-opus-5-6
   suggested-effort: high
 ---
 
