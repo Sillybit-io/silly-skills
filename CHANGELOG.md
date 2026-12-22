@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-22
+
 ### Added
 
 - `fix-bug` 2.1.0: the run reads a log, a deployment record, or an issue itself, with the tools its session has, MCP servers included, such as Coolify's `get_logs`, before it asks the owner to paste anything. It follows the project's rules for that service, reads production only where they allow it, and quotes no secret or personal data. The parent calls a tool that changes something, such as a restart or an issue edit, only when the owner asks for it or says yes to that exact call; the fixer only reads. When no tool reaches the evidence or a call fails, the parent names the tool and asks for sanitized evidence as before. A log from a deployed app is not a strict trigger by itself, and an `unclear` stop whose answer sits in a readable log is answered from it first.
