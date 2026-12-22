@@ -1,7 +1,7 @@
 ---
 name: bug-fixer
 description: Diagnoses one small bug with a failing regression test and, after the owner's yes through the parent, fixes and commits it on a local fix branch, by following the fix-bug skill. A run starts with `@fix-bug` in the main session or, in OpenCode, with the `bugfix-loop` agent, which launches this child.
-model: claude-sonnet-5-5[effort=high]
+model: claude-sonnet-5-6[effort=high]
 readonly: false
 ---
 

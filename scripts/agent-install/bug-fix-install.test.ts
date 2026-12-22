@@ -537,9 +537,9 @@ describe("bug-fix install: the detached packages", () => {
       { host: "claude-code", persona: "bug-fixer", model: "sonnet", effort: "high" },
       // Claude Code runs Claude models only: opus stands in for the suggested Astra.
       { host: "claude-code", persona: "bug-fix-reviewer", model: "opus", effort: "high" },
-      { host: "opencode", persona: "bug-fixer", model: "anthropic/claude-sonnet-5-5#high", effort: null },
+      { host: "opencode", persona: "bug-fixer", model: "anthropic/claude-sonnet-5-6#high", effort: null },
       { host: "opencode", persona: "bug-fix-reviewer", model: "openai/gpt-6.3-astra#high", effort: null },
-      { host: "cursor", persona: "bug-fixer", model: "claude-sonnet-5-5[effort=high]", effort: null },
+      { host: "cursor", persona: "bug-fixer", model: "claude-sonnet-5-6[effort=high]", effort: null },
       { host: "cursor", persona: "bug-fix-reviewer", model: "gpt-6.3-astra[effort=high]", effort: null },
     ]);
   });

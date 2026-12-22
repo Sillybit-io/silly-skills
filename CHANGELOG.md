@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `fix-bug` 2.1.0: the parent reads a log, a deployment record, or an issue itself, with the read-only tools its session has, such as Coolify's `get_logs`, before it asks the owner to paste anything. It follows the project's rules for that service, reads production only where they allow it, never calls a tool that changes anything, and quotes no secret or personal data. When no such tool is listed or a call fails, it names the tool and asks for sanitized evidence as before. A log from a deployed app is not a strict trigger by itself, and an `unclear` stop whose answer sits in a readable log is answered from it first. The two children still get no MCP tool and see only the sanitized report.
+- The `bugfix-loop` persona can use those tools. Its OpenCode file grants seven by their exact names: `coolify_search_resources`, `coolify_get_application`, `coolify_list_deployments`, `coolify_get_deployment`, and `coolify_get_logs`, each asking first, and `linear_SearchEntities` and `linear_RetrieveEntities`. Every other MCP tool stays denied, deploys, restarts, environment values, and issue updates among them. The Claude Code file names the tools an owner may add. An installed persona keeps the old rules until you reinstall it with `--force`.
+- The catalogue validator accepts an MCP tool's `<server>_<tool>` name with the server's own capitals as an OpenCode action.
+
+### Changed
+
+- `fix-bug` 2.1.0, `plan-scout` 0.1.2, `plan-loop` 2.1.1, `quality-gates` 0.2.2, and `technical-research` 1.0.1 suggest `anthropic/claude-sonnet-5-6` instead of `anthropic/claude-sonnet-5-5`. `plan-builder` 6.3.2 and `ui-engineering` 0.1.2 suggest `anthropic/claude-opus-5-6` instead of `anthropic/claude-opus-5-5`. The efforts are unchanged. The persona files follow, and `docs/personas.md` and `docs/agents.md` name the new models.
+
 ## [2.1.0] - 2026-12-20
 
 ### Added

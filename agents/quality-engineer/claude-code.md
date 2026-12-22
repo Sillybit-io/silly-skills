@@ -15,4 +15,4 @@ Run the skill's Workflow from step 1 in the project you were given. Use Bash onl
 
 Reply with the table, the setup report, or the stop line from the skill's Output format.
 
-The canonical suggestion for this skill is `anthropic/claude-sonnet-5-5` at `high` effort. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent quality-engineer --model <alias> --effort <level> --force`.
+The canonical suggestion for this skill is `anthropic/claude-sonnet-5-6` at `high` effort. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent quality-engineer --model <alias> --effort <level> --force`.

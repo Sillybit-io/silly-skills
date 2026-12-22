@@ -1,7 +1,7 @@
 ---
 description: Answers research questions from the public web. It picks one of idea-research, technical-research, or ui-ux-research by the evidence the questions need, loads only that skill, and writes one note with a source ledger under docs/plans/research/. Switch to it before planning when you want a research note; plan-writer may also launch it with research questions.
 mode: all
-model: anthropic/claude-sonnet-5-5#high
+model: anthropic/claude-sonnet-5-6#high
 permissions:
   - action: "*"
     resource: "*"

@@ -17,4 +17,4 @@ As coordinator, use the Agent tool to launch a fresh `plan-builder` subagent for
 
 Reply with only the verdict block the skill's Output format names. Never restate the whole plan file.
 
-The canonical suggestion for this skill is `anthropic/claude-opus-5-5` at `high` effort. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent plan-builder --model <alias> --effort <level> --force`.
+The canonical suggestion for this skill is `anthropic/claude-opus-5-6` at `high` effort. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent plan-builder --model <alias> --effort <level> --force`.

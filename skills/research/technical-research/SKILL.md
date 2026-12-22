@@ -3,9 +3,9 @@ name: technical-research
 description: Answers technical research questions from the public web and writes one note under docs/plans/research/. It reports what a library, API, tool, or format does at the version a project uses, and for a technical choice it compares the options and keeps the recommendation apart from the facts. Each claim gets a ledger row with its link, read time, version, and verified or unverified status. Writes only into an isolated note workspace. Never edits code, runs a command, or judges a plan. Use when asked to research a library, API, or tool before planning, to compare technical options, or to collect sources for a plan.
 license: CC-BY-ND-4.0
 metadata:
-  version: "1.0.0"
+  version: "1.0.1"
   category: research
-  suggested-model: anthropic/claude-sonnet-5-5
+  suggested-model: anthropic/claude-sonnet-5-6
   suggested-effort: high
 ---
 

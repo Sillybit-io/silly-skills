@@ -286,7 +286,7 @@ describe("technical-research: one package under research, bound to plan-research
 
   test("one package under skills/research/, no research-note left, and the persona's sidecar and three wrappers name it", () => {
     expect(bindingDifferences(files)).toEqual([]);
-    expect(parseFrontmatter(readFileSync(SKILL, "utf8").split(/\r?\n/)).nested.metadata).toMatchObject({ version: "1.0.0", category: "research", "suggested-model": "anthropic/claude-sonnet-5-5", "suggested-effort": "high" });
+    expect(parseFrontmatter(readFileSync(SKILL, "utf8").split(/\r?\n/)).nested.metadata).toMatchObject({ version: "1.0.1", category: "research", "suggested-model": "anthropic/claude-sonnet-5-6", "suggested-effort": "high" });
   });
 
   test("workflow metadata, an old package beside the new one and a stale wrapper path are each reported", () => {
@@ -315,7 +315,7 @@ describe("technical-research: one package under research, bound to plan-research
 
 describe("plan-researcher in the persona guide", () => {
   const guide = readFileSync(join(repo, "docs/personas.md"), "utf8");
-  const modelRow = "| technical-research | `anthropic/claude-sonnet-5-5` | high |";
+  const modelRow = "| technical-research | `anthropic/claude-sonnet-5-6` | high |";
   function guideDifferences(text: string): string[] {
     const differences: string[] = [];
     const models = section(text, "Running a skill on its suggested model");
@@ -323,7 +323,7 @@ describe("plan-researcher in the persona guide", () => {
     if (rows.length !== 1 || rows[0] !== modelRow) differences.push("research model rows");
     const body = models.split("### How `plan-researcher` chooses a skill")[1]?.split("\n### ")[0] ?? "";
     if (!body.includes("chooses one skill per topic")) differences.push("topic choice");
-    if (!body.includes("`anthropic/claude-sonnet-5-5` at `high` effort") || !body.includes("Only `technical-research` supplies the model hint")) differences.push("shared model");
+    if (!body.includes("`anthropic/claude-sonnet-5-6` at `high` effort") || !body.includes("Only `technical-research` supplies the model hint")) differences.push("shared model");
     const purposes: Record<Name, RegExp> = {
       "idea-research": /demand.*pay/,
       "technical-research": /version-specific behavior.*approaches/,

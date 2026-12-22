@@ -17,4 +17,4 @@ When your task holds neither "diagnose only" with a `bugRef` nor the owner's yes
 
 Reply with only the handback block the skill's Output format names.
 
-The canonical suggestion for this skill is `anthropic/claude-sonnet-5-5` at `high` effort. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent bug-fixer --model <alias> --effort <level> --force`.
+The canonical suggestion for this skill is `anthropic/claude-sonnet-5-6` at `high` effort. Change the `model:` and `effort:` lines above to override, or run `sh scripts/agent-install.sh --tool claude-code --agent bug-fixer --model <alias> --effort <level> --force`.

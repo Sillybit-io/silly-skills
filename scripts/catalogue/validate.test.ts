@@ -796,6 +796,12 @@ describe("OpenCode permissions: the wildcard action", () => {
     expect(wrapperErrors(personaWithRules([...rule("'*'", "'*'", "deny"), ...rule("read", '"*"', "allow")]))).toEqual([]);
   });
 
+  test("an MCP tool's exact name passes with the server's own capitals, and capitals elsewhere fail", () => {
+    const withAction = (action: string) => wrapperErrors(personaWithRules([...rule('"*"', '"*"', "deny"), ...rule(action, '"*"', "allow")]));
+    for (const action of ["coolify_get_logs", "linear_RetrieveEntities", "portainer-admin_get_guidance"]) expect({ action, errors: withAction(action) }).toEqual({ action, errors: [] });
+    for (const action of ["Read", "webFetch", "Linear_RetrieveEntities", "linear_Retrieve*"]) expect({ action, count: withAction(action).length }).toEqual({ action, count: 1 });
+  });
+
   const refused: [string, string[]][] = [
     ["a wildcard deny after another rule", [...rule("read", '"*"', "allow"), ...rule('"*"', '"*"', "deny")]],
     ["a wildcard allow as the first rule", [...rule('"*"', '"*"', "allow"), ...rule("read", '"*"', "allow")]],

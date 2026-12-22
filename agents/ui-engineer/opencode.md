@@ -1,7 +1,7 @@
 ---
 description: Builds or changes UI code by following the ui-engineering skill. Invoke with @ui-engineer.
 mode: subagent
-model: anthropic/claude-opus-5-5#high
+model: anthropic/claude-opus-5-6#high
 permissions:
   - action: read
     resource: "*"

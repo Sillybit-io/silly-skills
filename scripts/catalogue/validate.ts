@@ -409,10 +409,11 @@ export function parseFrontmatter(lines: string[], options?: { permissionList?: b
       permissions.push(rule);
       return;
     }
-    if (!/^[a-z][a-z0-9_-]*$/.test(rule.action)) {
+    // A built-in action is lowercase. An MCP tool's name keeps the server's own capitals after the first underscore.
+    if (!/^[a-z][a-z0-9-]*(?:_[A-Za-z0-9_-]*)?$/.test(rule.action)) {
       problems.push({
         line: rule.line,
-        message: `permissions action '${rule.action}' must be a lowercase word`,
+        message: `permissions action '${rule.action}' must be a lowercase word or an MCP tool's '<server>_<tool>' name`,
       });
       return;
     }
