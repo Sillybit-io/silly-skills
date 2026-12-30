@@ -80,15 +80,16 @@ function record(validator: PlanValidator, args: Args): void {
   requireState(state && state !== "invalid" && state.wave === args.wave && !state.serial, "not the prepared parallel wave");
   const entry = state.todos[args.todo];
   requireState(entry?.status === "running" && entry.slot === args.slot && entry.commit === null && entry.landed === null, "not the pending running todo in that slot");
-  requireState(Object.values(state.todos).filter((todo) => todo.slot === args.slot).length === 1, "the slot is not unique");
   const plan = validator.parsePlan(planText);
-  requireState(
-    plan.waves.some((batch) => batch.wave === args.wave && batch.todos.includes(args.todo)),
-    "not a todo of the prepared wave",
-  );
+  const waveTodos = plan.waves.find((batch) => batch.wave === args.wave && batch.todos.includes(args.todo))?.todos;
+  requireState(waveTodos, "not a todo of the prepared wave");
   requireState(validator.conversionRefusal(root) === null, "the main checkout fails the Git conversion guard");
   const resume = validator.validatePlan(planRel, { root, review: true, resume: true });
-  requireState(resume.resumeEligible && !resume.recoveryRequired && !resume.activeTodo && !resume.receipt && resume.launched?.includes(args.todo), "the validator does not report this todo as eligible and launched");
+  const launched = resume.launched;
+  requireState(resume.resumeEligible && !resume.recoveryRequired && !resume.activeTodo && !resume.receipt && launched?.includes(args.todo), "the validator does not report this todo as eligible and launched");
+  // A later batch reuses slots. A merged todo still counts if the validator sees it without a pass.
+  const conflict = Object.entries(state.todos).some(([id, todo]) => id !== args.todo && todo.slot === args.slot && (todo.status !== "merged" || !waveTodos.includes(id) || launched.includes(id)));
+  requireState(!conflict, "the slot is not unique");
 
   const slot = checkedSlot(root, run.dir, args.slot);
   requireState("path" in slot, "not a real prepared worktree of this repository");

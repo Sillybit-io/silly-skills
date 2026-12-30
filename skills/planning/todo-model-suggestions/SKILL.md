@@ -78,6 +78,12 @@ Do NOT use this skill when you:
 
 7. Return the report in chat. Do not save it or hand a route to a worker. Make clear that any later use or retry needs separate build permission and explicit owner direction for the todo, target, exact model, provider chain, and variant.
 
+### Handling feedback
+
+Leave the report unchanged after a tentative remark or question, such as “maybe use the cheaper one?” Give your view and the evidence behind it. Recommend what to do and ask for yes/no confirmation before revising the report.
+
+Apply a plain instruction to revise the report without asking again. If it conflicts with the evidence, state the conflict in one line and label the change as the owner's preference, not a verified ranking. Neither a revision nor its confirmation selects a model or authorizes a run.
+
 ## Output format
 
 ```markdown

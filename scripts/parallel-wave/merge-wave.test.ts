@@ -1,6 +1,6 @@
 /**
  * Tests the wave merge script against real git fixtures. Each fixture is a
- * reviewed plan with three todos in one wave, a tracked plan directory, a
+ * reviewed plan with one wave of todos, a tracked plan directory, a
  * baseline from the build-state capture, and T0's pass from the receipt
  * recorder. The tests play each slot child by script: a commit in its own
  * worktree and the files the slot rules name. Every receipt comes from the
@@ -343,66 +343,95 @@ const filesOf = (f: Fixture, sha: string): string[] => git(f.root, "diff-tree", 
 /** The wave state that `wave-slots.ts prepare --todos T1,T2,T3` records before the children start. */
 const launchedBatch = (f: Fixture) => write(f.runDir, "wave/state.json", `${JSON.stringify({ wave: 1, serial: false, todos: Object.fromEntries(["T1", "T2", "T3"].map((id, k) => [id, { slot: k + 1, status: "running", commit: null, landed: null }])) })}\n`);
 
-function preparedPair() {
-  const f = fixture(undefined, {}, ["T1", "T2"]);
-  const base = head(f);
-  expect(resume(f).parallel).toEqual(["T1", "T2"]);
-  const prepared = bun(f.root, SLOTS, "prepare", PLAN, "--root", f.root, "--count", "2", "--todos", "T1,T2");
+function prepareBatch(project: Fixture, ids: string[]) {
+  expect(resume(project).parallel).toEqual(ids);
+  const prepared = bun(project.root, SLOTS, "prepare", PLAN, "--root", project.root, "--count", String(ids.length), "--todos", ids.join(","));
   expect(prepared.code).toBe(0);
   const { slots } = JSON.parse(prepared.out) as { slots: { slot: number; path: string }[] };
-  expect(slots.map((slot) => slot.slot)).toEqual([1, 2]);
-  const recordNonlaunch = (slot = "1", run = "fixture-run", wave = "1", sha = base) => bun(f.root, NONLAUNCH, PLAN, "--root", f.root, "--run-id", run, "--wave", wave, "--todo", "T1", "--slot", slot, "--base", sha);
-  return { f, slots, base, recordNonlaunch };
+  expect(slots.map(({ slot }) => slot)).toEqual(ids.map((_, index) => index + 1));
+  return slots;
+}
+
+function preparedPair([first, second] = ["T1", "T2"], previous: string[] = []) {
+  const pair = [first, second];
+  const project = fixture(undefined, {}, [...previous, ...pair]);
+  if (previous.length) {
+    const slots = prepareBatch(project, previous);
+    for (const [index, id] of previous.entries()) playChild(project, slots[index].path, id);
+    expect(merge(project, previous.join(",")).code).toBe(0);
+  }
+  const base = head(project);
+  const slots = prepareBatch(project, pair);
+  const recordNonlaunch = (slot = "1", run = "fixture-run", wave = "1", sha = base) => bun(project.root, NONLAUNCH, PLAN, "--root", project.root, "--run-id", run, "--wave", wave, "--todo", first, "--slot", slot, "--base", sha);
+  return { f: project, slots, base, recordNonlaunch };
 }
 
 describe("confirmed slot nonlaunch", () => {
-  test("interrupted after publishing: launched reconciles denial, then the ready sibling lands once", () => {
-    const { f, slots, base, recordNonlaunch } = preparedPair();
-    const before = checkout(f);
-    const state = read(f.runDir, "wave/state.json");
-    const t2 = launchOutcome("started") === "Wait for that child" ? playChild(f, slots[1].path, "T2") : "";
-    expect(t2).toMatch(/^[a-f0-9]{40}$/);
+  test.each([
+    { batch: "first batch", previous: [], pair: ["T1", "T2"] },
+    { batch: "second batch", previous: ["T1", "T2", "T3"], pair: ["T4", "T5"] },
+  ])("$batch: launched reconciles denial after interruption, then the ready sibling lands once", ({ previous, pair }) => {
+    const [first, second] = pair;
+    const { f: project, slots, base, recordNonlaunch } = preparedPair(pair, previous);
+    const before = checkout(project);
+    if (previous.length) expect(readWaveState(project.runDir)).toMatchObject({ todos: { T1: { slot: 1, status: "merged" }, [first]: { slot: 1, status: "running" } } });
+    const state = read(project.runDir, "wave/state.json");
+    const sibling = launchOutcome("started") === "Wait for that child" ? playChild(project, slots[1].path, second) : "";
+    expect(sibling).toMatch(/^[a-f0-9]{40}$/);
     const result = launchOutcome("denied") === "Record nonlaunch" ? recordNonlaunch() : null;
-    expect(result).toEqual({ code: 0, out: "NONLAUNCH: T1 recorded" });
-    expect(read(f.runDir, "wave/T1/blocked")).toBe("coordinator confirmed nonlaunch\n");
-    expect(lstatSync(join(f.runDir, "wave/T1/blocked")).mode & 0o777).toBe(0o600);
-    expect(read(f.runDir, "wave/state.json")).toBe(state);
-    expect(checkout(f)).toEqual(before);
+    const marker = `wave/${first}/blocked`;
+    expect(result).toEqual({ code: 0, out: `NONLAUNCH: ${first} recorded` });
+    expect(read(project.runDir, marker)).toBe("coordinator confirmed nonlaunch\n");
+    expect(lstatSync(join(project.runDir, marker)).mode & 0o777).toBe(0o600);
+    expect(read(project.runDir, "wave/state.json")).toBe(state);
+    expect(checkout(project)).toEqual(before);
     expect(recordNonlaunch().code).toBe(2);
-    expect(read(f.runDir, "wave/T1/blocked")).toBe("coordinator confirmed nonlaunch\n");
+    expect(read(project.runDir, marker)).toBe("coordinator confirmed nonlaunch\n");
 
     // Restart: read the real validator state. No prepare, marker or worker replay.
-    const launched = resume(f).launched;
-    expect(launched).toEqual(["T1", "T2"]);
-    const fallback = merge(f, launched?.join(",") ?? "");
+    const launched = resume(project).launched;
+    expect(launched).toEqual(pair);
+    const fallback = merge(project, launched?.join(",") ?? "");
     expect(fallback.code).toBe(1);
-    expect(fallback.out).toContain("FALLBACK T1: coordinator confirmed nonlaunch");
-    expect(checkout(f)).toEqual(before);
-    expect(readWaveState(f.runDir)).toMatchObject({ serial: true, todos: { T1: { status: "failed" }, T2: { status: "ready", commit: t2 } } });
-    expect(resume(f).nextTodo).toBe("T1");
+    expect(fallback.out).toContain(`FALLBACK ${first}: coordinator confirmed nonlaunch`);
+    expect(checkout(project)).toEqual(before);
+    expect(readWaveState(project.runDir)).toMatchObject({ serial: true, todos: { [first]: { status: "failed" }, [second]: { status: "ready", commit: sibling } } });
+    expect(resume(project).nextTodo).toBe(first);
 
-    // An authorized serial worker does T1's work; the recorder and merge are real.
-    write(f.root, "src/t1.ts", 'export const part = "T1";\n');
-    git(f.root, "add", "--", "src/t1.ts");
-    git(f.root, "--literal-pathspecs", "commit", "--only", "-q", "-m", "feat: part T1", "--", "src/t1.ts", DIR);
-    const serial = bun(f.root, RECORD, PLAN, "--root", f.root, "--todo", "T1", "--event", "pass", "--commit", "HEAD", ...checkArgs(CHECK_IDS));
+    // An authorized serial worker does the denied todo's work.
+    const file = `src/${first.toLowerCase()}.ts`;
+    write(project.root, file, `export const part = "${first}";\n`);
+    git(project.root, "add", "--", file);
+    git(project.root, "--literal-pathspecs", "commit", "--only", "-q", "-m", `feat: part ${first}`, "--", file, DIR);
+    const serial = bun(project.root, RECORD, PLAN, "--root", project.root, "--todo", first, "--event", "pass", "--commit", "HEAD", ...checkArgs(CHECK_IDS));
     expect(serial.code).toBe(0);
-    expect(resume(f).ready).toBe(t2);
-    const later = merge(f, "T2");
+    expect(resume(project).ready).toBe(sibling);
+    const later = merge(project, second);
     expect(later.code).toBe(0);
-    expect(later.out).toMatch(/^MERGED T2 [0-9a-f]{40} seq 3$/);
-    const final = checkout(f);
-    for (let i = 0; i < 2; i++) {
-      const { resumeEligible, nextTodo, launched, ready, parallel } = resume(f);
+    expect(later.out).toBe(`MERGED ${second} ${head(project)} seq ${previous.length + 3}`);
+    const final = checkout(project);
+    for (let repeat = 0; repeat < 2; repeat++) {
+      const { resumeEligible, nextTodo, launched, ready, parallel } = resume(project);
       expect({ resumeEligible, nextTodo, launched, ready, parallel }).toEqual({ resumeEligible: true, nextTodo: "F1", launched: undefined, ready: undefined, parallel: undefined });
-      expect(checkout(f)).toEqual(final);
+      expect(checkout(project)).toEqual(final);
     }
-    expect(git(f.root, "log", `${base}..HEAD`, "--format=%s").trim().split("\n")).toEqual(["feat: part T2", "feat: part T1"]);
-    expect(receipts(f).map(({ todo, event }) => [todo, event])).toEqual([
-      ["T0", "pass"],
-      ["T1", "pass"],
-      ["T2", "pass"],
-    ]);
+    expect(git(project.root, "log", `${base}..HEAD`, "--format=%s").trim().split("\n")).toEqual([`feat: part ${second}`, `feat: part ${first}`]);
+    expect(receipts(project).map(({ todo, event }) => [todo, event])).toEqual(["T0", ...previous, ...pair].map((id) => [id, "pass"]));
+  });
+
+  test.each(["running", "merged"])("a conflicting %s assignment without a pass refuses without writing a marker", (status) => {
+    const { f: project, recordNonlaunch } = preparedPair();
+    const path = "wave/state.json";
+    const state = JSON.parse(read(project.runDir, path));
+    state.todos.T2 = { ...state.todos.T2, slot: 1, status };
+    const conflicted = JSON.stringify(state);
+    write(project.runDir, path, conflicted);
+    const before = checkout(project);
+    expect(resume(project).launched).toEqual(["T1", "T2"]);
+    expect(recordNonlaunch()).toEqual({ code: 2, out: "CHECKPOINT: the slot is not unique" });
+    expect(existsSync(join(project.runDir, "wave/T1"))).toBe(false);
+    expect(read(project.runDir, path)).toBe(conflicted);
+    expect(checkout(project)).toEqual(before);
   });
 
   test("timeout and post-creation prompt error keep a prepared slot running", () => {
