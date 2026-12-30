@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `todo-model-suggestions` 0.1.0 rates open implementation todos, separates difficulty from risk, and compares owner-allowed models using dated public evidence. It reports uncertainty in chat, sets no defaults, and starts no work.
+- `todo-model-suggestions` 1.0.0 rates open implementation todos and suggests one exact owner-allowed route per todo when a host-listed route with tools survives the checks. Missing evidence becomes a note, not a refusal. Advice favors lower cost for simple low-risk work and stronger routes for harder work, flags an unmet premium floor, and never starts work or switches models.
 
 ### Changed
 
