@@ -76,3 +76,25 @@ produced the stray copy), and one recorded check command that did not
 byte-for-byte match what was actually run, corrected and rerun under F4
 rather than edited into the earlier receipt — receipts are append-only, so a
 mistake is corrected forward, never rewritten in place.
+
+## Worked model choices
+
+These are illustrative host events, not live model runs.
+
+- **Fresh child:** The owner approves `provider/model#high` for T2 on the
+  reviewed revision, as a fresh OpenCode child. The catalogue confirms that
+  exact route. The builder asks for it in launch metadata without changing
+  the task text. If that launch is denied, it does not switch T2 to inline work.
+- **Primary session:** The owner asks to do T2 here. The builder names both
+  models, explains history exposure and persistence, and waits for owner
+  selection. It works only after verifying the picker choice and reminds the
+  owner to restore the previous model afterward.
+- **Resume:** The chat is gone after T0. The receipt does not say whether the
+  owner previously refused a route. The builder asks which named IDs may
+  use ordinary execution, need exact routes or should wait. A plain resume
+  authorizes none of those choices.
+- **Prepared batch:** The host confirms T1 was denied before creation and T2
+  started. After separate shell approval the builder records T1's nonlaunch
+  and waits for T2. Merge marks T1 failed and serial, keeps T2 ready and stops.
+  After fresh direction, T1 passes serially and the builder merges T2 once.
+  A timeout instead of a confirmed denial would not get a marker.

@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `todo-model-suggestions` 0.1.0 rates open implementation todos, separates difficulty from risk, and compares owner-allowed models using dated public evidence. It reports uncertainty in chat, sets no defaults, and starts no work.
 
+### Changed
+
+- `plan-builder` 7.0.0 asks before new implementation when a resume loses model-choice context. It can request an exact approved model for a fresh OpenCode todo child, or wait for verified owner selection in the primary session. A confirmed slot nonlaunch can be recorded without relaunching or discarding a completed sibling. Other hosts do not get child model overrides.
+
 ## [2.2.0] - 2026-12-22
 
 ### Added

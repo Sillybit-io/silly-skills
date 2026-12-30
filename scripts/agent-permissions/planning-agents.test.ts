@@ -294,7 +294,7 @@ describe("planning agents: OpenCode mode and delegation", () => {
     }
   });
 
-  test("plan-builder's rules leave both wave scripts at ask, and each wrapper body names them", () => {
+  test("plan-builder's wave commands stay at ask", () => {
     // The slot script can run the project's setup and both write worktrees or
     // commits, so no shell rule may allow them; the host's ask covers them.
     const fm = frontmatterOf("plan-builder", "opencode.md");
@@ -303,6 +303,7 @@ describe("planning agents: OpenCode mode and delegation", () => {
       "bun .agents/skills/plan-builder/scripts/wave-slots.ts cleanup docs/plans/x/x.md --root .",
       "bun .agents/skills/plan-builder/scripts/merge-wave.ts docs/plans/x/x.md --todos T1,T2 --root .",
       "bun .agents/skills/plan-builder/scripts/merge-wave.ts docs/plans/x/x.md --todos T1 --root . --confirmed",
+      "bun .agents/skills/plan-builder/scripts/record-nonlaunch.ts docs/plans/x/x.md --root . --run-id fixture --wave 1 --todo T1 --slot 1 --base 0000000000000000000000000000000000000000",
     ];
     for (const command of commands) {
       expect({ command, effect: effect(fm.permissions, "shell", command) }).toEqual({ command, effect: "ask" });
@@ -310,6 +311,9 @@ describe("planning agents: OpenCode mode and delegation", () => {
     // A rule that allowed them would be found.
     const widened = [...fm.permissions, { action: "shell", resource: "bun */merge-wave.ts *", effect: "allow" }];
     expect(effect(widened, "shell", commands[2])).toBe("allow");
+    const unsafe = [...fm.permissions, { action: "shell", resource: "bun */record-nonlaunch.ts *", effect: "allow" }];
+    expect(effect(unsafe, "shell", commands[4])).toBe("allow");
+    expect(readWrapper("plan-builder", "opencode.md")).toContain("`record-nonlaunch.ts`");
     for (const file of AGENT_WRAPPERS) {
       const body = readWrapper("plan-builder", file);
       const names = body.includes("`wave-slots.ts`") && body.includes("`merge-wave.ts`");

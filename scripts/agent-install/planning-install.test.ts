@@ -84,6 +84,13 @@ describe("planning-install: detached installation, one persona per tool", () => 
         expect(existsSync(installed)).toBe(true);
         const original = readFileSync(join(repo, "agents", persona, SOURCE_FILE[tool]));
         expect(readFileSync(installed).equals(original)).toBe(true);
+        if (persona === "plan-builder") {
+          const builder = join(dest, "skills/planning/plan-builder");
+          expect(existsSync(join(builder, "references/model-choice.md"))).toBe(true);
+          const helper = sh("bun", [join(builder, "scripts/record-nonlaunch.ts"), "--help"], dest);
+          expect(helper.code).toBe(0);
+          expect(helper.out).toContain("Usage: record-nonlaunch");
+        }
       });
     }
   }
