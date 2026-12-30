@@ -114,14 +114,12 @@ function costMetric(candidates: Candidate[]) {
 function choose(candidates: Candidate[], preference: string | undefined, ranking: string[]) {
   const premium = candidates.filter(({ proof }) => proof?.tier === "premium");
   const general = candidates.filter(({ proof }) => proof?.tier === "general");
-  const adequate = candidates.filter(({ proof }) => proof?.facts.fit !== false);
   let ordered = candidates;
-  const costPool = preference === "general tier or stronger" ? general : adequate;
   let basis = candidates.length === 1 ? "only surviving route" : "exact ID tie-break";
   if (preference === "cheapest adequate" || (preference === "general tier or stronger" && general.length)) {
-    if (costPool.length && costPool.length < ordered.length) {
-      ordered = costPool;
-      basis = preference === "cheapest adequate" ? "adequate fit" : "dated provider positioning";
+    if (preference === "general tier or stronger" && general.length < ordered.length) {
+      ordered = general;
+      basis = "dated provider positioning";
     }
     for (const step of [costMetric(ordered), "elapsed-time"]) {
       const narrowed = narrow(ordered, (candidate) => metric(candidate, step), false);
@@ -177,7 +175,6 @@ function analyze(text: string, todos: Todo[], passes: string[], allowed: Route[]
         return [];
       }
       const notes = checks.filter(([key, action]) => !["quality", "cost", "timing"].includes(key) && action !== "require confirmation" && facts[key] === undefined).map(([key]) => `${key} not verified`);
-      if (facts.fit === false) notes.push("evidence of inadequate fit");
       return [{ id: route.id, proof: proof?.date ? proof : undefined, notes }];
     });
     const { choice, basis, unmetFloor } = choose(eligible, targets.get(floor ? "premium floor" : level), ranking);
@@ -334,6 +331,32 @@ describe("advice failure", () => {
       expect(analyze(skill, [mechanical], [], routes, spy).rows[0]).toMatchObject({ level: "simple", route, choiceReason: basis, notes: expect.arrayContaining([note]) });
       expect(spy.trace).toEqual(["public pass", ...publicDocs.flatMap((url) => [`open signed out ${url}`, `close ${url}`])]);
     }
+  });
+
+  test.each(["fallback", "data-handling", "fit", "quality", "cost", "timing"])("known bad %s is excluded before ranking, but unknown stays advisory", (key) => {
+    const metrics = {
+      quality: key === "quality" ? undefined : 8,
+      "comparable-cost": key === "cost" ? undefined : 2,
+      "elapsed-time": key === "timing" ? undefined : 2,
+    };
+    const regular = { tier: "premium", facts: { [key]: true }, metrics };
+    const assess = (value: boolean | undefined) => {
+      const sources = evidence(regular, { facts: { [key]: value }, metrics });
+      return analyze(skill, [permission], [], routes, lookupSpy(sources)).rows[0];
+    };
+    expect(assess(false)).toMatchObject({
+      floor: "premium",
+      route: "example/standard",
+      choiceReason: "only surviving route",
+      excluded: [{ route: "example/premium", fact: key }],
+    });
+    expect(assess(undefined)).toMatchObject({
+      floor: "premium",
+      route: "example/premium",
+      choiceReason: "exact ID tie-break",
+      excluded: [],
+      notes: expect.arrayContaining([`${key} not verified`]),
+    });
   });
 
   test("each exclusion rejects a bad route even under the floor, and deleting the rule fails that case", () => {

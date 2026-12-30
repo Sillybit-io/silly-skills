@@ -59,14 +59,16 @@ Do NOT use this skill when you:
    | tools | require confirmation |
    | allowed-chain | exclude if known bad |
    | context | exclude if known bad |
-   | fallback | note only |
-   | data-handling | note only |
-   | fit | note only |
-   | quality | note only |
-   | cost | note only |
-   | timing | note only |
+   | fallback | exclude if known bad |
+   | data-handling | exclude if known bad |
+   | fit | exclude if known bad |
+   | quality | exclude if known bad |
+   | cost | exclude if known bad |
+   | timing | exclude if known bad |
 
    Host listing must match the exact ID and variant. Tool support must be listed or otherwise confirmed by the host. A known unallowed upstream provider or fallback excludes the route under `allowed-chain`; an unknown chain or fallback becomes a note. Listing is not launch approval or proof of account access.
+
+   Before ranking, exclude a route when dated evidence shows it is unsuitable for the todo or violates an applicable requirement, such as a data-handling rule, minimum quality, budget cap, or time limit. A lower score, higher cost, or slower time than another route is not an exclusion on its own. Missing or noncomparable evidence stays a note.
 
 6. Suggest one surviving route for every eligible todo. Give a short choice reason. Use these preferences in order of difficulty, with the floor overriding difficulty when it applies:
 
@@ -77,7 +79,7 @@ Do NOT use this skill when you:
    | complex | strongest available |
    | premium floor | strongest premium or strongest available |
 
-   For simple work, prefer routes without evidence of inadequate fit. Among them choose the lowest comparable cost, then comparable elapsed time. If none look adequate, still give the best available advice and say adequacy is not established. For normal work, choose within the general tier by cost and time. If no general route is available, choose the strongest available route. For complex work, use the strongest available. For a premium floor, choose the strongest route in the premium tier. If no route is known to meet it, give the strongest surviving route and say “premium floor not met by available evidence.”
+   For simple work, choose the lowest comparable cost among surviving routes, then comparable elapsed time. If fit is unknown for the suggested route, say adequacy is not established. For normal work, choose within the general tier by cost and time. If no general route is available, choose the strongest available route. For complex work, use the strongest available. For a premium floor, choose the strongest route in the premium tier. If no route is known to meet it, give the strongest surviving route and say “premium floor not met by available evidence.”
 
    | Strength evidence order | Basis |
    | --- | --- |
