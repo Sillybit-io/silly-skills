@@ -361,13 +361,15 @@ function hasWorkflow(skill: string, role: Persona): boolean {
   return required.every((label) => steps.filter((step) => step === label).length === 1);
 }
 
+class HandbackFormatError extends Error {}
+
 /** Read the selected worker's declared handback, without substituting catalogue text. */
 export function handbackFields(text: string): { common: string[]; evidence: Map<string, string[]> } {
   const sections = text.split(/^## /m).filter((section) => section.startsWith("Output format\n"));
-  if (sections.length !== 1) throw new Error("the skill must have one ## Output format section");
+  if (sections.length !== 1) throw new HandbackFormatError("the skill must have one ## Output format section");
   const [out] = sections;
   const blocks = [...out.matchAll(/^```text\nFIX-BUG-HANDBACK\n([\s\S]*?)^```$/gm)];
-  if (blocks.length !== 1) throw new Error("Output format must have one FIX-BUG-HANDBACK block");
+  if (blocks.length !== 1) throw new HandbackFormatError("Output format must have one FIX-BUG-HANDBACK block");
   const common = blocks[0][1]
     .trimEnd()
     .split("\n")
@@ -377,10 +379,10 @@ export function handbackFields(text: string): { common: string[]; evidence: Map<
     const line = raw.trim();
     if (!line.startsWith("| `")) continue;
     const row = /^\| (`[a-z-]+`(?:, `[a-z-]+`)*) \| (`[A-Za-z]+`(?:, `[A-Za-z]+`)*) \|$/.exec(line);
-    if (row === null) throw new Error("malformed handback evidence row");
+    if (row === null) throw new HandbackFormatError("malformed handback evidence row");
     const fields = [...row[2].matchAll(/`([^`]+)`/g)].map((match) => match[1]);
     for (const [, kind] of row[1].matchAll(/`([^`]+)`/g)) {
-      if (evidence.has(kind)) throw new Error(`duplicate handback kind: ${kind}`);
+      if (evidence.has(kind)) throw new HandbackFormatError(`duplicate handback kind: ${kind}`);
       evidence.set(kind, fields);
     }
   }
@@ -403,7 +405,8 @@ function workerHandbackUsable(skill: string): boolean {
   try {
     const fields = handbackFields(skill);
     return matches(fields.common, common) && fields.evidence.size === Object.keys(expected).length && Object.entries(expected).every(([kind, wanted]) => matches(fields.evidence.get(kind), wanted));
-  } catch {
+  } catch (error) {
+    if (!(error instanceof HandbackFormatError)) throw error;
     return false;
   }
 }

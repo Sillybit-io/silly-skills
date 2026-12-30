@@ -84,6 +84,13 @@ describe("planning-install: detached installation, one persona per tool", () => 
         expect(existsSync(installed)).toBe(true);
         const original = readFileSync(join(repo, "agents", persona, SOURCE_FILE[tool]));
         expect(readFileSync(installed).equals(original)).toBe(true);
+        if (persona === "plan-builder") {
+          const builder = join(dest, "skills/planning/plan-builder");
+          expect(existsSync(join(builder, "references/model-choice.md"))).toBe(true);
+          const helper = sh("bun", [join(builder, "scripts/record-nonlaunch.ts"), "--help"], dest);
+          expect(helper.code).toBe(0);
+          expect(helper.out).toContain("Usage: record-nonlaunch");
+        }
       });
     }
   }
@@ -150,15 +157,27 @@ describe("planning-install: catalogue regression check is meaningful", () => {
     const { readdirSync, statSync } = require("node:fs") as typeof import("node:fs");
     const categories = ["ai-health", "docs", "engineering", "planning", "research", "review", "workflow"];
     let onDisk = 0;
+    let planningOnDisk = 0;
     for (const category of categories) {
       const dir = join(repo, "skills", category);
       if (!existsSync(dir)) continue;
       for (const name of readdirSync(dir)) {
-        if (existsSync(join(dir, name, "SKILL.md"))) onDisk++;
+        if (existsSync(join(dir, name, "SKILL.md"))) {
+          onDisk++;
+          if (category === "planning") planningOnDisk++;
+        }
       }
     }
     expect(result.skillCount).toBe(onDisk);
-    expect(result.skillCount).toBe(25);
+    expect(result.skillCount).toBe(26);
+    const readme = readFileSync(join(repo, "README.md"), "utf8");
+    const guide = readFileSync(join(repo, "docs/planning.md"), "utf8");
+    expect(readme).toContain(`![Skills: ${onDisk}](https://img.shields.io/badge/skills-${onDisk}-blue)`);
+    expect(readme).toContain("Install everything — all twenty-six skills.");
+    expect(readme.match(/^\| [a-z-]+ \| \[[^\]]+\]\(skills\/[^)]+\/SKILL\.md\) \|/gm)).toHaveLength(onDisk);
+    expect(planningOnDisk).toBe(7);
+    expect(guide).toContain("Six workflow skills");
+    expect(guide).toContain("get all seven, including the standalone advice skill");
     const personas = readdirSync(join(repo, "agents")).filter((name) => statSync(join(repo, "agents", name)).isDirectory());
     expect(result.agentCount).toBe(personas.length);
     expect(result.agentCount).toBe(14);

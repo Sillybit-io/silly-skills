@@ -286,7 +286,8 @@ function readTextFile(abs: string): string | null {
     const buf = readFileSync(abs);
     if (buf.subarray(0, 8192).includes(0)) return null;
     return buf.toString("utf8");
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return null;
   }
 }
@@ -855,18 +856,11 @@ function validatePersonas(root: string, skillDirs: Set<string>, modelSkills: { n
   const agentsRoot = join(root, "agents");
   let personas: string[] = [];
   try {
-    personas = readdirSync(agentsRoot)
-      .filter((name) => {
-        try {
-          return statSync(join(agentsRoot, name)).isDirectory();
-        } catch {
-          return false;
-        }
-      })
-      .sort();
-  } catch {
-    personas = [];
+    personas = readdirSync(agentsRoot);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+  personas = personas.filter((name) => statSync(join(agentsRoot, name), { throwIfNoEntry: false })?.isDirectory()).sort();
 
   const boundSkills = new Set<string>();
 

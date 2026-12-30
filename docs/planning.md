@@ -1,6 +1,6 @@
 # Planning flow
 
-Six skills take a change from a request to a checked build. Your main session coordinates, and fresh sessions do the parts that must be independent:
+Six workflow skills take a change from a request to a checked build. A seventh planning skill offers optional model advice. Your main session coordinates, and fresh sessions do the parts that must be independent:
 
 ```mermaid
 flowchart TD
@@ -28,6 +28,8 @@ flowchart TD
 
 **Behavior lines and slices.** A plan starts with Behavior lines: a few lines, in the words of a user or an operator, that say what the change does for them. You approve them before the todos are written, and `plan-loop` shows you lines that were approved only by default before its first review round. The result review checks each line against the build. A large plan groups its waves into slices that each ship alone, so it can be built slice by slice. Say "build this plan through slice S1" to stop after the first slice.
 
+**Optional model advice.** Ask `todo-model-suggestions` to assess the open implementation todos before a build. It reads one plan locally, looks up only public facts about models you allow, and reports what fits or what it could not verify. It does not choose a model for the session or start work.
+
 **Build.** Once a plan is reviewed, say "build this plan" in your main session. In OpenCode, switch to the `plan-builder` agent first; in Claude Code and Grok Build, the session loads the `plan-builder` skill. Start from a fresh session when you can. The session coordinates and launches a fresh child for each todo, so no session carries the whole build. A new build runs on the plan's branch: the coordinator creates it when it can, and otherwise stops and names the command to run. Say "build this plan on the current branch" to build where you are. When the open todos of a wave declare `Owns` paths that do not overlap, and meet the validator's other conditions for a parallel list, up to three of them build at once, each in its own slot worktree under the Git directory, and a script merges their commits one at a time, in todo order; any other wave builds one todo at a time. The build never removes a slot: its last reply lists the commands that do. An interrupted build resumes from its last receipt. At the end, a fresh `plan-result-review` compares every change with the plan, including your own uncommitted work from before the build.
 
 **Change a plan during a build.** Say what to change in the building session. The coordinator hands the change to a fresh `plan-writer`, then to a `plan-reviewer` for one round. After an `OKAY`, the build goes on from the next open todo and keeps the todos already done.
@@ -50,7 +52,7 @@ bun skills/ai-health/ai-audit/scripts/cost-report.ts --role plan- --before 2026-
 
 In an installed copy, use the path of `ai-audit` under your skills folder. Each role row shows the change in percent and marks a rise above 10% in median tokens or median cost as `FAIL`. A row with fewer than five sessions says `not measured yet`. `--db <path>` reads another database, `--parents` shows how many children a session ran at once, and `--plans <dir>` counts review rounds, todos, and waves per plan.
 
-**Install them together.** `plan-builder`, `plan-loop`, and `plan-result-review` all use the validator bundled inside `plan-review`, so each one needs `plan-review` installed beside it; `plan-loop` also needs `plan-writer`, and `plan-builder` needs `plan-result-review`. The `skills` CLI installs only the skills you name, so install the whole category to get all six: `npx skills add https://github.com/Sillybit-io/silly-skills/tree/main/skills/planning`. `plan-scout` is optional everywhere it is offered — every skill that can delegate to it also works without it, searching the codebase itself instead. A coordinating skill always runs in your main session, because a child session may not be allowed to launch children.
+**Install them together.** `plan-builder`, `plan-loop`, and `plan-result-review` all use the validator bundled inside `plan-review`, so each one needs `plan-review` installed beside it; `plan-loop` also needs `plan-writer`, and `plan-builder` needs `plan-result-review`. Install the whole category to get all seven, including the standalone advice skill: `npx skills add https://github.com/Sillybit-io/silly-skills/tree/main/skills/planning`. `plan-scout` is optional everywhere it is offered — every skill that can delegate to it also works without it, searching the codebase itself instead. A coordinating skill always runs in your main session, because a child session may not be allowed to launch children.
 
 Version 2.0.0 of the planning skills writes plan format 2; a plan written before it finishes on the version that wrote it. The planning skills also work inside Claude Code's Plan Mode and Grok Build's Plan mode, as [Agents in each tool](agents.md#plan-modes-in-each-tool) explains.
 

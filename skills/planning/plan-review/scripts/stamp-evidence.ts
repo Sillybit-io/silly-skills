@@ -107,7 +107,9 @@ export function main(argv: string[], write: (text: string) => void = (t) => cons
       if ("error" in safe) return null;
       try {
         return readFileSync(safe.abs);
-      } catch {
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EISDIR") throw error;
         return null;
       }
     });

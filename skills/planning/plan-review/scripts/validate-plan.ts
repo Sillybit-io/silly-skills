@@ -869,7 +869,9 @@ export function safeResolve(root: string, rel: string): { abs: string } | { erro
 function readBytes(abs: string): Buffer | null {
   try {
     return readFileSync(abs);
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "EISDIR") throw error;
     return null;
   }
 }
@@ -998,12 +1000,7 @@ export function conversionRefusal(root: string): string | null {
 
 /** True when the directory holds a `.git` entry, as a submodule checkout or a nested repository does. */
 function holdsGit(abs: string): boolean {
-  try {
-    lstatSync(join(abs, ".git"));
-    return true;
-  } catch {
-    return false;
-  }
+  return entryExists(join(abs, ".git"));
 }
 
 /** The path of a `git status --porcelain=v2 -z` record: the last field of an ordinary or unmerged entry, or what follows `? `. */
@@ -1016,12 +1013,8 @@ function statusPath(record: string): string {
 
 /** The layer of one path inside a checkout, from its bytes; a directory or any other entry has none. */
 function checkoutEntry(abs: string, path: string): Record<string, unknown> {
-  let st: Stats;
-  try {
-    st = lstatSync(abs);
-  } catch {
-    return { state: "absent" };
-  }
+  const st = lstatSync(abs, { throwIfNoEntry: false });
+  if (st === undefined) return { state: "absent" };
   try {
     if (st.isSymbolicLink()) {
       const data = readlinkSync(abs, { encoding: "buffer" });
@@ -1083,12 +1076,7 @@ export function checkoutLayer(root: string, path: string): Layer {
 
 export function isGitRoot(root: string): boolean {
   const p = git(root, ["rev-parse", "--show-toplevel"]);
-  if (p.code !== 0) return false;
-  try {
-    return realpathSync(p.out.toString().trim()) === realpathSync(root);
-  } catch {
-    return false;
-  }
+  return p.code === 0 && realpathSync(p.out.toString().trim()) === realpathSync(root);
 }
 
 /**
@@ -1163,11 +1151,8 @@ export function resolveLinks(path: string, linkAt: (p: string) => string | null,
 /** A `linkAt` for `resolveLinks` that reads the live links under `root`. Read-only. */
 function liveLinkAt(root: string): (p: string) => string | null {
   return (p) => {
-    try {
-      return lstatSync(join(root, p)).isSymbolicLink() ? readlinkSync(join(root, p), "utf8") : null;
-    } catch {
-      return null;
-    }
+    const abs = join(root, p);
+    return lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink() ? readlinkSync(abs, "utf8") : null;
   };
 }
 
@@ -3870,12 +3855,7 @@ export function planSkeleton(values: InitValues, stem: string, baseline: { revis
 
 /** True when the path exists as any kind of entry, a dangling symlink included. */
 function entryExists(abs: string): boolean {
-  try {
-    lstatSync(abs);
-    return true;
-  } catch {
-    return false;
-  }
+  return lstatSync(abs, { throwIfNoEntry: false }) !== undefined;
 }
 
 /** A new, empty directory in `parent` with a random name, made with the default mode. */

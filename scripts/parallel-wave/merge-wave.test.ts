@@ -1,6 +1,6 @@
 /**
  * Tests the wave merge script against real git fixtures. Each fixture is a
- * reviewed plan with three todos in one wave, a tracked plan directory, a
+ * reviewed plan with one wave of todos, a tracked plan directory, a
  * baseline from the build-state capture, and T0's pass from the receipt
  * recorder. The tests play each slot child by script: a commit in its own
  * worktree and the files the slot rules name. Every receipt comes from the
@@ -12,11 +12,14 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalJson, canonicalSpecDigest, parsePlan, readWaveState, requiredTargets, sha256, type Todo, todoDigest, validatePlan } from "../../skills/planning/plan-review/scripts/validate-plan.ts";
+import { launchOutcome } from "../todo-model-suggestions/dispatch-double.ts";
 
 setDefaultTimeout(90_000);
 
 const SCRIPTS = join(import.meta.dir, "../../skills/planning");
 const MERGE = join(SCRIPTS, "plan-builder/scripts/merge-wave.ts");
+const SLOTS = join(SCRIPTS, "plan-builder/scripts/wave-slots.ts");
+const NONLAUNCH = join(SCRIPTS, "plan-builder/scripts/record-nonlaunch.ts");
 const RECORD = join(SCRIPTS, "plan-builder/scripts/record-receipt.ts");
 const CAPTURE = join(SCRIPTS, "plan-builder/scripts/capture-build-state.ts");
 const VALIDATE = join(SCRIPTS, "plan-review/scripts/validate-plan.ts");
@@ -91,7 +94,7 @@ const todoBlock = (id: string, owns: Owns = {}): string =>
     "",
   ].join("\n");
 
-const planText = (owns: Owns = {}): string => `---
+const planText = (owns: Owns = {}, ids = ["T1", "T2", "T3"]): string => `---
 title: Fixture plan
 request: "Add three parts."
 source: chat
@@ -168,7 +171,7 @@ Diagram: omitted — three new files.
 Finish T0, then the wave, then the final wave.
 
 - T0 runs alone before wave 1.
-- Wave 1: T1, T2, T3
+- Wave 1: ${ids.join(", ")}
 
 ## Todos
 
@@ -187,7 +190,7 @@ Every todo starts with \`- [ ] Open\`.
 - Strict: no.
 - Commit: yes — \`docs(plans): add p plan\`.
 
-${["T1", "T2", "T3"].map((id) => todoBlock(id, owns)).join("\n")}
+${ids.map((id) => todoBlock(id, owns)).join("\n")}
 ## Final verification wave
 
 ### F1 — Plan compliance
@@ -215,7 +218,7 @@ ${["T1", "T2", "T3"].map((id) => todoBlock(id, owns)).join("\n")}
 | Gap | Closed by | Proof |
 | --- | --- | --- |
 | G1 | T1 | tests |
-| G2 | T2, T3 | tests |
+| G2 | ${ids.slice(1).join(", ")} | tests |
 `;
 
 const evidenceText = (): string => {
@@ -236,7 +239,7 @@ const evidenceText = (): string => {
 type Fixture = { root: string; runDir: string };
 
 /** A reviewed plan with its baseline and T0's pass. `beforeT0` runs before T0's receipt, so its changes are recorded. */
-function fixture(beforeT0: (root: string) => void = () => {}, owns: Owns = {}): Fixture {
+function fixture(beforeT0: (root: string) => void = () => {}, owns: Owns = {}, ids?: string[]): Fixture {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "merge-wave-")));
   dirs.push(root);
   git(root, "init", "-q", "-b", "main");
@@ -244,7 +247,7 @@ function fixture(beforeT0: (root: string) => void = () => {}, owns: Owns = {}): 
   write(root, "README.md", "# Fixture\n");
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "baseline");
-  const text = planText(owns);
+  const text = planText(owns, ids);
   write(root, PLAN, text);
   write(root, `${DIR}/p.evidence-index.md`, evidenceText());
   const spec = canonicalSpecDigest(text, read(root, `${DIR}/p.evidence-index.md`));
@@ -309,6 +312,10 @@ type Child = { files?: Record<string, string>; blocked?: string; digest?: boolea
 function child(f: Fixture, slot: number, id: string, options: Child = {}): string {
   const path = join(f.runDir, "slots", String(slot));
   git(f.root, "worktree", "add", "-q", "--detach", path, "HEAD");
+  return playChild(f, path, id, options);
+}
+
+function playChild(f: Fixture, path: string, id: string, options: Child = {}): string {
   for (const [rel, text] of Object.entries(options.files ?? { [`src/${id.toLowerCase()}.ts`]: `export const part = "${id}";\n` })) write(path, rel, text);
   const folder = join(f.runDir, "wave", id);
   if (options.commit === false) {
@@ -335,6 +342,143 @@ const checkout = (f: Fixture) => ({ head: head(f), status: git(f.root, "status",
 const filesOf = (f: Fixture, sha: string): string[] => git(f.root, "diff-tree", "--no-commit-id", "-r", "--name-only", sha).trim().split("\n");
 /** The wave state that `wave-slots.ts prepare --todos T1,T2,T3` records before the children start. */
 const launchedBatch = (f: Fixture) => write(f.runDir, "wave/state.json", `${JSON.stringify({ wave: 1, serial: false, todos: Object.fromEntries(["T1", "T2", "T3"].map((id, k) => [id, { slot: k + 1, status: "running", commit: null, landed: null }])) })}\n`);
+
+function prepareBatch(project: Fixture, ids: string[]) {
+  expect(resume(project).parallel).toEqual(ids);
+  const prepared = bun(project.root, SLOTS, "prepare", PLAN, "--root", project.root, "--count", String(ids.length), "--todos", ids.join(","));
+  expect(prepared.code).toBe(0);
+  const { slots } = JSON.parse(prepared.out) as { slots: { slot: number; path: string }[] };
+  expect(slots.map(({ slot }) => slot)).toEqual(ids.map((_, index) => index + 1));
+  return slots;
+}
+
+function preparedPair([first, second] = ["T1", "T2"], previous: string[] = []) {
+  const pair = [first, second];
+  const project = fixture(undefined, {}, [...previous, ...pair]);
+  if (previous.length) {
+    const slots = prepareBatch(project, previous);
+    for (const [index, id] of previous.entries()) playChild(project, slots[index].path, id);
+    expect(merge(project, previous.join(",")).code).toBe(0);
+  }
+  const base = head(project);
+  const slots = prepareBatch(project, pair);
+  const recordNonlaunch = (slot = "1", run = "fixture-run", wave = "1", sha = base) => bun(project.root, NONLAUNCH, PLAN, "--root", project.root, "--run-id", run, "--wave", wave, "--todo", first, "--slot", slot, "--base", sha);
+  return { f: project, slots, base, recordNonlaunch };
+}
+
+describe("confirmed slot nonlaunch", () => {
+  test.each([
+    { batch: "first batch", previous: [], pair: ["T1", "T2"] },
+    { batch: "second batch", previous: ["T1", "T2", "T3"], pair: ["T4", "T5"] },
+  ])("$batch: launched reconciles denial after interruption, then the ready sibling lands once", ({ previous, pair }) => {
+    const [first, second] = pair;
+    const { f: project, slots, base, recordNonlaunch } = preparedPair(pair, previous);
+    const before = checkout(project);
+    if (previous.length) expect(readWaveState(project.runDir)).toMatchObject({ todos: { T1: { slot: 1, status: "merged" }, [first]: { slot: 1, status: "running" } } });
+    const state = read(project.runDir, "wave/state.json");
+    const sibling = launchOutcome("started") === "Wait for that child" ? playChild(project, slots[1].path, second) : "";
+    expect(sibling).toMatch(/^[a-f0-9]{40}$/);
+    const result = launchOutcome("denied") === "Record nonlaunch" ? recordNonlaunch() : null;
+    const marker = `wave/${first}/blocked`;
+    expect(result).toEqual({ code: 0, out: `NONLAUNCH: ${first} recorded` });
+    expect(read(project.runDir, marker)).toBe("coordinator confirmed nonlaunch\n");
+    expect(lstatSync(join(project.runDir, marker)).mode & 0o777).toBe(0o600);
+    expect(read(project.runDir, "wave/state.json")).toBe(state);
+    expect(checkout(project)).toEqual(before);
+    expect(recordNonlaunch().code).toBe(2);
+    expect(read(project.runDir, marker)).toBe("coordinator confirmed nonlaunch\n");
+
+    // Restart: read the real validator state. No prepare, marker or worker replay.
+    const launched = resume(project).launched;
+    expect(launched).toEqual(pair);
+    const fallback = merge(project, launched?.join(",") ?? "");
+    expect(fallback.code).toBe(1);
+    expect(fallback.out).toContain(`FALLBACK ${first}: coordinator confirmed nonlaunch`);
+    expect(checkout(project)).toEqual(before);
+    expect(readWaveState(project.runDir)).toMatchObject({ serial: true, todos: { [first]: { status: "failed" }, [second]: { status: "ready", commit: sibling } } });
+    expect(resume(project).nextTodo).toBe(first);
+
+    // An authorized serial worker does the denied todo's work.
+    const file = `src/${first.toLowerCase()}.ts`;
+    write(project.root, file, `export const part = "${first}";\n`);
+    git(project.root, "add", "--", file);
+    git(project.root, "--literal-pathspecs", "commit", "--only", "-q", "-m", `feat: part ${first}`, "--", file, DIR);
+    const serial = bun(project.root, RECORD, PLAN, "--root", project.root, "--todo", first, "--event", "pass", "--commit", "HEAD", ...checkArgs(CHECK_IDS));
+    expect(serial.code).toBe(0);
+    expect(resume(project).ready).toBe(sibling);
+    const later = merge(project, second);
+    expect(later.code).toBe(0);
+    expect(later.out).toBe(`MERGED ${second} ${head(project)} seq ${previous.length + 3}`);
+    const final = checkout(project);
+    for (let repeat = 0; repeat < 2; repeat++) {
+      const { resumeEligible, nextTodo, launched, ready, parallel } = resume(project);
+      expect({ resumeEligible, nextTodo, launched, ready, parallel }).toEqual({ resumeEligible: true, nextTodo: "F1", launched: undefined, ready: undefined, parallel: undefined });
+      expect(checkout(project)).toEqual(final);
+    }
+    expect(git(project.root, "log", `${base}..HEAD`, "--format=%s").trim().split("\n")).toEqual([`feat: part ${second}`, `feat: part ${first}`]);
+    expect(receipts(project).map(({ todo, event }) => [todo, event])).toEqual(["T0", ...previous, ...pair].map((id) => [id, "pass"]));
+  });
+
+  test.each(["running", "merged"])("a conflicting %s assignment without a pass refuses without writing a marker", (status) => {
+    const { f: project, recordNonlaunch } = preparedPair();
+    const path = "wave/state.json";
+    const state = JSON.parse(read(project.runDir, path));
+    state.todos.T2 = { ...state.todos.T2, slot: 1, status };
+    const conflicted = JSON.stringify(state);
+    write(project.runDir, path, conflicted);
+    const before = checkout(project);
+    expect(resume(project).launched).toEqual(["T1", "T2"]);
+    expect(recordNonlaunch()).toEqual({ code: 2, out: "CHECKPOINT: the slot is not unique" });
+    expect(existsSync(join(project.runDir, "wave/T1"))).toBe(false);
+    expect(read(project.runDir, path)).toBe(conflicted);
+    expect(checkout(project)).toEqual(before);
+  });
+
+  test("timeout and post-creation prompt error keep a prepared slot running", () => {
+    const { f, recordNonlaunch } = preparedPair();
+    const before = checkout(f);
+    const state = read(f.runDir, "wave/state.json");
+    for (const event of ["timeout", "prompt-failed"] as const) {
+      const outcome = launchOutcome(event);
+      if (outcome === "Record nonlaunch") recordNonlaunch();
+      expect(outcome).toBe("Checkpoint unchanged");
+      expect(existsSync(join(f.runDir, "wave/T1/blocked"))).toBe(false);
+    }
+    expect(read(f.runDir, "wave/state.json")).toBe(state);
+    expect(checkout(f)).toEqual(before);
+    expect(resume(f).launched).toEqual(["T1", "T2"]);
+  });
+
+  test("wrong slot, run, wave, base and dirty slot refuse without creating results", () => {
+    const { f, slots, recordNonlaunch } = preparedPair();
+    const state = read(f.runDir, "wave/state.json");
+    expect(recordNonlaunch("2").code).toBe(2);
+    expect(recordNonlaunch("1", "other-run").code).toBe(2);
+    expect(recordNonlaunch("1", "fixture-run", "2").code).toBe(2);
+    expect(recordNonlaunch("1", "fixture-run", "1", "9".repeat(40)).code).toBe(2);
+    write(slots[0].path, "src/t1.ts", "dirty slot\n");
+    expect(recordNonlaunch().code).toBe(2);
+    expect(existsSync(join(f.runDir, "wave/T1"))).toBe(false);
+    expect(read(slots[0].path, "src/t1.ts")).toBe("dirty slot\n");
+    expect(read(f.runDir, "wave/state.json")).toBe(state);
+  });
+
+  test("links and conflicting output are never followed or overwritten", () => {
+    const { f, recordNonlaunch } = preparedPair();
+    const result = join(f.runDir, "wave/T1");
+    const elsewhere = join(f.runDir, "separate-results");
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, result);
+    expect(recordNonlaunch().code).toBe(2);
+    expect(lstatSync(result).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(elsewhere, "blocked"))).toBe(false);
+    rmSync(result);
+    write(result, "note", "worker evidence\n");
+    expect(recordNonlaunch().code).toBe(2);
+    expect(read(result, "note")).toBe("worker evidence\n");
+    expect(existsSync(join(result, "blocked"))).toBe(false);
+  });
+});
 
 describe("merge-wave", () => {
   test("happy: three todos merge into three commits in todo order, with three chained pass receipts", () => {

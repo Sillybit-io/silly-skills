@@ -839,12 +839,8 @@ function realNoteDir(root: string): boolean {
   let path = root;
   for (const part of NOTE_DIR.split("/").filter(Boolean)) {
     path = join(path, part);
-    try {
-      const st = lstatSync(path);
-      if (!st.isDirectory() || st.isSymbolicLink()) return false;
-    } catch {
-      return false;
-    }
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (!entry?.isDirectory() || entry.isSymbolicLink()) return false;
   }
   return true;
 }
@@ -1429,20 +1425,27 @@ describe("memory rules", () => {
  * persona's OpenCode model carries. A skill without an effort has `none set`
  * in its row and no variant. Returns one line per difference.
  */
-function effortDifferences(): string[] {
-  const rows = new Map<string, string>();
-  for (const line of readFileSync(join(repo, "docs/personas.md"), "utf8").split(/\r?\n/)) {
-    const row = /^\| (plan-[a-z-]+) \| [^|]+ \| ([^|]+) \|$/.exec(line);
-    if (row) rows.set(row[1], row[2].trim());
+const PLANNING_EFFORT_ROW = /^\| (plan-[a-z-]+|todo-model-suggestions) \| ([^|]+) \| ([^|]+) \|$/;
+
+function effortDifferences(personasDoc = readFileSync(join(repo, "docs/personas.md"), "utf8"), rowPattern = PLANNING_EFFORT_ROW): string[] {
+  const rows = new Map<string, { model: string; effort: string }>();
+  for (const line of personasDoc.split(/\r?\n/)) {
+    const row = rowPattern.exec(line);
+    if (row) rows.set(row[1], { model: row[2].trim(), effort: row[3].trim() });
   }
   const differences: string[] = [];
   const planning = readdirSync(join(repo, "skills/planning")).filter((n) => existsSync(join(repo, "skills/planning", n, "SKILL.md")));
   for (const skill of planning.sort()) {
     const lines = readFileSync(join(repo, "skills/planning", skill, "SKILL.md"), "utf8").split(/\r?\n/);
-    const effort = parseFrontmatter(lines).nested.metadata?.["suggested-effort"];
+    const metadata = parseFrontmatter(lines).nested.metadata;
+    const effort = metadata?.["suggested-effort"];
     const row = rows.get(skill);
     if (row === undefined) differences.push(`${skill}: no docs/personas.md row`);
-    else if (row !== (effort ?? "none set")) differences.push(`${skill}: docs/personas.md says ${row}, not ${effort ?? "none set"}`);
+    else if (row.effort !== (effort ?? "none set")) differences.push(`${skill}: docs/personas.md says ${row.effort}, not ${effort ?? "none set"}`);
+    if (skill === "todo-model-suggestions") {
+      if (metadata?.["suggested-model"] !== undefined || effort !== undefined) differences.push(`${skill}: expected no model or effort hint`);
+      if (row && row.model !== "none") differences.push(`${skill}: docs/personas.md model is ${row.model}, not none`);
+    }
     for (const persona of personasFor(skill)) {
       const path = join(repo, "agents", persona, "opencode.md");
       const model = parseFrontmatter(readFileSync(path, "utf8").split(/\r?\n/), { permissionList: true }).top.model ?? "";
@@ -1455,6 +1458,17 @@ function effortDifferences(): string[] {
 
 test("suggested effort: each planning skill's effort matches its docs/personas.md row and its OpenCode model variant", () => {
   expect(effortDifferences()).toEqual([]);
+});
+
+test("suggested effort: removed row, old parser, and wrong hints are detected on copies", () => {
+  const doc = readFileSync(join(repo, "docs/personas.md"), "utf8");
+  const row = "| todo-model-suggestions | none | none set |";
+  expect(doc).toContain(row);
+  expect(effortDifferences(doc.replace(row, ""))).toEqual(["todo-model-suggestions: no docs/personas.md row"]);
+  expect(effortDifferences(doc.replace(row, "| todo-model-suggestions | none | high |"))).toEqual(["todo-model-suggestions: docs/personas.md says high, not none set"]);
+  expect(effortDifferences(doc.replace(row, "| todo-model-suggestions | `example/model` | none set |"))).toEqual(["todo-model-suggestions: docs/personas.md model is `example/model`, not none"]);
+  const oldParser = new RegExp(PLANNING_EFFORT_ROW.source.replace("|todo-model-suggestions", ""));
+  expect(effortDifferences(doc, oldParser)).toEqual(["todo-model-suggestions: no docs/personas.md row"]);
 });
 
 /** The reply a skill gives when a plan is approved, by the verdict line it starts with. */
