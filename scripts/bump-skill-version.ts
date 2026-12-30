@@ -89,11 +89,7 @@ export function nextVersion(current: string, bump: BumpType): string {
 }
 
 function isFile(abs: string): boolean {
-  try {
-    return statSync(abs).isFile();
-  } catch {
-    return false;
-  }
+  return statSync(abs, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 /**

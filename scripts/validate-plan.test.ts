@@ -28,6 +28,7 @@ import {
   planIgnored,
   planScope,
   qaLabels,
+  readWaveState,
   requiredCheckIds,
   requiredTargets,
   resolveLinks,
@@ -3093,11 +3094,8 @@ describe("snapshots that take in cited ignored sources", () => {
   const liveLinkAt =
     (root: string) =>
     (p: string): string | null => {
-      try {
-        return lstatSync(join(root, p)).isSymbolicLink() ? readlinkSync(join(root, p), "utf8") : null;
-      } catch {
-        return null;
-      }
+      const abs = join(root, p);
+      return lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink() ? readlinkSync(abs, "utf8") : null;
     };
   const manifestOf = (root: string, ref: Ref) => JSON.parse(readFileSync(join(root, ".git", ref.snapshot, "manifest.json"), "utf8"));
 
@@ -4300,6 +4298,22 @@ describe("stamp-evidence", () => {
     expect(p.status).toBe(1);
     expect(p.stdout).toContain("unreadable: C7 (../outside.ts)");
   });
+
+  test("a symlink loop reports a read error and leaves the index untouched", () => {
+    const root = makeProject();
+    symlinkSync("loop.ts", join(root, "src/loop.ts"));
+    writePlan(
+      root,
+      planText(root, {
+        mutateIndex: (i) => (i.citations as Record<string, unknown>[]).push({ id: "C7", kind: "source", path: "src/loop.ts", startLine: 1, endLine: 1, sha256: "" }),
+      }),
+    );
+    const before = read(root, EVIDENCE);
+    const p = spawnSync("bun", [stamp, PLAN, "--root", root], { encoding: "utf8" });
+    expect(p.status).toBe(2);
+    expect(p.stdout).toContain("ELOOP");
+    expect(read(root, EVIDENCE)).toBe(before);
+  });
 });
 
 describe("CLI", () => {
@@ -4392,6 +4406,13 @@ describe("CLI", () => {
     expect(dirname(detached)).not.toContain(repo);
     expect(existsSync(detached)).toBe(true);
   });
+});
+
+test("wave state distinguishes a missing file from an unreadable path", () => {
+  const root = tempDir();
+  expect(readWaveState(root)).toBeNull();
+  symlinkSync("wave", join(root, "wave"));
+  expect(() => readWaveState(root)).toThrow("ELOOP");
 });
 
 describe("skeleton and grammar commands", () => {

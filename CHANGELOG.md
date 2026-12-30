@@ -14,6 +14,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `plan-builder` 7.0.0 asks before new implementation when a resume loses model-choice context. It can request an exact approved model for a fresh OpenCode todo child, or wait for verified owner selection in the primary session. A confirmed slot nonlaunch can be recorded without relaunching or discarding a completed sibling. Other hosts do not get child model overrides.
 
+### Fixed
+
+- `quality-gates` 0.2.3 reports unexpected TOML read and Git probe failures instead of returning an incomplete scan.
+- `plan-builder` 7.0.1 stops a wave merge when a child's evidence cannot be read instead of treating it as missing.
+- `plan-review` 6.1.1 reports unexpected file and path errors instead of treating them as missing during validation or evidence stamping.
+
 ## [2.2.0] - 2026-12-22
 
 ### Added

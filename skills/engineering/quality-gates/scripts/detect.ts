@@ -251,11 +251,12 @@ function readJson(path: string): Record<string, unknown> | null {
 }
 
 function readToml(path: string): Record<string, unknown> | null {
-  if (!isFile(path)) return null;
   try {
+    if (!isFile(path)) return null;
     const parsed: unknown = Bun.TOML.parse(readFileSync(path, "utf8"));
     return isPlainObject(parsed) ? parsed : null;
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return null;
   }
 }
@@ -290,17 +291,17 @@ function rulePackFile(path: string): boolean {
 
 /** Tracked rule pack files that a `.ignore` file hides; empty outside a git repository. */
 function ignoreHidden(root: string): string[] {
-  let result: ReturnType<typeof Bun.spawnSync>;
-  try {
-    result = Bun.spawnSync(["git", "ls-files", "-z", "-c", "-i", "--exclude-per-directory=.ignore"], {
-      cwd: root,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-  } catch {
-    return [];
+  const result = Bun.spawnSync(["git", "ls-files", "-z", "-c", "-i", "--exclude-per-directory=.ignore"], {
+    cwd: root,
+    env: { ...process.env, LC_ALL: "C" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    const error = result.stderr.toString().trim();
+    if (result.exitCode === 128 && error.startsWith("fatal: not a git repository")) return [];
+    throw new DetectError(EXIT_BAD_ARGUMENT, `detect: git ls-files failed (${result.exitCode}): ${error}`);
   }
-  if (result.exitCode !== 0) return [];
   return result.stdout
     .toString()
     .split("\0")

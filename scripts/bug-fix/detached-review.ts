@@ -1,11 +1,13 @@
 /** Offline interpreter for the admitted reviewer Workflow and its delivered package. */
 import { type CheckedDiff, displayPath, inconsistentPatch, type ReviewPackage } from "./served-skills.ts";
 
+class ReviewerFormatError extends Error {}
+
 /** The text of one `## ` section, without its heading. */
 export function section(text: string, title: string): string {
   const all = text.split("\n");
   const start = all.indexOf(`## ${title}`);
-  if (start === -1) throw new Error(`the skill has no ## ${title} section`);
+  if (start === -1) throw new ReviewerFormatError(`the skill has no ## ${title} section`);
   const end = all.findIndex((line, i) => i > start && /^## /.test(line));
   return all.slice(start + 1, end === -1 ? undefined : end).join("\n");
 }
@@ -69,7 +71,7 @@ export function findStep(text: string, role: Role, label: string): Step | undefi
 
 export function mustStep(text: string, role: Role, label: string): Step {
   const found = findStep(text, role, label);
-  if (found === undefined) throw new Error(`the Workflow has no ${role} step **${label}**`);
+  if (found === undefined) throw new ReviewerFormatError(`the Workflow has no ${role} step **${label}**`);
   return found;
 }
 
@@ -82,14 +84,14 @@ const lines = (text: string): string[] =>
 /** The lines of the step's `text` block, without their indent. */
 function blockLines(stepText: string): string[] {
   const m = /^[ \t]*```text\n([\s\S]*?)^[ \t]*```[ \t]*$/m.exec(stepText);
-  if (m === null) throw new Error("the step has no text block");
+  if (m === null) throw new ReviewerFormatError("the step has no text block");
   return lines(m[1]);
 }
 
 /** A number the step's text sets as a budget. */
 export function budget(stepText: string, pattern: RegExp): number {
   const m = pattern.exec(stepText);
-  if (m === null) throw new Error(`the step sets no budget matching ${pattern}`);
+  if (m === null) throw new ReviewerFormatError(`the step sets no budget matching ${pattern}`);
   return Number(m[1]);
 }
 
@@ -101,14 +103,14 @@ export function packageFields(text: string): string[] {
 /** The fields of the review block, in order, from Output format. */
 export function reviewFields(text: string): string[] {
   const block = /```text\nBUG-FIX-REVIEW\n([\s\S]*?)```/.exec(section(text, "Output format"));
-  if (block === null) throw new Error("Output format has no BUG-FIX-REVIEW block");
+  if (block === null) throw new ReviewerFormatError("Output format has no BUG-FIX-REVIEW block");
   return lines(block[1]).map((line) => /^([a-z]+):/.exec(line)?.[1] ?? "");
 }
 
 /** The fields the note must hold, from Judge the note. */
 export function noteFields(stepText: string): string[] {
   const m = /four fields: ([^.]+)\./.exec(stepText);
-  if (m === null) throw new Error("Judge the note names no fields");
+  if (m === null) throw new ReviewerFormatError("Judge the note names no fields");
   return m[1].split(/,\s*/).map((name) => name.replace(/^and\s+/, "").trim());
 }
 
@@ -128,7 +130,8 @@ export function reviewerWorkflowUsable(text: string): boolean {
       fieldsMatch(noteFields(step("Judge the note.")), ["Symptom", "Root cause", "Fix", "Test"]) &&
       [budget(step("Judge the diff."), DIFF_BUDGET), budget(step("Ask through the parent."), ASK_BUDGET), budget(step("Return the verdict."), FINDING_BUDGET)].every((limit) => Number.isSafeInteger(limit) && limit > 0)
     );
-  } catch {
+  } catch (error) {
+    if (!(error instanceof ReviewerFormatError)) throw error;
     return false;
   }
 }

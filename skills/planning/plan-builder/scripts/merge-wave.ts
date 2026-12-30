@@ -221,7 +221,8 @@ function childFile(ctx: Context, id: string, name: string): string | null {
   const path = join(ctx.runDir, "wave", id, name);
   try {
     return readFileSync(path, "utf8").replace(/\n$/, "");
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Stop(`cannot read ${path}: ${(error as Error).message}`);
     return null;
   }
 }
@@ -472,9 +473,10 @@ function planTracked(ctx: Context): boolean {
 function record(ctx: Context, state: Validator.WaveState, todo: Validator.Todo, rest: string[]): Outcome {
   const landed = head(ctx);
   const printed: string[] = [];
-  const note = childFile(ctx, todo.id, "note");
+  let note: string | null;
   let checks: string[];
   try {
+    note = childFile(ctx, todo.id, "note");
     checkDigest(ctx, todo);
     checks = childChecks(ctx, todo);
   } catch (error) {
@@ -576,6 +578,7 @@ function mergeOne(ctx: Context, state: Validator.WaveState, todo: Validator.Todo
     if (refused !== null) throw new Stop(refused);
     checkDigest(ctx, todo);
     childChecks(ctx, todo);
+    childFile(ctx, todo.id, "note");
     checkApplies(ctx, sha, commitPaths(ctx, todo, sha));
   } catch (error) {
     if (!(error instanceof Stop)) throw error;
