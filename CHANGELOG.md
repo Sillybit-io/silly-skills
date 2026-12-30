@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `todo-model-suggestions` 0.1.0 rates open implementation todos, separates difficulty from risk, and compares owner-allowed models using dated public evidence. It reports uncertainty in chat, sets no defaults, and starts no work.
+
 ## [2.2.0] - 2026-12-22
 
 ### Added

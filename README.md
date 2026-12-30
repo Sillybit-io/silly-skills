@@ -3,7 +3,7 @@
 [![CI](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/Sillybit-io/silly-skills/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Sillybit-io/silly-skills/badge)](https://scorecard.dev/viewer/?uri=github.com/Sillybit-io/silly-skills)
 ![License: CC BY-ND 4.0](https://img.shields.io/badge/license-CC%20BY--ND%204.0-lightgrey)
-![Skills: 25](https://img.shields.io/badge/skills-25-blue)
+![Skills: 26](https://img.shields.io/badge/skills-26-blue)
 ![Agents: 14](https://img.shields.io/badge/agents-14-blue)
 
 AI skills for work quality, review, speed, and standardization. Each skill is a `SKILL.md` file that runs unchanged in Claude Code, Grok Build (formerly Cursor), and OpenCode, so it works the same way every time, for everyone on the team. A skill that recommends a model also has a persona under `agents/` for each of the three tools.
@@ -16,7 +16,7 @@ Free to use, including commercially, with attribution. Source-available under CC
 
 Skills are installed with the [`skills`](https://www.npmjs.com/package/skills) CLI. No clone, no build step.
 
-Install everything — all twenty-five skills. `--all` installs them into all agents, without prompts:
+Install everything — all twenty-six skills. `--all` installs them into all agents, without prompts:
 
 ```bash
 npx skills add Sillybit-io/silly-skills --all
@@ -71,6 +71,7 @@ npx skills remove ai-review
 | planning | [plan-review](skills/planning/plan-review/SKILL.md) | Reviews an implementation plan against repository evidence, describes every blocker it finds with a fix, and can loop — fixing and re-reviewing up to two rounds per consent — until the plan is approved. |
 | planning | [plan-scout](skills/planning/plan-scout/SKILL.md) | Finds every producer and consumer of a named entry point, file, symbol, or format for a planning agent, with quoted excerpts, the searches it ran, and what it could not read. Never edits, runs commands, or judges a plan. |
 | planning | [plan-writer](skills/planning/plan-writer/SKILL.md) | Researches the feature, reads the code one step around the change (to the end in security and production areas), asks product questions before technical ones, and writes a plan with hashed line citations, a design diagram when the request is a flow, and a final verification wave of at least four gates. |
+| planning | [todo-model-suggestions](skills/planning/todo-model-suggestions/SKILL.md) | Rates open implementation todos and compares owner-allowed models using dated public evidence. Reports advice in chat without selecting a model or starting work. |
 | research | [idea-research](skills/research/idea-research/SKILL.md) | Checks whether an idea meets a real need and writes one note under `docs/plans/research/`: who has the problem, how they cope today, the public evidence for and against it, reported pain kept apart from willingness to pay, what is still unknown, and one low-cost test that would settle it, with a source ledger of each claim's link, read time, date, and whether it was verified. Writes only into a note workspace you isolated. |
 | research | [technical-research](skills/research/technical-research/SKILL.md) | Answers technical research questions from the public web and writes one note under `docs/plans/research/`: what a library, API, or tool does at your project's version, and for a technical choice, the options and a recommendation kept apart from the facts, with a source ledger of each claim's link, read time, version, and whether it was verified. Writes only into a note workspace you isolated. Replaces `research-note`: remove that skill, then install this one and the `plan-researcher` persona again. |
 | research | [ui-ux-research](skills/research/ui-ux-research/SKILL.md) | Researches an interface decision from public products and demos and documented UX and accessibility guidance, and writes one note under `docs/plans/research/`: what was observed, what the guidance says and under which condition, what follows for your project, and what to adopt, adapt, or avoid, with how to test it. Observations without a quote stay unverified, and no screenshot is saved. Writes only into a note workspace you isolated. |
